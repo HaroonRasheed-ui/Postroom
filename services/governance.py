@@ -166,7 +166,8 @@ def license_summary(company_id: int) -> dict[str, Any]:
         period = ""
     end = _parse_dt(sub.get("expires_at"))
     now = datetime.now(timezone.utc)
-    days = max(0, int(((end - now).total_seconds()) // 86400)) if end else 0
+    secs = (end - now).total_seconds() if end else 0
+    days = max(0, int(-(-secs // 86400))) if secs > 0 else 0  # rounded up: 30 hours left = 2 days
     status = str(sub.get("status") or "active")
     start = _parse_dt(sub.get("starts_at"))
     if status == "active" and end and end <= now:
@@ -184,6 +185,7 @@ def license_summary(company_id: int) -> dict[str, Any]:
         "starts_at": sub.get("starts_at"),
         "expires_at": sub.get("expires_at"),
         "days_remaining": days,
+        "total_days": max(1, int((end - start).total_seconds() // 86400)) if (end and start) else None,
         "max_platforms": int(sub.get("max_platforms") or 0),
         "allow_paid_ai": bool(sub.get("allow_paid_ai")),
     }
@@ -275,6 +277,14 @@ def decide_plan_request(request_id: int, *, approve: bool, admin_id: int, starts
     if str(company.get("approval_status") or "") == "pending_approval":
         db.set_company_approval(cid, approval_status="approved", admin_id=int(admin_id))
         db.set_company_free_generation(cid, True)
+    if not starts_at:
+        # Renewal while the current license still runs: no lost days and no gap in access.
+        cur = license_summary(cid)
+        cur_end = _parse_dt(cur.get("expires_at"))
+        if cur.get("status") in ("active", "scheduled") and cur_end and cur_end > datetime.now(timezone.utc) and not expires_at:
+            # Extend: keep today's access and add the new duration after the current end date.
+            starts_at = str(cur.get("starts_at") or "") or None
+            expires_at = (cur_end + timedelta(days=period_days(str(req["billing_period"])))).isoformat(timespec="seconds")
     lic = set_license(company_id=cid, package_id=int(pkg["id"]), billing_period=str(req["billing_period"]),
                       starts_at=starts_at, expires_at=expires_at, admin_id=int(admin_id), note=note or "Plan request approved")
     return {"ok": True, "status": "approved", "license": lic}

@@ -70,6 +70,10 @@ async def lifespan(_app: FastAPI):
     stop_event = asyncio.Event()
     _cleanup_task = asyncio.create_task(temp_storage.cleanup_loop(stop_event))
     _video_cleanup_task = asyncio.create_task(video_cleanup_loop(stop_event))
+    # License expiry reminders (client + admin, in-app and email): checked every few hours.
+    from services.license_reminders import reminder_loop
+
+    _reminder_task = asyncio.create_task(reminder_loop(stop_event))  # noqa: F841 - stops with stop_event
     import threading
 
     worker_stop = threading.Event()

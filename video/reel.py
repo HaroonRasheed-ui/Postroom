@@ -861,11 +861,17 @@ def _round_rect_path(w: float, h: float, r: float) -> str:
 def _ass_panel(
     layer: int, start: float, end: float, x: float, y: float, w: float, h: float, r: float,
     color: Sequence[int], *, alpha: int = 0, fade: tuple[int, int] = (0, 0), move: tuple[int, int] | None = None,
-    blur: float = 0.0,
+    blur: float = 0.0, slide_x: tuple[int, int] | None = None,
 ) -> str:
-    """Dialogue line drawing a rounded panel whose top-left is at (x, y). ``move`` = (dy, ms) slide-in."""
+    """Dialogue line drawing a rounded panel whose top-left is at (x, y).
+    ``move`` = (dy, ms) vertical slide-in; ``slide_x`` = (dx, ms) slide-in from the side."""
     xi, yi = int(round(x)), int(round(y))
-    pos = f"\\move({xi},{yi + move[0]},{xi},{yi},0,{move[1]})" if move else f"\\pos({xi},{yi})"
+    if slide_x:
+        pos = f"\\move({xi + slide_x[0]},{yi},{xi},{yi},0,{slide_x[1]})"
+    elif move:
+        pos = f"\\move({xi},{yi + move[0]},{xi},{yi},0,{move[1]})"
+    else:
+        pos = f"\\pos({xi},{yi})"
     tags = f"\\an7{pos}\\bord0\\shad0\\1c{_ass_bgr(color)}\\1a&H{alpha:02X}&"
     if blur:
         tags += f"\\blur{blur:g}"
@@ -1162,6 +1168,57 @@ def headline_block(width: int, height: int, text: str) -> TextBlock | None:
     return replace(blk, top=int(top + pad_y), box=(int(width / 2 - bw / 2), top, int(bw), int(bh)))
 
 
+def corner_headline_block(
+    width: int,
+    height: int,
+    text: str,
+    *,
+    avoid: Sequence[tuple[float, float, float, float, str]] = (),
+    rtl: bool = False,
+    top_offset: int = 0,
+) -> tuple[TextBlock, str] | None:
+    """Hook headline as a SMALL corner card that never sits on the presenter's face or body.
+
+    Candidates are the four corners plus mid-left/right; the one overlapping the detected face/person
+    boxes least wins (face overlap is weighted 50x). Returns (block with box, side) where side is
+    "left" or "right" (the direction it slides in from)."""
+    if not (text or "").strip():
+        return None
+    portrait = height > width * 1.2
+    f = _pick_font(text, _ASS_HEAD_EN)
+    fs0 = min(width * (0.042 if portrait else 0.026), height * (0.032 if portrait else 0.046))
+    max_w = width * (0.46 if portrait else 0.32)
+    fs, lines = fit_text(text, f, fs0, max_w - fs0 * 1.2, 2, min_scale=0.72, max_chars=20 if portrait else 26)
+    pad_x, pad_y = fs * 0.6, fs * 0.36
+    blk = TextBlock(0, 0, fs, tuple(lines), f)
+    bw, bh = blk.width() + 2 * pad_x, blk.height + 2 * pad_y
+    m = int(width * 0.045)
+    top = max(top_offset, int(height * 0.06))
+    low = caption_top(width, height) - int(height * 0.02) - bh
+    mid = int(height * 0.42 - bh / 2)
+    cands = [
+        ("tl", m, top), ("tr", width - m - bw, top),
+        ("ml", m, mid), ("mr", width - m - bw, mid),
+        ("bl", m, low), ("br", width - m - bw, low),
+    ]
+    if rtl:  # Arabic reads right to left: prefer the right side on ties
+        cands = [c for c in cands if c[0].endswith("r")] + [c for c in cands if c[0].endswith("l")]
+
+    def score(x: float, y: float) -> float:
+        total = 0.0
+        for ax, ay, aw, ah, kind in avoid:
+            ix = max(0.0, min(x + bw, (ax + aw) * width) - max(x, ax * width))
+            iy = max(0.0, min(y + bh, (ay + ah) * height) - max(y, ay * height))
+            total += ix * iy * (50.0 if kind == "face" else 1.0)
+        return total
+
+    best = min(cands, key=lambda c: score(c[1], c[2]))
+    _, bx, by = best
+    side = "right" if bx > width / 2 else "left"
+    cx = int(bx + bw / 2)
+    return replace(blk, cx=cx, top=int(by + pad_y), box=(int(bx), int(by), int(bw), int(bh))), side
+
+
 def _text_event(layer: int, start: float, end: float, blk: TextBlock, color: Sequence[int], extra: str = "") -> str:
     name, bold, _ = blk.font
     body = "\\N".join(_ass_escape(x) for x in blk.lines)
@@ -1186,6 +1243,7 @@ def build_overlay_ass(
     total: float,
     top_offset: int,
     end_layout: EndCardLayout | None = None,
+    avoid: Sequence[tuple[float, float, float, float, str]] = (),
 ) -> str:
     """ASS overlay for everything libass draws best (it shapes Arabic correctly, unlike Pillow here).
 
@@ -1214,19 +1272,21 @@ def build_overlay_ass(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     ev: list[str] = []
-    # Hook headline: one rounded brand panel just above the captions (never over the face).
-    hb = headline_block(width, height, headline)
-    if hb is not None and hb.box is not None and headline_end > 0.6:
+    # Hook headline: a small corner card placed away from the presenter's face, sliding in from its side.
+    corner = corner_headline_block(width, height, headline, avoid=avoid, rtl=is_ar, top_offset=top_offset)
+    if corner is not None and headline_end > 0.6:
+        hb, side = corner
         bx, by, bw, bh = hb.box
-        s, e = 0.15, headline_end
-        mv = (int(height * 0.02), 260)
-        ev.append(_ass_panel(1, s, e, bx + 3, by + 5, bw, bh, hb.fs * 0.42, _BLACK, alpha=0xA0,
-                             fade=(180, 220), move=mv, blur=6))
-        ev.append(_ass_panel(2, s, e, bx, by, bw, bh, hb.fs * 0.42, style.primary, alpha=0x08, fade=(180, 220), move=mv))
+        s, e = 0.2, headline_end
+        dx = -(bx + bw + 20) if side == "left" else (width - bx + 20)
+        sl = (int(dx), 380)
+        ev.append(_ass_panel(1, s, e, bx + 3, by + 5, bw, bh, hb.fs * 0.42, _BLACK, alpha=0xA8,
+                             fade=(0, 260), slide_x=sl, blur=6))
+        ev.append(_ass_panel(2, s, e, bx, by, bw, bh, hb.fs * 0.42, style.primary, alpha=0x08, fade=(0, 260), slide_x=sl))
         x = hb.cx
-        ev.append(_text_event(3, s, e, hb, on, f"\\fad(180,220)\\move({x},{hb.top + mv[0]},{x},{hb.top},0,{mv[1]})"))
+        ev.append(_text_event(3, s, e, hb, on, f"\\fad(0,260)\\move({x + sl[0]},{hb.top},{x},{hb.top},0,{sl[1]})"))
     # B-roll labels: white rounded tag with an accent bar; top-left for LTR, top-right for Arabic (RTL).
-    ls0 = min(width * 0.045, height * 0.034)
+    ls0 = min(width * 0.038, height * 0.029)
     for s, e, label in broll_labels:
         if not label.strip() or e - s <= 0.7:
             continue
@@ -1243,11 +1303,15 @@ def build_overlay_ass(
         bar_x = bx + bw - bar - fs * 0.25 if rtl else bx + fs * 0.25
         text_cx = int(bx + (bw - bar - fs * 0.2) / 2) if rtl else int(bx + bar + fs * 0.2 + (bw - bar - fs * 0.2) / 2)
         st, en = s + 0.12, e - 0.05
-        fade = (140, 120)
-        ev.append(_ass_panel(1, st, en, bx + 2, by + 4, bw, bh, fs * 0.3, _BLACK, alpha=0xA8, fade=fade, blur=5))
-        ev.append(_ass_panel(2, st, en, bx, by, bw, bh, fs * 0.3, _WHITE, alpha=0x0A, fade=fade))
-        ev.append(_ass_panel(3, st, en, bar_x, by + py * 0.8, bar, bh - py * 1.6, bar / 2, style.accent, fade=fade))
-        ev.append(_text_event(3, st, en, replace(blk, cx=text_cx, top=int(by + py)), style.text_dark, "\\fad(140,120)"))
+        fade = (0, 220)
+        # Slide in from the nearest edge (left for LTR, right for Arabic), fade out.
+        dx = int(width - bx + 20) if rtl else int(-(bx + bw + 20))
+        sl = (dx, 360)
+        ev.append(_ass_panel(1, st, en, bx + 2, by + 4, bw, bh, fs * 0.3, _BLACK, alpha=0xA8, fade=fade, blur=5, slide_x=sl))
+        ev.append(_ass_panel(2, st, en, bx, by, bw, bh, fs * 0.3, _WHITE, alpha=0x0A, fade=fade, slide_x=sl))
+        ev.append(_ass_panel(3, st, en, bar_x, by + py * 0.8, bar, bh - py * 1.6, bar / 2, style.accent, fade=fade, slide_x=sl))
+        ev.append(_text_event(3, st, en, replace(blk, cx=text_cx, top=int(by + py)), style.text_dark,
+                              f"\\fad(0,220)\\move({text_cx + dx},{int(by + py)},{text_cx},{int(by + py)},0,360)"))
     # Arabic captions: a translucent dark rounded panel behind each card; the spoken word turns the
     # highlight colour with a thick dark outline (readable over any footage).
     if arabic_words:
@@ -1795,6 +1859,23 @@ def build_reel_command(
     return cmd, total
 
 
+def _presenter_avoid_boxes(inp: "ReelInputs") -> list[tuple[float, float, float, float, str]]:
+    """Face/person boxes (normalized) in the presenter footage, so overlays keep clear of them."""
+    try:
+        from video.safe_zones import analyze_media_safe_zones
+
+        if not inp.presenter_chunks:
+            return []
+        res = analyze_media_safe_zones(inp.presenter_chunks[0][0], fps_sample=1.0, max_frames=6)
+        boxes = [(b.x, b.y, b.w, b.h, b.kind) for b in res.get("raw_boxes") or []]
+        if not boxes:
+            # No detection: assume a centred waist-up presenter (face upper middle, body centre).
+            boxes = [(0.33, 0.12, 0.34, 0.26, "face"), (0.2, 0.3, 0.6, 0.7, "person")]
+        return boxes
+    except Exception:  # noqa: BLE001 - placement falls back to the default centred-presenter guess
+        return [(0.33, 0.12, 0.34, 0.26, "face"), (0.2, 0.3, 0.6, 0.7, "person")]
+
+
 def caption_plan(inp: ReelInputs) -> tuple[bool, bool]:
     """(burn English Pillow captions, burn Arabic libass captions) for these inputs.
 
@@ -1892,6 +1973,7 @@ def render_reel(inp: ReelInputs, *, work_dir: Path, output: Path) -> Path:
             total=speech_end + (inp.end_card_seconds if end_png is not None else 0.0),
             top_offset=top_offset,
             end_layout=end_layout,
+            avoid=_presenter_avoid_boxes(inp),
         )
         ass_path = work_dir / "overlay.ass"
         ass_path.write_text(ass, encoding="utf-8")

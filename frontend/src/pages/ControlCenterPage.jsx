@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { apiError, apiGet, apiPost } from "../api/client";
+import { useLocation, useNavigate } from "react-router-dom";
+import { apiError, apiGet, apiPatch, apiPost } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import { PlatformIcon, UiIcon } from "../components/Icons";
 import { useAuth } from "../context/AuthContext";
@@ -21,11 +21,12 @@ const AnalyticsPage = lazy(() => import("./SuperAdminDashboardPage"));
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "dashboard" },
+  { id: "inbox", label: "Inbox", icon: "bell" },
   { id: "clients", label: "Clients", icon: "users" },
   { id: "licenses", label: "Licenses", icon: "license" },
   { id: "approvals", label: "Approvals", icon: "check" },
   { id: "analytics", label: "Analytics", icon: "sparkle", superOnly: true },
-  { id: "tools", label: "Users & tools", icon: "sliders" },
+  { id: "tools", label: "Team & system", icon: "sliders" },
 ];
 
 const PLATFORM_LABEL = {
@@ -63,6 +64,11 @@ function addDays(dateStr, days) {
   const d = dateStr ? new Date(`${dateStr}T00:00:00Z`) : new Date();
   d.setUTCDate(d.getUTCDate() + Number(days || 0));
   return toDateInput(d);
+}
+
+function daysBetween(a, b) {
+  const d = (new Date(b) - new Date(a)) / 86400000;
+  return Number.isFinite(d) ? Math.max(0, Math.round(d)) : 0;
 }
 
 function licenseTone(status) {
@@ -104,9 +110,15 @@ function LicenseEditor({ catalog, current, onSave, saving, compact = false }) {
     return String(match?.id || tiers[1]?.id || tiers[0]?.id || "");
   });
   const [period, setPeriod] = useState(current?.period || "quarterly");
-  const [from, setFrom] = useState(() => toDateInput(new Date()));
-  const [to, setTo] = useState(() => addDays(toDateInput(new Date()), periods.find((p) => p.code === (current?.period || "quarterly"))?.days || 90));
-  const [toTouched, setToTouched] = useState(false);
+  // Start from the client's current license when there is one, so "Change" shows what they have now.
+  const hasCurrent = Boolean(current?.has_license && current?.starts_at && current?.expires_at);
+  const [from, setFrom] = useState(() => (hasCurrent ? String(current.starts_at).slice(0, 10) : toDateInput(new Date())));
+  const [to, setTo] = useState(() =>
+    hasCurrent
+      ? String(current.expires_at).slice(0, 10)
+      : addDays(toDateInput(new Date()), periods.find((p) => p.code === (current?.period || "quarterly"))?.days || 90)
+  );
+  const [toTouched, setToTouched] = useState(hasCurrent);
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -121,7 +133,7 @@ function LicenseEditor({ catalog, current, onSave, saving, compact = false }) {
         e.preventDefault();
         onSave({ package_id: Number(tierId), billing_period: period, starts_at: from, expires_at: to, note });
       }}
-      className={`grid gap-3 ${compact ? "grid-cols-[1fr_1fr_1fr_1fr_auto] max-[1000px]:grid-cols-2" : "grid-cols-2 max-[720px]:grid-cols-1"} items-end`}
+      className={`grid gap-3 ${compact ? "grid-cols-[1fr_1fr_1fr_1fr_auto_auto] max-[1000px]:grid-cols-2" : "grid-cols-2 max-[720px]:grid-cols-1"} items-end`}
     >
       <label>
         License tier
@@ -135,8 +147,8 @@ function LicenseEditor({ catalog, current, onSave, saving, compact = false }) {
         </select>
       </label>
       <label>
-        Plan
-        <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+        Duration
+        <select value={period} onChange={(e) => { setPeriod(e.target.value); setToTouched(false); }}>
           {periods.map((p) => (
             <option key={p.code} value={p.code}>
               {p.label}
@@ -161,6 +173,26 @@ function LicenseEditor({ catalog, current, onSave, saving, compact = false }) {
           required
         />
       </label>
+      <div className={`${compact ? "" : "col-span-full"} text-[0.8125rem] text-muted`}>
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft text-brand-text font-semibold px-2.5 py-1">
+          <UiIcon name="history" size={13} /> {daysBetween(from, to)} days
+        </span>
+        {hasCurrent && (
+          <button
+            type="button"
+            className="ml-2 text-[0.8125rem] font-semibold text-brand-text underline bg-transparent"
+            onClick={() => {
+              const start = String(current.expires_at).slice(0, 10);
+              setFrom(start);
+              setTo(addDays(start, periods.find((p) => p.code === period)?.days || 90));
+              setToTouched(true);
+            }}
+          >
+            Renew from the end date
+          </button>
+        )}
+        {!compact && <span className="ml-2">Reminders go out automatically before it ends.</span>}
+      </div>
       {!compact && (
         <label className="col-span-full">
           Note (optional)
@@ -174,6 +206,269 @@ function LicenseEditor({ catalog, current, onSave, saving, compact = false }) {
         </button>
       </div>
     </form>
+  );
+}
+
+function AccountPanel({ clientId, profile, onBanner, onChanged }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState(null);
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function openEditor() {
+    setOpen((v) => !v);
+    if (form) return;
+    const res = await apiGet(`/api/admin/companies/${clientId}/data`, { cache: "no-store" });
+    const pr = res.ok ? res.data.profile || {} : profile || {};
+    setForm({
+      company_name: pr.company_name || "",
+      contact_number: pr.contact_number || "",
+      website: pr.website || "",
+      what_they_do: pr.what_they_do || "",
+      audience: pr.audience || "",
+      offer: pr.offer || "",
+      proof: pr.proof || "",
+      voice: pr.voice || "",
+      brand_colors: pr.brand_colors || "",
+    });
+  }
+
+  async function run(fn, okMsg) {
+    setBusy(true);
+    try {
+      const { resp, data, ok } = await fn();
+      if (!ok || okMsg !== null) {
+        onBanner({ message: ok ? okMsg || data.message || "Done." : apiError(resp, data, "That didn't work."), kind: ok ? "ok" : "error" });
+      }
+      if (ok) onChanged?.();
+      return ok ? data : null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const suspended = profile?.approval_status === "suspended";
+  return (
+    <section className={`${PANEL_CLS} grid gap-4`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className={`${SECTION_TITLE_CLS} mb-1`}>Account &amp; profile</h3>
+          <p className={`${HINT_CLS} m-0`}>Edit {profile?.company_name || "this client"}'s details, reset their password or pause the account.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={BTN_GHOST} onClick={openEditor}>
+            <UiIcon name="settings" size={14} /> {open ? "Close editor" : "Edit profile"}
+          </button>
+          {suspended ? (
+            <button type="button" className={BTN_GHOST} disabled={busy}
+              onClick={() => run(() => apiPost(`/api/admin/users/${clientId}/reactivate`, {}), "Account reactivated.")}>
+              Reactivate
+            </button>
+          ) : (
+            <button type="button" className={BTN_GHOST} disabled={busy}
+              onClick={() => window.confirm(`Pause ${profile?.company_name}? They won't be able to sign in until you reactivate them.`) &&
+                run(() => apiPost(`/api/admin/users/${clientId}/suspend`, { reason: "Suspended by admin" }), "Account suspended.")}>
+              Suspend
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-2 rounded-[12px] border border-line bg-surface-2 p-3">
+        <label className="flex-1 min-w-[220px]">
+          New password for {profile?.company_name || "this client"}
+          <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="At least 8 characters" autoComplete="new-password" />
+        </label>
+        <button type="button" className={BTN_PRIMARY} disabled={busy || pw.trim().length < 8}
+          onClick={async () => {
+            if (await run(() => apiPost(`/api/admin/users/${clientId}/set-password`, { new_password: pw, generate_temporary: false }), "Password updated.")) setPw("");
+          }}>
+          Set password
+        </button>
+        <button type="button" className={BTN_GHOST} disabled={busy}
+          onClick={async () => {
+            const d = await run(() => apiPost(`/api/admin/users/${clientId}/set-password`, { generate_temporary: true }), null);
+            if (d?.temporary_password) onBanner({ message: `Temporary password: ${d.temporary_password} (they must change it at next sign-in).`, kind: "ok" });
+          }}>
+          Generate temporary password
+        </button>
+      </div>
+
+      {open && form && (
+        <form
+          className="grid grid-cols-2 max-[760px]:grid-cols-1 gap-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await run(() => apiPatch(`/api/admin/users/${clientId}`, form), "Profile saved.")) setOpen(false);
+          }}
+        >
+          {[
+            ["company_name", "Company name"],
+            ["contact_number", "WhatsApp / phone"],
+            ["website", "Website"],
+            ["brand_colors", "Brand colours"],
+          ].map(([k, label]) => (
+            <label key={k}>
+              {label}
+              <input value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+            </label>
+          ))}
+          {[
+            ["what_they_do", "What they do"],
+            ["audience", "Who they serve"],
+            ["offer", "What they offer"],
+            ["proof", "Proof points"],
+            ["voice", "Voice"],
+          ].map(([k, label]) => (
+            <label key={k} className={k === "voice" ? "" : "col-span-full"}>
+              {label}
+              <textarea rows={2} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+            </label>
+          ))}
+          <div className="col-span-full flex gap-2">
+            <button type="submit" className={BTN_PRIMARY} disabled={busy}>Save profile</button>
+            <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function InboxTab({ onCount }) {
+  const [items, setItems] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const navigate = useNavigate();
+  const load = useCallback(async () => {
+    const { data, ok } = await apiGet("/api/admin/inbox", { cache: "no-store" });
+    if (ok) {
+      setItems(data.items || []);
+      onCount?.(data.unread || 0);
+    }
+  }, [onCount]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  async function markRead(ids) {
+    await apiPost("/api/admin/inbox/read", { ids });
+    load();
+  }
+  const groups = [
+    ["all", "All"],
+    ["approvals", "Approvals"],
+    ["licenses", "Licenses"],
+    ["content", "Client decisions"],
+    ["access", "Data access"],
+  ];
+  const shown = (items || []).filter((i) => filter === "all" || i.group === filter);
+  const unread = (items || []).filter((i) => !Number(i.is_read)).length;
+  return (
+    <section className={`${PANEL_CLS} grid gap-4`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {groups.map(([k, label]) => (
+            <button key={k} type="button" onClick={() => setFilter(k)}
+              className={`rounded-full px-3 py-1 text-[0.8125rem] font-semibold border transition-colors ${filter === k ? "gold-fill" : "border-line text-muted hover:text-ink"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className={BTN_GHOST} disabled={!unread} onClick={() => markRead([])}>
+          <UiIcon name="check" size={14} /> Mark all as read
+        </button>
+      </div>
+      {items === null && <p className={HINT_CLS}><span className={SPINNER_CLS} aria-hidden="true" /> Loading…</p>}
+      {items && shown.length === 0 && (
+        <div className="grid place-items-center py-10 text-center gap-1">
+          <UiIcon name="inbox" size={26} />
+          <p className="m-0 font-semibold">All caught up</p>
+          <p className={`${HINT_CLS} m-0`}>New sign-ups, plan requests, expiring licenses and client decisions show up here.</p>
+        </div>
+      )}
+      <ul className="list-none m-0 p-0 grid gap-2">
+        {shown.map((n) => {
+          const isNew = !Number(n.is_read);
+          return (
+            <li key={n.id} className={`flex items-start gap-3 rounded-[12px] border px-3.5 py-3 ${isNew ? "border-brand-line bg-brand-soft/60" : "border-line bg-surface-2"}`}>
+              <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${isNew ? "bg-[var(--sec)]" : "bg-line-strong"}`} />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={statusPillClass(n.group === "licenses" ? "warn" : n.group === "approvals" ? "" : "ok")}>{n.label}</span>
+                  <span className={HINT_CLS}>{n.company_name} · {fmtWhen(n.created_at)}</span>
+                </div>
+                <p className="m-0 mt-1 text-[0.9375rem]">{n.message}</p>
+              </div>
+              <div className="flex gap-1.5 shrink-0">
+                <button type="button" className={BTN_GHOST} onClick={() => { if (isNew) markRead([n.id]); navigate(n.link || "/admin"); }}>
+                  Open
+                </button>
+                {isNew && (
+                  <button type="button" className={BTN_GHOST} title="Mark as read" onClick={() => markRead([n.id])}>
+                    <UiIcon name="check" size={14} />
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function ExpiringPanel({ onBanner }) {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const { data: d, ok } = await apiGet("/api/admin/licenses/expiring?days=30", { cache: "no-store" });
+    if (ok) setData(d);
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  async function runNow() {
+    setBusy(true);
+    try {
+      const { resp, data: d, ok } = await apiPost("/api/admin/license-reminders/run", {});
+      const n = d?.sent?.length || 0;
+      onBanner({
+        message: ok ? (n ? `Sent ${n} reminder${n === 1 ? "" : "s"}${d.email_configured ? " by email and in-app" : " in-app (email isn't set up)"}.` : "No reminders were due right now.") : apiError(resp, d, "Could not send reminders."),
+        kind: ok ? "ok" : "error",
+      });
+      load();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className={`${PANEL_CLS} grid gap-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className={`${SECTION_TITLE_CLS} mb-1`}>Ending in the next 30 days</h3>
+          <p className={`${HINT_CLS} m-0`}>
+            Automatic reminders to the client and to you: Demo 2 and 1 days before · Quarterly 7 days · Semi-annual 15 and 7 days · Annual 30 and 15 days.
+            {data && !data.email_configured ? " Email isn't set up (SMTP), so reminders are in-app only." : ""}
+          </p>
+        </div>
+        <button type="button" className={BTN_GHOST} onClick={runNow} disabled={busy}>
+          {busy ? <span className={SPINNER_CLS} aria-hidden="true" /> : <UiIcon name="bell" size={14} />} Send due reminders now
+        </button>
+      </div>
+      {data && data.items.length === 0 && <p className={`${HINT_CLS} m-0`}>No license ends in the next 30 days.</p>}
+      <div className="grid gap-2">
+        {(data?.items || []).map((r) => (
+          <div key={r.company_id} className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-surface-2 px-3.5 py-2.5">
+            <div>
+              <span className="font-semibold">{r.company_name}</span>
+              <span className={`${HINT_CLS} ml-2`}>{r.tier_label} · {r.period_label} · ends {fmtDate(r.expires_at)}</span>
+            </div>
+            <span className={statusPillClass(r.days_left <= 2 ? "err" : r.days_left <= 7 ? "warn" : "")}>
+              {r.days_left} day{r.days_left === 1 ? "" : "s"} left
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -327,6 +622,8 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
         </div>
       </section>
 
+      <AccountPanel clientId={clientId} profile={p} onBanner={onBanner} onChanged={() => { load(); onChanged?.(); }} />
+
       <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] max-[1000px]:grid-cols-1 gap-5">
         <section className={`${PANEL_CLS} grid gap-4 content-start`}>
           <h3 className={SECTION_TITLE_CLS}>License</h3>
@@ -337,8 +634,9 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
                 <div className="font-semibold">{lic.tier_label}</div>
               </div>
               <div>
-                <div className={HINT_CLS}>Plan</div>
+                <div className={HINT_CLS}>Duration</div>
                 <div className="font-semibold">{lic.period_label}</div>
+                {lic.total_days ? <div className={HINT_CLS}>{lic.total_days} days</div> : null}
               </div>
               <div>
                 <div className={HINT_CLS}>From → To</div>
@@ -348,7 +646,12 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
               </div>
               <div>
                 <div className={HINT_CLS}>Days left</div>
-                <div className="font-semibold tabular-nums">{lic.days_remaining}</div>
+                <div className="font-semibold tabular-nums">{lic.status === "scheduled" ? "starts later" : lic.days_remaining}</div>
+                {lic.total_days && lic.status === "active" ? (
+                  <div className="mt-1 h-1.5 w-24 rounded-full bg-sunken overflow-hidden">
+                    <div className="h-full rounded-full" style={{ width: `${Math.min(100, (lic.days_remaining / lic.total_days) * 100)}%`, background: "linear-gradient(90deg,var(--sec),var(--sec-2))" }} />
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : (
@@ -698,6 +1001,11 @@ export default function ControlCenterPage() {
   useDocumentTitle("Control Center");
   const { isSuperAdmin, flash } = useAuth();
   const [tab, setTab] = useState(() => (window.location.hash || "#overview").slice(1));
+  const location = useLocation();
+  const [inboxCount, setInboxCount] = useState(0);
+  useEffect(() => {
+    if (location.hash) setTab(location.hash.slice(1));
+  }, [location.hash]);
   const [banner, setBanner] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [clients, setClients] = useState([]);
@@ -719,15 +1027,18 @@ export default function ControlCenterPage() {
     if (cl.ok) setClients(cl.data.clients || []);
     if (li.ok) setLicenses(li.data.licenses || []);
     if (ov.resp.ok) setOverview(ov.data);
+    const ib = await apiGet("/api/admin/inbox/unread-count", { cache: "no-store" });
+    if (ib.ok) setInboxCount(ib.data.unread || 0);
   }, []);
 
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
 
+  const navigateTo = useNavigate();
   useEffect(() => {
-    window.history.replaceState(null, "", `#${tab}`);
-  }, [tab]);
+    if (location.hash !== `#${tab}`) navigateTo({ hash: `#${tab}` }, { replace: true });
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const onHash = () => setTab((window.location.hash || "#overview").slice(1));
     window.addEventListener("hashchange", onHash);
@@ -789,6 +1100,11 @@ export default function ControlCenterPage() {
           >
             <UiIcon name={t.icon} size={14} />
             {t.label}
+            {t.id === "inbox" && inboxCount > 0 && (
+              <span className="min-w-[1.125rem] h-[1.125rem] px-1 rounded-full bg-danger text-white text-[0.625rem] grid place-items-center">
+                {inboxCount > 99 ? "99+" : inboxCount}
+              </span>
+            )}
             {t.id === "approvals" && (overview?.pending_approvals || 0) > 0 && (
               <span className="min-w-[1.125rem] h-[1.125rem] px-1 rounded-full bg-danger text-white text-[0.625rem] grid place-items-center">
                 {overview.pending_approvals}
@@ -874,13 +1190,14 @@ export default function ControlCenterPage() {
 
       {tab === "licenses" && (
         <div className="grid gap-4">
+          <ExpiringPanel onBanner={setBanner} />
           <div className="flex flex-wrap items-end justify-between gap-3">
             <label className="min-w-[280px]">
               Search clients
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name or email" />
             </label>
             <div className={HINT_CLS}>
-              Plans: {(catalog?.periods || []).map((p) => p.label).join(" · ")}
+              Durations: {(catalog?.periods || []).map((p) => p.label).join(" · ")}
             </div>
           </div>
           <div className={`${PANEL_CLS} p-0 overflow-x-auto`}>
@@ -889,7 +1206,7 @@ export default function ControlCenterPage() {
                 <tr className="text-muted">
                   <th className="py-3 px-4">Client</th>
                   <th>Tier</th>
-                  <th>Plan</th>
+                  <th>Duration</th>
                   <th>From</th>
                   <th>To</th>
                   <th>Days left</th>
@@ -906,7 +1223,10 @@ export default function ControlCenterPage() {
                         <div className={HINT_CLS}>{l.email}</div>
                       </td>
                       <td className="font-semibold">{l.tier_label}</td>
-                      <td>{l.period_label || "—"}</td>
+                      <td>
+                        {l.period_label || "—"}
+                        {l.total_days ? <span className={`${HINT_CLS} block`}>{l.total_days} days</span> : null}
+                      </td>
                       <td>{fmtDate(l.starts_at)}</td>
                       <td>{fmtDate(l.expires_at)}</td>
                       <td className="tabular-nums">{l.has_license ? l.days_remaining : "—"}</td>
@@ -944,6 +1264,8 @@ export default function ControlCenterPage() {
           </div>
         </div>
       )}
+
+      {tab === "inbox" && <InboxTab onCount={setInboxCount} />}
 
       {tab === "approvals" && <ApprovalsTab catalog={catalog} onBanner={setBanner} refreshAll={refreshAll} />}
 

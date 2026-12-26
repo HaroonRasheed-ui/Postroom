@@ -207,91 +207,18 @@ export default function ProfilePage() {
     <>
       <header className={PAGE_HEAD_CLS}>
         <div className="col-start-1 relative">
-          <h1 className="mb-0 text-side-ink">Brand settings</h1>
+          <h1 className="mb-0">Settings &amp; security</h1>
+          <p className="m-0 text-[0.875rem]">Your company profile, brand, plan and sign-in security.</p>
         </div>
       </header>
 
       <FlashBanner flash={activeFlash} />
 
-      {isSuperAdmin && allAccounts.length > 0 && (
-        <section className={`${PANEL_CLS} max-w-[960px] mb-5 grid gap-3 border-brand/40`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-[11px] font-bold uppercase tracking-wider text-brand">Super Admin Full Editor</div>
-            </div>
-            <select
-              className="min-w-[260px]"
-              value={selectedCompanyId || company?.id || ""}
-              onChange={(e) => handleSelectAdminCompany(e.target.value)}
-            >
-              {allAccounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  #{acc.id} {acc.company_name} ({acc.email})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-            <input
-              type="password"
-              placeholder="Set new password for selected account (min 8 chars)"
-              value={adminNewPw}
-              onChange={(e) => setAdminNewPw(e.target.value)}
-              className="flex-1 min-w-[220px]"
-            />
-            <button
-              type="button"
-              className={BTN_PRIMARY}
-              disabled={adminResettingPw || adminNewPw.trim().length < 8}
-              onClick={async () => {
-                setAdminResettingPw(true);
-                try {
-                  const targetId = selectedCompanyId || company?.id;
-                  const { resp, data, ok } = await apiPost(`/api/admin/users/${targetId}/set-password`, {
-                    new_password: adminNewPw,
-                    generate_temporary: false,
-                  });
-                  if (!ok) {
-                    setBanner({ message: apiError(resp, data, "Could not update password."), kind: "error" });
-                    return;
-                  }
-                  setAdminNewPw("");
-                  setBanner({ message: data.message || "Password updated.", kind: "ok" });
-                } finally {
-                  setAdminResettingPw(false);
-                }
-              }}
-            >
-              Set Password
-            </button>
-            <button
-              type="button"
-              className={BTN_GHOST}
-              disabled={adminResettingPw}
-              onClick={async () => {
-                setAdminResettingPw(true);
-                try {
-                  const targetId = selectedCompanyId || company?.id;
-                  const { resp, data, ok } = await apiPost(`/api/admin/users/${targetId}/set-password`, {
-                    generate_temporary: true,
-                  });
-                  if (!ok) {
-                    setBanner({ message: apiError(resp, data, "Could not reset password."), kind: "error" });
-                    return;
-                  }
-                  setBanner({
-                    message: `${data.message} Temporary password: ${data.temporary_password}`,
-                    kind: "ok",
-                  });
-                } finally {
-                  setAdminResettingPw(false);
-                }
-              }}
-            >
-              Generate Temp Password
-            </button>
-          </div>
-        </section>
+      {isSuperAdmin && (
+        <p className={`${HINT_CLS} -mt-1 mb-4`}>
+          These are your own company settings. To edit a client's profile, password or license, open
+          Control center › Clients.
+        </p>
       )}
 
       {loading && !company ? (
@@ -432,7 +359,7 @@ export default function ProfilePage() {
 
           {!isSuperAdmin || impersonating ? (
             <div className="max-w-[960px] mt-8">
-              <PlanLicenseCard onMessage={setBanner} />
+              {!isSuperAdmin && <PlanLicenseCard onMessage={setBanner} />}
             </div>
           ) : null}
           {!impersonating && (

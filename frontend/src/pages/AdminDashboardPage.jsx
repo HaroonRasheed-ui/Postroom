@@ -3,13 +3,13 @@ import { apiError, apiGet, apiPatch, apiPost } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import { useAuth } from "../context/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { BTN_GHOST, BTN_PRIMARY, CARD_CLS, SPINNER_CLS } from "../ui/classes";
+import { BTN_GHOST, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
 
 export default function AdminDashboardPage() {
   useDocumentTitle("Admin Console");
   const { flash, showFlash, clearFlash, isSuperAdmin } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState("users");
+  const [tab, setTab] = useState("rbac");
   const [overview, setOverview] = useState(null);
   const [users, setUsers] = useState([]);
   const [packages, setPackages] = useState([]);
@@ -132,8 +132,7 @@ export default function AdminDashboardPage() {
   }
 
   async function handleUpdatePackage(pkg) {
-    const days = window.prompt(`Duration days for ${pkg.name}:`, String(pkg.duration_days));
-    if (days === null) return;
+    const days = pkg.duration_days;
     const plats = window.prompt(`Max platforms for ${pkg.name}:`, String(pkg.max_platforms));
     if (plats === null) return;
     const { resp, data, ok } = await apiPatch(`/api/admin/packages/${pkg.id}`, {
@@ -179,11 +178,11 @@ export default function AdminDashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="m-0 mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-brand-text">
-            {isSuperAdmin ? "Master Administration" : "Administration"}
+            Staff, tiers and system
           </p>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="m-0 font-display text-2xl font-bold tracking-[-0.02em] text-ink">
-              {isSuperAdmin ? "Super Admin Console" : "Admin Console"}
+              Team &amp; system
             </h1>
             {isSuperAdmin && (
               <span className="rounded-full border border-amber-400/50 bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-600">
@@ -193,28 +192,16 @@ export default function AdminDashboardPage() {
           </div>
         </div>
         <button type="button" className={BTN_PRIMARY} onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? "Close Form" : "+ Create User"}
+          {showCreate ? "Close form" : "+ Add client account"}
         </button>
       </div>
 
       <FlashBanner flash={flash} onDismiss={clearFlash} />
 
-      {overview && (
-        <div className="grid grid-cols-5 gap-3 max-[900px]:grid-cols-2">
-          {[
-            { label: "Total Users", val: overview.total_users, cls: "card-cinematic-champagne border-t-[3px]! border-t-[#6366f1]!" },
-            { label: "Pending Approvals", val: overview.pending_approvals, cls: "card-cinematic-bronze border-t-[3px]! border-t-[#8b5cf6]!" },
-            { label: "Active Licences", val: overview.active_subscriptions, cls: "card-cinematic-mocha border-t-[3px]! border-t-[#0ea5e9]!" },
-            { label: "Expiring <= 7d", val: overview.expiring_soon, cls: "card-cinematic-espresso border-t-[3px]! border-t-[#F8DFA0]!" },
-            { label: "Suspended", val: overview.suspended_users, cls: "card-cinematic-chocolate border-t-[3px]! border-t-[#493020]!" },
-          ].map((kpi) => (
-            <div key={kpi.label} className={`card-luxury-base ${kpi.cls} p-3.5! shadow-card`}>
-              <div className="text-xs font-semibold text-muted">{kpi.label}</div>
-              <div className="mt-1 font-display text-2xl font-bold text-ink">{kpi.val}</div>
-            </div>
-          ))}
-        </div>
-      )}
+      <p className={`${HINT_CLS} m-0 -mt-2`}>
+        Clients, their licenses and approvals live in the Clients, Licenses, Approvals and Inbox tabs. This page is for
+        your own team accounts, tier limits, AI usage, the audit log and the video worker.
+      </p>
 
       {workerStatus && (
         <div className={`card-luxury-base card-cinematic-ivory flex flex-wrap items-center justify-between gap-3 p-3.5! shadow-card`}>
@@ -256,12 +243,7 @@ export default function AdminDashboardPage() {
               <option value="company">Company</option>
               <option value="individual">Individual</option>
             </select>
-            <select value={newUser.package_id} onChange={(e) => setNewUser({ ...newUser, package_id: e.target.value })}>
-              <option value="">No initial package</option>
-              {packages.map((p) => (
-                <option key={p.id} value={p.id}>{p.name} ({p.max_platforms} plat / {p.duration_days}d)</option>
-              ))}
-            </select>
+            <p className={`${HINT_CLS} m-0 self-center`}>Assign the license (tier and duration) from the Licenses tab after creating the account.</p>
             <label className="inline-flex items-center gap-2 text-sm font-medium text-ink">
               <input type="checkbox" checked={newUser.free_generation_enabled} onChange={(e) => setNewUser({ ...newUser, free_generation_enabled: e.target.checked })} />
               Enable Free Generation
@@ -273,48 +255,11 @@ export default function AdminDashboardPage() {
         </form>
       )}
 
-      {subModalUser && (
-        <form onSubmit={handleAssignSubscription} className={`${CARD_CLS} grid gap-3 border-brand`}>
-          <h2 className="m-0 text-base font-bold text-ink">
-            Assign / Renew Licence — {subModalUser.company_name} ({subModalUser.email})
-          </h2>
-          <div className="grid grid-cols-3 gap-3 max-[800px]:grid-cols-1">
-            <select required value={subForm.package_id} onChange={(e) => setSubForm({ ...subForm, package_id: e.target.value })}>
-              <option value="">Select Package</option>
-              {packages.map((p) => (
-                <option key={p.id} value={p.id}>{p.name} ({p.max_platforms} platforms, {p.duration_days}d)</option>
-              ))}
-            </select>
-            <input type="number" min={1} placeholder="Override days (optional)" value={subForm.duration_days} onChange={(e) => setSubForm({ ...subForm, duration_days: e.target.value })} />
-            <input placeholder="Renewal note" value={subForm.note} onChange={(e) => setSubForm({ ...subForm, note: e.target.value })} />
-          </div>
-          <div className="flex gap-2">
-            <button type="submit" className={BTN_PRIMARY}>Save Licence</button>
-            <button type="button" className={BTN_GHOST} onClick={() => setSubModalUser(null)}>Cancel</button>
-          </div>
-        </form>
-      )}
 
       <div className="flex flex-wrap gap-2">
         {[
-          { id: "users", label: "Users & Licences" },
-          ...(isSuperAdmin
-            ? [
-                {
-                  id: "content",
-                  label: `All Content & Posts (${
-                    (platformContent?.summary?.total_video_jobs || 0) +
-                    (platformContent?.summary?.total_publications || 0)
-                  })`,
-                },
-              ]
-            : []),
-          { id: "rbac", label: `RBAC Users (${rbacUsers.length})` },
-          {
-            id: "notifications",
-            label: `Notifications (${notifications.filter((n) => !n.is_read).length})`,
-          },
-          { id: "packages", label: "Packages" },
+          { id: "rbac", label: `Team accounts (${rbacUsers.length})` },
+          { id: "packages", label: "Tier limits" },
           { id: "usage", label: "AI Usage" },
           { id: "audit", label: "Audit Logs" },
         ].map((t) => (
@@ -687,14 +632,14 @@ export default function AdminDashboardPage() {
                 <code className="text-xs text-muted">{p.code}</code>
               </div>
               <div className="text-sm text-muted">
-                Max Platforms: <strong>{p.max_platforms}</strong> &middot; Duration: <strong>{p.duration_days} days</strong>
+                Channels: <strong>{p.max_platforms}</strong> <span className="text-[11px]">(duration is chosen per client: Demo, Quarterly, Semi-annual or Annual)</span>
               </div>
               <div className="text-xs text-muted">
                 Free Gen: {p.allow_free_generation ? "Yes" : "No"} &middot; Paid AI: {p.allow_paid_ai ? "Yes" : "No"}
               </div>
               {isSuperAdmin ? (
                 <button type="button" className={BTN_GHOST} onClick={() => handleUpdatePackage(p)}>
-                  Edit Quota / Duration
+                  Edit limits
                 </button>
               ) : (
                 <span className="text-[11px] text-muted">Master settings editable by Super Admin only.</span>

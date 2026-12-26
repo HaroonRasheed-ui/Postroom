@@ -221,6 +221,72 @@ export default function DashboardPage() {
         </div>
       </header>
 
+      {(() => {
+        const steps = [
+          {
+            done: Boolean(company?.what_they_do && company?.audience && company?.offer),
+            title: "Tell us about your business",
+            hint: "What you do, who you serve and your offer. Every caption is written from this.",
+            to: "/profile",
+            cta: "Open settings",
+          },
+          {
+            done: Boolean(license?.has_license && license.status !== "expired"),
+            title: "Choose a plan",
+            hint: license?.has_license ? "Your plan is set." : "Start with the 10-day demo or pick a plan.",
+            to: "/profile#plan",
+            cta: "Choose plan",
+          },
+          {
+            done: (data?.connected_video_count || 0) > 0,
+            title: "Connect a social account",
+            hint: "Sign in to LinkedIn, Instagram, Facebook, TikTok or X once. We never see your password.",
+            to: "/accounts",
+            cta: "Connect",
+          },
+          {
+            done: platformStats.some((p) => (p.created_count || 0) > 0),
+            title: "Create your first post",
+            hint: "Type an idea (or leave it blank) and Postroom writes the caption and designs the image.",
+            to: "/create?platform=linkedin",
+            cta: "Create",
+          },
+        ];
+        const doneCount = steps.filter((x) => x.done).length;
+        if (doneCount === steps.length || !data) return null;
+        return (
+          <section className="mb-4 rounded-[18px] border border-line bg-surface backdrop-blur-[var(--glass-blur)] shadow-card p-4 grid gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="m-0 text-[1.05rem]">Getting started</h2>
+                <p className="m-0 text-[0.8125rem] text-muted">Four quick steps and you're publishing. {doneCount} of {steps.length} done.</p>
+              </div>
+              <div className="h-2 w-48 rounded-full bg-sunken overflow-hidden" aria-hidden="true">
+                <div className="h-full rounded-full" style={{ width: `${(doneCount / steps.length) * 100}%`, background: "linear-gradient(90deg,var(--sec),var(--sec-2))" }} />
+              </div>
+            </div>
+            <ol className="list-none m-0 p-0 grid grid-cols-4 max-[1000px]:grid-cols-2 max-[560px]:grid-cols-1 gap-2.5">
+              {steps.map((st, i) => (
+                <li key={st.title} className={`rounded-[14px] border p-3 grid gap-1.5 content-start ${st.done ? "border-[color-mix(in_srgb,var(--ok)_35%,transparent)] bg-ok-soft" : "border-line bg-surface-2"}`}>
+                  <span className="flex items-center gap-2">
+                    <span className={`grid place-items-center w-6 h-6 rounded-full text-[0.75rem] font-bold ${st.done ? "bg-ok text-white" : "gold-fill border"}`}>
+                      {st.done ? <UiIcon name="check" size={12} /> : i + 1}
+                    </span>
+                    <strong className="text-[0.875rem]">{st.title}</strong>
+                  </span>
+                  <span className="text-[0.75rem] text-muted leading-snug">{st.hint}</span>
+                  {!st.done && (
+                    <Link to={st.to} className="text-[0.8125rem] font-semibold no-underline text-brand-text hover:underline w-fit">
+                      {st.cta} →
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </section>
+        );
+      })()}
+
       <section aria-label="Create for a channel" className="grid grid-cols-5 max-[1000px]:grid-cols-3 max-[600px]:grid-cols-2 gap-2.5 mb-4 stagger">
         {QUICK_CHANNELS.map((ch) => (
           <Link

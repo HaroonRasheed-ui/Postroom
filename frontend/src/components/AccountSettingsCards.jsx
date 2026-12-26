@@ -40,7 +40,11 @@ export function PlanLicenseCard({ onMessage }) {
     const { data, ok } = await apiGet("/api/me/license", { cache: "no-store" });
     if (ok) {
       setState(data);
-      setTier((data.tiers || [])[1]?.code || (data.tiers || [])[0]?.code || "");
+      const cur = data.license || {};
+      setTier(cur.tier || (data.tiers || [])[1]?.code || (data.tiers || [])[0]?.code || "");
+      if (cur.period && cur.period !== "demo") setPeriod(cur.period);
+      // Ending soon or ended: open the renewal form straight away.
+      if (cur.has_license && (cur.status === "expired" || (cur.status === "active" && cur.days_remaining <= 15))) setOpen(true);
     }
   }
   useEffect(() => {
@@ -72,7 +76,7 @@ export function PlanLicenseCard({ onMessage }) {
     <section id="plan" className={SECTION_CLS} aria-labelledby="setPlan">
       <div className={INTRO_CLS}>
         <h2 id="setPlan" className="text-[1.0625rem] mb-1 text-brand-text">Plan &amp; license</h2>
-        <p className="text-muted text-[0.8125rem] m-0">Set by Postroom. Ask for a change and we'll confirm it.</p>
+        <p className="text-muted text-[0.8125rem] m-0">Set by Postroom. Renew or ask for a change and we'll confirm it. We remind you before it ends.</p>
       </div>
       <div className={`${PANEL_CLS} grid gap-5`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -92,7 +96,7 @@ export function PlanLicenseCard({ onMessage }) {
             <div className="grid grid-cols-4 max-[720px]:grid-cols-2 gap-4">
               <ReadOnly label="From" value={fmtDate(lic.starts_at)} />
               <ReadOnly label="To" value={fmtDate(lic.expires_at)} />
-              <ReadOnly label="Days left" value={lic.days_remaining} />
+              <ReadOnly label="Days left" value={lic.status === "scheduled" ? "Starts later" : `${lic.days_remaining} of ${lic.total_days || Math.round(total)}`} />
               <ReadOnly label="Platforms" value={lic.max_platforms || "—"} />
             </div>
             <div className="h-2 rounded-full bg-sunken overflow-hidden" aria-hidden="true">
@@ -106,6 +110,12 @@ export function PlanLicenseCard({ onMessage }) {
             {state.pending_request.period_label}. Waiting for confirmation.
           </p>
         ) : open ? (
+          <>
+          {lic.has_license && (lic.status === "expired" || lic.days_remaining <= 15) && (
+            <p className="m-0 rounded-[10px] bg-warn-soft text-warn px-3 py-2 text-[0.875rem] font-medium">
+              {lic.status === "expired" ? "Your plan has ended." : `Your plan ends in ${lic.days_remaining} day${lic.days_remaining === 1 ? "" : "s"}.`} Pick a plan below and we'll renew it.
+            </p>
+          )}
           <form onSubmit={submit} className="grid grid-cols-[1fr_1fr_auto] max-[720px]:grid-cols-1 gap-3 items-end">
             <label>
               Tier
@@ -118,7 +128,7 @@ export function PlanLicenseCard({ onMessage }) {
               </select>
             </label>
             <label>
-              Billing period
+              Duration
               <select value={period} onChange={(e) => setPeriod(e.target.value)}>
                 {(state.periods || []).map((p) => (
                   <option key={p.code} value={p.code}>
@@ -129,17 +139,18 @@ export function PlanLicenseCard({ onMessage }) {
             </label>
             <div className="flex gap-2">
               <button type="submit" className={BTN_PRIMARY} disabled={saving}>
-                {saving ? "Sending…" : "Send request"}
+                {saving ? "Sending…" : lic.has_license ? "Request renewal" : "Request this plan"}
               </button>
               <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
                 Cancel
               </button>
             </div>
           </form>
+          </>
         ) : (
           <div>
             <button type="button" className={BTN_GHOST} onClick={() => setOpen(true)}>
-              Request a plan change
+              {lic.has_license ? "Renew or change plan" : "Choose a plan"}
             </button>
           </div>
         )}

@@ -76,11 +76,12 @@ function GroupLabel({ children, collapsed }) {
 }
 
 export default function Sidebar({ collapsed = false, onToggleCollapse }) {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { company, user, isAdmin, isSuperAdmin, impersonating, logoUrl, logout, subscription } = useAuth();
   const [inboxCount, setInboxCount] = useState(0);
+  const [adminCount, setAdminCount] = useState(0);
 
   const onCreatePage = pathname === "/create";
   const activePlatform = onCreatePage ? searchParams.get("platform") || "linkedin" : "";
@@ -101,6 +102,21 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
       window.clearInterval(t);
     };
   }, [clientView, company, pathname]);
+
+  useEffect(() => {
+    if (!isAdmin || impersonating) return undefined;
+    let alive = true;
+    const load = () =>
+      apiGet("/api/admin/inbox/unread-count", { cache: "no-store" })
+        .then(({ data, ok }) => alive && ok && setAdminCount(data.unread || 0))
+        .catch(() => {});
+    load();
+    const t = window.setInterval(load, 30000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [isAdmin, impersonating, pathname]);
 
   async function handleLogout(e) {
     e.preventDefault();
@@ -164,7 +180,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           <div className="mt-3 mx-1 rounded-[12px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 max-[900px]:hidden">
             <p className="m-0 text-[0.6875rem] uppercase tracking-[0.12em] text-side-muted">Workspace</p>
             <p className="m-0 mt-0.5 text-[0.875rem] font-semibold text-white truncate" title={company?.company_name}>
-              {isSuperAdmin && !impersonating ? "Postroom HQ" : company?.company_name || "My workspace"}
+              {company?.company_name || (isSuperAdmin ? "Postroom HQ" : "My workspace")}
             </p>
             {planLabel && (
               <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold text-[#c7d2fe] bg-[rgba(99,102,241,0.18)] border border-[rgba(129,140,248,0.35)]">
@@ -236,7 +252,8 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           {isAdmin && (
             <>
               <GroupLabel collapsed={collapsed}>Administration</GroupLabel>
-              <NavItem to="/admin" icon="shield" label={isSuperAdmin ? "Control center" : "Admin console"} section="admin" active={pathname === "/admin"} collapsed={collapsed} />
+              <NavItem to="/admin#overview" icon="shield" label={isSuperAdmin ? "Control center" : "Admin console"} section="admin" active={pathname === "/admin" && hash !== "#inbox"} collapsed={collapsed} />
+              <NavItem to="/admin#inbox" icon="bell" label="Admin inbox" section="inbox" active={pathname === "/admin" && hash === "#inbox"} collapsed={collapsed} badge={adminCount} />
               <NavItem to="/integrations" icon="sliders" label="Platform setup" section="integrations" active={pathname === "/integrations"} collapsed={collapsed} />
             </>
           )}

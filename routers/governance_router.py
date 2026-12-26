@@ -467,3 +467,76 @@ def admin_request_access(company_id: int, payload: AccessRequestPayload, request
 @router.get("/api/admin/approvals")
 def admin_approvals(status: str = "", admin: dict[str, Any] = Depends(require_admin)):
     return {"ok": True, "approvals": gov.list_content_approvals(status=status or None)[:100]}
+
+
+# ------------------------------------------------------------------------------------------- admin inbox
+
+
+_EVENT_LINKS = {
+    "plan_request": "/admin#approvals",
+    "new_registration": "/admin#approvals",
+    "registration": "/admin#approvals",
+    "license_expiring": "/admin#licenses",
+    "license_expired": "/admin#licenses",
+}
+
+
+def _admin_event_meta(kind: str) -> dict[str, str]:
+    k = str(kind or "")
+    if k.startswith("license"):
+        return {"group": "licenses", "label": "License", "link": "/admin#licenses"}
+    if k.startswith("content_"):
+        return {"group": "content", "label": "Client decision", "link": "/admin#approvals"}
+    if k.startswith("data_access"):
+        return {"group": "access", "label": "Data access", "link": "/admin#clients"}
+    if k in ("plan_request",):
+        return {"group": "approvals", "label": "Plan request", "link": "/admin#approvals"}
+    if "regist" in k or "signup" in k:
+        return {"group": "approvals", "label": "New account", "link": "/admin#approvals"}
+    return {"group": "other", "label": "Update", "link": _EVENT_LINKS.get(k, "/admin")}
+
+
+@router.get("/api/admin/inbox")
+def admin_inbox(request: Request, admin: dict[str, Any] = Depends(require_admin)):
+    rows = db.list_admin_notifications(unread_only=False, limit=150)
+    items = [{**r, **_admin_event_meta(r.get("event_type"))} for r in rows]
+    return {"ok": True, "items": items, "unread": sum(1 for r in rows if not int(r.get("is_read") or 0))}
+
+
+@router.get("/api/admin/inbox/unread-count")
+def admin_inbox_count(request: Request, admin: dict[str, Any] = Depends(require_admin)):
+    with db.session() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM admin_notifications WHERE is_read = 0").fetchone()
+    pending_plans = len(gov.list_plan_requests(status="pending"))
+    return {"ok": True, "unread": int(row["n"] if row else 0), "pending_plan_requests": pending_plans}
+
+
+class InboxReadPayload(BaseModel):
+    ids: list[int] = []
+
+
+@router.post("/api/admin/inbox/read")
+def admin_inbox_read(payload: InboxReadPayload, admin: dict[str, Any] = Depends(require_admin)):
+    if payload.ids:
+        for nid in payload.ids[:500]:
+            db.mark_admin_notification_read(int(nid), int(admin["id"]))
+    else:
+        with db.session() as conn:
+            conn.execute("UPDATE admin_notifications SET is_read = 1, resolved_by = ?, resolved_at = ? WHERE is_read = 0",
+                         (int(admin["id"]), gov._now()))
+    return {"ok": True}
+
+
+@router.get("/api/admin/licenses/expiring")
+def admin_expiring(days: int = 30, admin: dict[str, Any] = Depends(require_admin)):
+    from services import license_reminders as rem
+
+    return {"ok": True, "items": rem.expiring_soon(max(1, min(400, int(days)))),
+            "schedule": rem.SCHEDULE, "email_configured": bool(rem.os.getenv("SMTP_HOST", "").strip())}
+
+
+@router.post("/api/admin/license-reminders/run")
+def admin_run_reminders(admin: dict[str, Any] = Depends(require_admin)):
+    from services import license_reminders as rem
+
+    return rem.run_once()

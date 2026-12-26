@@ -36,16 +36,18 @@ function AdminDeniedRedirect() {
 }
 
 function NotificationBell() {
-  const { company, isSuperAdmin, impersonating } = useAuth();
-  const [counts, setCounts] = useState({ unread: 0, pending_approvals: 0 });
+  const { company, isAdmin, isSuperAdmin, impersonating } = useAuth();
+  const [n, setN] = useState(0);
   const location = useLocation();
+  // Staff (not working as a client) see the admin inbox; clients see their own inbox.
+  const staff = (isAdmin || isSuperAdmin) && !impersonating;
   useEffect(() => {
-    if (!company || (isSuperAdmin && !impersonating)) return undefined;
+    if (!company && !staff) return undefined;
     let alive = true;
     const load = () =>
-      apiGet("/api/notifications/unread-count", { cache: "no-store" })
+      apiGet(staff ? "/api/admin/inbox/unread-count" : "/api/notifications/unread-count", { cache: "no-store" })
         .then(({ data, ok }) => {
-          if (alive && ok) setCounts({ unread: data.unread || 0, pending_approvals: data.pending_approvals || 0 });
+          if (alive && ok) setN(staff ? data.unread || 0 : (data.unread || 0) + (data.pending_approvals || 0));
         })
         .catch(() => {});
     load();
@@ -54,13 +56,12 @@ function NotificationBell() {
       alive = false;
       window.clearInterval(t);
     };
-  }, [company, isSuperAdmin, impersonating, location.pathname]);
-  if (!company || (isSuperAdmin && !impersonating)) return null;
-  const n = counts.unread + counts.pending_approvals;
+  }, [company, staff, location.pathname, location.hash]);
+  if (!company && !staff) return null;
   return (
     <Link
-      to="/notifications"
-      title="Notifications and approvals"
+      to={staff ? "/admin#inbox" : "/notifications"}
+      title={staff ? "Admin inbox" : "Notifications and approvals"}
       aria-label={n ? `${n} new notifications` : "Notifications"}
       className={TOPBAR_BTN + " relative no-underline"}
     >
@@ -255,9 +256,15 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
               : "Your account is approved, but you need an active package subscription to generate content."}
           </div>
         )}
-        {company?.approval_status === "approved" && !isAdmin && subscription?.status === "active" && subscription?.days_remaining <= 7 && (
-          <div className="mb-4 rounded-[10px] border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] bg-warn-soft px-4 py-3 text-sm text-warn backdrop-blur-sm">
-            <strong>Licence Expiring Soon:</strong> Your {subscription.package_name} licence expires in {subscription.days_remaining} day(s).
+        {company?.approval_status === "approved" && !isAdmin && subscription?.status === "active" && subscription?.days_remaining <= 15 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] bg-warn-soft px-4 py-3 text-sm text-warn">
+            <span>
+              <strong>Your plan ends in {subscription.days_remaining} day{subscription.days_remaining === 1 ? "" : "s"}.</strong>{" "}
+              Renew it now so posting never stops.
+            </span>
+            <Link to="/profile#plan" className="rounded-[9px] bg-white/80 border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] px-3 py-1.5 font-semibold text-[#7a4b00] no-underline hover:bg-white">
+              Renew plan
+            </Link>
           </div>
         )}
         {children}
