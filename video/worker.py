@@ -540,7 +540,8 @@ class VideoWorker:
         # Portrait follows the same casting decision as the voice, so face, age and voice always match.
         cast = self._voice_cast(job)
         persona = resolve_persona(cast.gender, cast.age_group)
-        is_anim = str(settings.get("video_mode") or "realistic") == "animated"
+        is_anim = str(settings.get("video_mode") or "realistic") == "animated" or str(
+            settings.get("visual_look") or "") == "animated_3d"
         aspect = str(settings.get("aspect_ratio") or "9:16")
         size = {"9:16": "1024x1536", "16:9": "1536x1024"}.get(aspect, "1024x1024")
         aspect_slug = aspect.replace(":", "x")
@@ -1405,7 +1406,8 @@ class VideoWorker:
                     "- cast: 1 to 3 recurring on-screen people, each one line with a FIXED look reused in every "
                     "scene: gender, age, ethnicity, face (beard, glasses), exact clothing and colours (e.g. 'Khalid: "
                     "Saudi man, about 45, short grey beard, white thobe, red-and-white shemagh with black agal'). "
-                    "Real people, never cartoons.\n"
+                    + ("Stylised 3D animated characters (modern animated film), consistent designs.\n"
+                       if str(settings.get("visual_look") or "") == "animated_3d" else "Real people, never cartoons.\n") +
                     f"- voiceover_script: at most {target_words} words in {lang_name}; the exact words a human narrator "
                     "says. Natural, conversational, confident; hook first, one concrete benefit, clear call to action. "
                     "Never read production notes, timings, captions or developer instructions from the brief.\n"
@@ -1466,8 +1468,9 @@ class VideoWorker:
                 cast = [" ".join(str(c if not isinstance(c, dict) else
                                      ": ".join(str(v) for v in c.values())).split())[:220]
                         for c in cast_raw if c][:3]
-                scenes = [{**sc, "visual_prompt": self._realism_prompt(str(sc.get("visual_prompt") or ""), cast,
-                                                                       saudi=saudi, aspect=str(settings.get("aspect_ratio") or "16:9"))}
+                wrap = self._scene_prompt(settings)
+                scenes = [{**sc, "visual_prompt": wrap(str(sc.get("visual_prompt") or ""), cast,
+                                                       saudi=saudi, aspect=str(settings.get("aspect_ratio") or "16:9"))}
                           for sc in scenes]
                 if dialogue_on and scenes and all(str(sc.get("line") or "").strip() for sc in scenes):
                     spoken_lang = "Arabic" if lang == "ar" else "English"
@@ -1516,7 +1519,7 @@ class VideoWorker:
             words_per_second=self._words_per_second(settings),
         )
         fallback_scenes = self._fallback_commercial_scenes(scene_count, cname=cname, offer=offer, saudi=saudi)
-        fallback_scenes = [{**sc, "visual_prompt": self._realism_prompt(
+        fallback_scenes = [{**sc, "visual_prompt": self._scene_prompt(settings)(
             sc["visual_prompt"], [], saudi=saudi, aspect=str(settings.get("aspect_ratio") or "16:9"))}
             for sc in fallback_scenes]
         return _remember({"voiceover_script": fallback_script, "scenes": fallback_scenes})
@@ -1529,13 +1532,36 @@ class VideoWorker:
         look = (
             "Photorealistic live-action footage, real people with natural skin texture and natural expressions, "
             f"shot on a stabilised cinema camera, {frame}, soft natural window light, realistic colours, "
-            "subtle handheld movement, shallow depth of field."
+            "smooth dynamic camera movement (slow dolly-in, tracking shot or gentle orbit), a lively background "
+            "with natural motion (colleagues walking past, city traffic, moving reflections, swaying plants), "
+            "shallow depth of field."
         )
         place = (" Authentic Saudi / Gulf business setting: modern Riyadh offices, Arabic calligraphy art, "
                  "men in white thobes and shemagh or ghutra, women in abaya and hijab." if saudi else "")
         people = (" Same characters in every scene, identical faces and clothing: " + "; ".join(cast) + ".") if cast else ""
         clean = " ".join(str(visual or "").split())
         return f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks."[:1900]
+
+    @staticmethod
+    def _animated_prompt(visual: str, cast: list[str], *, saudi: bool, aspect: str) -> str:
+        """Same scene as a modern 3D animated film shot: expressive characters with real body language,
+        a moving camera and a living set (the reference look: premium studio animation, not clip art)."""
+        frame = {"9:16": "vertical 9:16 framing", "1:1": "square framing"}.get(aspect, "widescreen framing")
+        look = (
+            "High-end 3D animated film style, Pixar-quality stylised characters with expressive faces, "
+            "fluid full-body animation and natural body language (walking, gesturing while talking, turning, "
+            f"nodding, laughing), {frame}, dynamic cinematic camera (tracking, dolly-in, gentle orbit), "
+            "soft global illumination, rich colours, a living animated background with small moving details."
+        )
+        place = (" Modern Saudi / Gulf setting: stylised Riyadh offices and skyline, men in white thobes and "
+                 "shemagh, women in abaya and hijab." if saudi else "")
+        people = (" Same animated characters in every scene, identical design and clothing: " + "; ".join(cast) + ".") if cast else ""
+        clean = " ".join(str(visual or "").split())
+        return f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks."[:1900]
+
+    def _scene_prompt(self, settings: dict[str, Any]):
+        """The scene wrapper for this job's look: live action (default) or 3D animated characters."""
+        return self._animated_prompt if str(settings.get("visual_look") or "") == "animated_3d" else self._realism_prompt
 
     # On-screen banner copy must be marketing copy, never the brief's production/format language.
     _BANNER_LEAK_RE = re.compile(
@@ -1755,6 +1781,7 @@ class VideoWorker:
                             approved=approved,
                             max_spend_usd=per_scene_max + 0.05,
                             generate_audio=dialogue_on,
+                            style="animated" if str(settings.get("visual_look") or "") == "animated_3d" else "realistic",
                         )
                     )
                     req_id = sub.request_id
@@ -2430,6 +2457,7 @@ class VideoWorker:
                     resolution=str(settings.get("resolution") or "720P"),
                     approved=bool(job.get("cost_approved")),
                     max_spend_usd=float(job["estimated_cost_usd"]),
+                    style="animated" if str(settings.get("visual_look") or "") == "animated_3d" else "realistic",
                 )
             )
             req_id = sub.request_id

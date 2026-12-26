@@ -1952,7 +1952,7 @@ def render_reel(inp: ReelInputs, *, work_dir: Path, output: Path) -> Path:
             top_offset=top_offset,
             end_layout=end_layout,
             # Keep the hook card off the presenter's face and off the logo (top-right).
-            avoid=_presenter_avoid_boxes(inp) + ([(0.58, 0.0, 0.42, 0.13, "face")] if logo_i is not None else []),
+            avoid=_presenter_avoid_boxes(inp) + ([(0.58, 0.0, 0.42, 0.13, "face")] if logo_h else []),
         )
         ass_path = work_dir / "overlay.ass"
         ass_path.write_text(ass, encoding="utf-8")

@@ -37,6 +37,58 @@ const PLATFORM_LABEL = {
   twitter_x: "X",
 };
 
+/** Super admin: what paid AI video cost in the last 30 days, per client and per model. */
+function AiSpendPanel() {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let alive = true;
+    apiGet("/api/admin/ai-spend?days=30", { cache: "no-store" }).then(({ data, ok }) => {
+      if (!alive) return;
+      if (ok && data?.ok) setD(data);
+      else setErr("AI spend couldn't be loaded.");
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (err) return <section className={PANEL_CLS}><p className={HINT_CLS}>{err}</p></section>;
+  if (!d) return null;
+  return (
+    <section className={`${PANEL_CLS} grid gap-3 content-start`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className={SECTION_TITLE_CLS}>AI credits used (last 30 days)</h2>
+        <span className="text-[1.5rem] font-bold tabular-nums">${d.total_usd.toFixed(2)}</span>
+      </div>
+      <p className={`${HINT_CLS} m-0`}>
+        {d.paid_videos} videos used AI credits · {d.free_videos} were free. {d.note}
+      </p>
+      <div className="grid grid-cols-2 max-[800px]:grid-cols-1 gap-4">
+        <div className="grid gap-1.5 content-start">
+          <p className="m-0 text-[0.8125rem] font-semibold text-muted uppercase tracking-wide">By client</p>
+          {d.by_client.length === 0 && <p className={`${HINT_CLS} m-0`}>No paid videos yet.</p>}
+          {d.by_client.map((c) => (
+            <div key={c.company_id} className="flex justify-between gap-3 text-[0.875rem] border-b border-line pb-1.5 last:border-0">
+              <span className="truncate">{c.company_name} <span className={HINT_CLS}>· {c.videos} videos</span></span>
+              <span className="tabular-nums font-semibold">${c.usd.toFixed(2)}</span>
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-1.5 content-start">
+          <p className="m-0 text-[0.8125rem] font-semibold text-muted uppercase tracking-wide">By AI model</p>
+          {d.by_model.length === 0 && <p className={`${HINT_CLS} m-0`}>No paid videos yet.</p>}
+          {d.by_model.map((m) => (
+            <div key={m.model} className="flex justify-between gap-3 text-[0.875rem] border-b border-line pb-1.5 last:border-0">
+              <span className="truncate">{m.label} <span className={HINT_CLS}>· {m.videos}</span></span>
+              <span className="tabular-nums font-semibold">${m.usd.toFixed(2)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function fmtDate(iso) {
   if (!iso) return "—";
   try {
@@ -1072,6 +1124,7 @@ export default function ControlCenterPage() {
               ))}
             </section>
           </div>
+          {isSuperAdmin && <AiSpendPanel />}
         </div>
       )}
 

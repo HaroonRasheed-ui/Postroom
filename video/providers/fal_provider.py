@@ -44,6 +44,18 @@ REALISTIC_NEGATIVE_PROMPT = (
     "text, letters, words, subtitles, captions, watermark, logo, signature, cartoon, anime, 3d render, cgi, "
     "illustration, blurry, low quality, distorted face, extra fingers, deformed hands"
 )
+# 3D animated look (Pixar-quality characters): keep cartoons, block live action, text and stiffness.
+ANIMATED_NEGATIVE_PROMPT = (
+    "text, letters, words, subtitles, captions, watermark, logo, signature, photorealistic, live action, "
+    "real people, photo, flat 2D clip art, stiff static pose, blurry, low quality, distorted face, extra fingers, "
+    "deformed hands"
+)
+
+
+def _negative_for(style: str | None) -> str:
+    return ANIMATED_NEGATIVE_PROMPT if str(style or "") == "animated" else REALISTIC_NEGATIVE_PROMPT
+
+
 KLING_AVATAR_MODEL = "fal-ai/kling-video/ai-avatar/v2/standard"
 KLING_AVATAR_PRO_MODEL = "fal-ai/kling-video/ai-avatar/v2/pro"
 # MiniMax H3 Max Lip Sync: photo + audio -> talking presenter. Renders in ~20 s (Kling: ~3-4 min).
@@ -60,6 +72,11 @@ OMNIHUMAN_SCENE_PROMPT = (
     " Natural hand gestures that follow the meaning of the speech, relaxed shoulders and posture shifts, "
     "a very slow subtle camera push-in, gentle natural movement in the softly blurred background "
     "(light and people far behind), photoreal, stable identity and clothing."
+)
+OMNIHUMAN_ANIMATED_PROMPT = (
+    " Expressive 3D animated character performance: lively hand gestures that follow the speech, head tilts, "
+    "eyebrow and shoulder movement, smooth camera push-in, the animated background gently alive. Keep the same "
+    "stylised 3D look, identity and clothing throughout."
 )
 
 FAL_STORAGE_DELETE_URL = "https://rest.fal.ai/storage/files/delete"
@@ -475,7 +492,7 @@ class FalVideoProvider:
             "prompt": prompt,
             "duration": str(duration),
             "aspect_ratio": aspect,
-            "negative_prompt": REALISTIC_NEGATIVE_PROMPT,
+            "negative_prompt": _negative_for(getattr(req, "style", "realistic")),
             "cfg_scale": 0.5,
         }
 
@@ -495,7 +512,7 @@ class FalVideoProvider:
             "duration": f"{duration}s",
             "resolution": "1080p" if res == "1080P" else "720p",
             "generate_audio": bool(getattr(req, "generate_audio", False)),
-            "negative_prompt": REALISTIC_NEGATIVE_PROMPT,
+            "negative_prompt": _negative_for(getattr(req, "style", "realistic")),
         }
 
     def build_kling_avatar_payload(
@@ -515,7 +532,10 @@ class FalVideoProvider:
             return {
                 "image_url": image_url,
                 "audio_url": audio_url,
-                "prompt": _validate_prompt((text + OMNIHUMAN_SCENE_PROMPT)[:1500], max(caps.max_prompt_length, 1500)),
+                "prompt": _validate_prompt(
+                    (text + (OMNIHUMAN_ANIMATED_PROMPT if getattr(req, "style", "") == "animated" else OMNIHUMAN_SCENE_PROMPT))[:1500],
+                    max(caps.max_prompt_length, 1500),
+                ),
             }
         prompt = _validate_prompt(req.prompt, caps.max_prompt_length)
         return {

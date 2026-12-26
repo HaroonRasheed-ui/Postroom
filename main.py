@@ -1145,6 +1145,9 @@ def _build_history_data(company: dict, *, days: int = 30) -> dict:
             "media_url": media_url,
             "publish_summary": pub_summary,
             "error_message": j.get("error_message"),
+            "uses_credits": str(j.get("provider") or "") in ("fal", "openai_video"),
+            "cost_usd": float(j.get("actual_cost_usd") or j.get("estimated_cost_usd") or 0)
+            if str(j.get("provider") or "") in ("fal", "openai_video") else 0.0,
         })
     raw_drafts = db.list_drafts(cid, limit=30, created_by=creator_id, since_iso=cutoff_iso)
     image_items = []

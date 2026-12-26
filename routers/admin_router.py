@@ -1699,3 +1699,69 @@ def admin_client_analytics(
     }
 
 
+
+
+_PAID_PROVIDERS = ("fal", "openai_video")
+_MODEL_NAMES = {
+    "fal-ai/kling-video/v2.5-turbo/pro/text-to-video": "Kling 2.5 (realistic / 3D animated scenes)",
+    "fal-ai/veo3.1/fast": "Veo 3.1 (speaking scenes)",
+    "fal-ai/bytedance/omnihuman/v2": "OmniHuman 2.0 (talking presenter)",
+    "fal-ai/kling-video/ai-avatar/v2/standard": "Kling Avatar Std (talking presenter)",
+    "fal-ai/kling-video/ai-avatar/v2/pro": "Kling Avatar Pro (talking presenter)",
+    "minimax/h3-max/lip-sync/image-to-video": "H3 lip sync (talking presenter)",
+    "openai/ai-scene-video-v1": "OpenAI scenes",
+}
+
+
+@router.get("/ai-spend")
+def admin_ai_spend(days: int = 30, admin: dict[str, Any] = Depends(require_super_admin)):
+    """Paid AI video spend (fal.ai / OpenAI) per client and per model, plus free video count, for the last
+    `days` days. Uses the actual cost when the provider reported it, else the approved estimate."""
+    from datetime import datetime, timedelta, timezone
+
+    days = max(1, min(int(days or 30), 366))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    names: dict[int, str] = {}
+    rows: list[Any] = []
+    with db.session() as conn:
+        for r in conn.execute("SELECT id, company_name FROM companies").fetchall():
+            names[int(r[0])] = str(r[1] or f"Client #{r[0]}")
+        rows = conn.execute(
+            "SELECT company_id, provider, model, status, estimated_cost_usd, actual_cost_usd "
+            "FROM video_jobs WHERE created_at >= ?",
+            (since,),
+        ).fetchall()
+    by_client: dict[int, dict[str, Any]] = {}
+    by_model: dict[str, dict[str, Any]] = {}
+    total = 0.0
+    paid_count = free_count = 0
+    for company_id, provider, model, status, est, act in rows:
+        if str(provider or "") not in _PAID_PROVIDERS:
+            free_count += 1
+            continue
+        # Failed/cancelled jobs that never reported a cost spent nothing billable.
+        cost = float(act) if act not in (None, "") else (
+            0.0 if str(status or "").upper() in ("FAILED", "CANCELLED", "REJECTED") else float(est or 0)
+        )
+        paid_count += 1
+        total += cost
+        cid = int(company_id or 0)
+        c = by_client.setdefault(cid, {"company_id": cid, "company_name": names.get(cid, f"Client #{cid}"),
+                                       "videos": 0, "usd": 0.0})
+        c["videos"] += 1
+        c["usd"] += cost
+        m = by_model.setdefault(str(model), {"model": str(model), "label": _MODEL_NAMES.get(str(model), str(model)),
+                                             "videos": 0, "usd": 0.0})
+        m["videos"] += 1
+        m["usd"] += cost
+    rnd = lambda items: sorted(({**i, "usd": round(i["usd"], 2)} for i in items), key=lambda i: -i["usd"])  # noqa: E731
+    return {
+        "ok": True,
+        "days": days,
+        "total_usd": round(total, 2),
+        "paid_videos": paid_count,
+        "free_videos": free_count,
+        "by_client": rnd(by_client.values()),
+        "by_model": rnd(by_model.values()),
+        "note": "Your real fal.ai balance is on the fal.ai dashboard (Billing). These figures are what Postroom ordered.",
+    }

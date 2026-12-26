@@ -825,6 +825,23 @@ def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:
     return min(order, key=_hit)
 
 
+XFADE_SECONDS = 0.5
+XFADE_TRANSITIONS = ("smoothleft", "zoomin", "wipeleft", "circleopen", "slideup", "fadeblack", "smoothright", "radial")
+
+
+def _media_duration(path: Path) -> float:
+    """Clip length in seconds via ffprobe (0.0 when unknown)."""
+    try:
+        _, fp = check_ffmpeg_available()
+        res = subprocess.run(
+            [fp, "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        return float((res.stdout or "0").strip() or 0)
+    except Exception:
+        return 0.0
+
+
 def concat_many_clips(
     clips: list[Path],
     output_path: Path,
@@ -855,7 +872,24 @@ def concat_many_clips(
         cmd.extend(["-i", str(clip)])
         fc_parts.append(f"[{idx}:v]{norm}[v{idx}]")
         v_labels.append(f"[v{idx}]")
-    fc_parts.append(f"{''.join(v_labels)}concat=n={len(clips)}:v=1:a=0[vout]")
+    # Varied scene transitions (slide, zoom, wipe, circle) instead of hard cuts. Each one overlaps the
+    # neighbouring clips by XFADE_SECONDS; the caller's audio is built for the full length, so the lost
+    # overlap is given back by holding the last frame (tpad) at the end.
+    durations = [_media_duration(c) for c in clips]
+    xf = XFADE_SECONDS
+    if all(d and d > xf * 2.5 for d in durations):
+        prev = v_labels[0]
+        offset = 0.0
+        for idx in range(1, len(clips)):
+            offset += float(durations[idx - 1]) - xf
+            out = f"[x{idx}]"
+            trans = XFADE_TRANSITIONS[(idx - 1) % len(XFADE_TRANSITIONS)]
+            fc_parts.append(f"{prev}{v_labels[idx]}xfade=transition={trans}:duration={xf}:offset={offset:.3f}{out}")
+            prev = out
+        lost = xf * (len(clips) - 1)
+        fc_parts.append(f"{prev}tpad=stop_mode=clone:stop_duration={lost:.3f}[vout]")
+    else:
+        fc_parts.append(f"{''.join(v_labels)}concat=n={len(clips)}:v=1:a=0[vout]")
 
     cmd.extend([
         "-filter_complex", ";".join(fc_parts),

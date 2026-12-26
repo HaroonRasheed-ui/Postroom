@@ -623,6 +623,15 @@ export default function HistoryPage() {
                         Created {v.created_label}
                         {v.duration ? ` · ${v.duration}s` : ""} · {v.publish_summary}
                       </p>
+                      <span
+                        className={`inline-flex w-fit items-center rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold ${
+                          v.uses_credits
+                            ? "bg-warn-soft text-warn border border-warn/30"
+                            : "bg-accent-soft text-accent-text border border-accent-line"
+                        }`}
+                      >
+                        {v.uses_credits ? `AI credits · $${Number(v.cost_usd || 0).toFixed(2)}` : "Free"}
+                      </span>
                       {v.prompt && (
                         <p className="m-0 text-ink-2 text-[0.8125rem] line-clamp-3 break-words">
                           {v.prompt}

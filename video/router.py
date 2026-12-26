@@ -112,6 +112,8 @@ class CreateVideoJobPayload(BaseModel):
     # (video.pricing.multi_scene_layout) so the approved estimate always matches what is ordered.
     scene_count: int = Field(default=1, ge=1, le=12)
     visual_style: str = "corporate"
+    # Look of AI (paid) videos: "live_action" (real people) | "animated_3d" (modern 3D animated characters).
+    visual_look: str = "live_action"
     animation_style: str = "brand_intro"
     # Presenter for animation_style "cartoon_character": "auto" (match the voice) | "male" | "female".
     cartoon_character: str = "auto"
@@ -429,6 +431,19 @@ def video_studio_page(request: Request):
     return RedirectResponse("/create?platform=facebook_page", status_code=303)
 
 
+def _plan_allows_paid_ai(company_id: int) -> bool:
+    """Admins and plans with allow_paid_ai may order paid AI video; everyone else uses the free engine."""
+    try:
+        from services.entitlements import get_subscription_summary
+
+        company = db.get_company(int(company_id)) or {}
+        if int(company.get("is_admin") or 0) == 1:
+            return True
+        return bool(get_subscription_summary(int(company_id)).get("allow_paid_ai"))
+    except Exception:
+        return True  # never hide options because of a lookup error; the server still enforces the plan
+
+
 @router.get("/capabilities")
 def get_capabilities(request: Request):
     company_id = _require_company_id(request)
@@ -482,6 +497,9 @@ def get_capabilities(request: Request):
         "test_mode": test_mode,
         # Free mode (VIDEO_FREE_MODE=1): realistic, presenter and animated videos all cost $0.
         "free_mode": free,
+        # False when this client's plan has no paid AI (Starter / Grow): the page then offers the free
+        # versions of every style and explains which plan unlocks AI-credit videos.
+        "plan_allows_paid_ai": _plan_allows_paid_ai(company_id),
         "modes": {
             "realistic": {
                 "available": True,
@@ -1432,6 +1450,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         "prompt_enhance": body.prompt_enhance,
         "video_mode": body.video_mode,
         "visual_style": body.visual_style,
+        "visual_look": "animated_3d" if body.visual_look == "animated_3d" else "live_action",
         "voiceover_language": body.voiceover_language,
         "voiceover_provider": body.voiceover_provider,
         "voiceover_speed": body.voiceover_speed,

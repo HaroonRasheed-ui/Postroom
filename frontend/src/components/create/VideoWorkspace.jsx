@@ -15,6 +15,37 @@ import { useAuth } from "../../context/AuthContext";
 
 // OmniHuman 2.0 first: lip sync plus gestures that follow the speech, body language and natural
 // camera/background motion (about $0.105/s). Kling Avatar Standard is the budget choice (about $0.056/s).
+const ANIM_AI_MODEL_ID = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video";
+
+/** True when a job was made by a paid AI provider (fal.ai or OpenAI video). */
+export function jobUsesCredits(job) {
+  const p = String(job?.provider || "");
+  return p === "fal" || p === "openai_video";
+}
+
+/** "Free (built-in engine)" or "AI credits: $0.84 spent (estimate $0.90)". */
+export function jobCreditsText(job) {
+  if (!job) return "";
+  if (!jobUsesCredits(job)) return "Free (made on this server, no AI credits)";
+  const est = Number(job.estimated_cost_usd || 0);
+  const act = job.actual_cost_usd == null ? null : Number(job.actual_cost_usd);
+  if (act != null && act > 0) return `AI credits used: $${act.toFixed(2)} (estimate $${est.toFixed(2)})`;
+  return `Uses AI credits: estimate $${est.toFixed(2)}`;
+}
+
+/** Small badge that says up front whether a choice spends AI credits. */
+function CostPill({ paid }) {
+  return (
+    <span
+      className={`inline-flex w-fit shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold uppercase tracking-wide ${
+        paid ? "bg-warn-soft text-warn border border-warn/30" : "bg-accent-soft text-accent-text border border-accent-line"
+      }`}
+    >
+      {paid ? "Uses AI credits" : "Free"}
+    </span>
+  );
+}
+
 const AVATAR_MODEL_IDS = [
   "fal-ai/bytedance/omnihuman/v2",
   "fal-ai/kling-video/ai-avatar/v2/standard",
@@ -152,6 +183,9 @@ export default function VideoWorkspace({
   const [openaiVideoReady, setOpenaiVideoReady] = useState(false);
   const [realisticReady, setRealisticReady] = useState(true);
   const [presenterReady, setPresenterReady] = useState(true);
+  // "classic" = free built-in look; "modern3d" = AI 3D animated characters (fal, uses credits).
+  const [aiLook, setAiLook] = useState("classic");
+  const [planAllowsPaid, setPlanAllowsPaid] = useState(true);
   const [workerOnline, setWorkerOnline] = useState(true);
   const [voReady, setVoReady] = useState(true);
   const [animationStylesList, setAnimationStylesList] = useState([
@@ -264,7 +298,12 @@ export default function VideoWorkspace({
   );
 
   const defaultRealisticModel = useCallback(
-    (style = selectedStyle, modelId = falModel) => {
+    (style = selectedStyle, modelId = falModel, look = aiLook) => {
+      if (style === "animated" && look === "modern3d") {
+        return models.find((m) => m.id === ANIM_AI_MODEL_ID) ||
+          models.find((m) => m.mode === "realistic" && m.generation_mode === "text_to_video") ||
+          models[0];
+      }
       const chosenId =
         style === "talking_avatar"
           ? AVATAR_MODEL_IDS.includes(modelId)
@@ -277,17 +316,18 @@ export default function VideoWorkspace({
         models[0]
       );
     },
-    [models, selectedStyle, falModel]
+    [models, selectedStyle, falModel, aiLook]
   );
 
   const videoCostKind = useCallback(
-    (style = selectedStyle) => {
-      if (freeMode || style === "animated") return "free";
+    (style = selectedStyle, look = aiLook) => {
+      if (freeMode) return "free";
+      if (style === "animated" && !(look === "modern3d" && falVideoReady)) return "free";
       if (falVideoReady) return "fal";
       if (style === "realistic" && openaiVideoReady) return "openai";
       return "free";
     },
-    [freeMode, falVideoReady, openaiVideoReady, selectedStyle]
+    [freeMode, falVideoReady, openaiVideoReady, selectedStyle, aiLook]
   );
 
   const refreshEstimate = useCallback(
@@ -299,12 +339,13 @@ export default function VideoWorkspace({
       modelId = falModel,
       resVal = falRes,
       loaded = readinessLoaded,
+      look = aiLook,
     } = {}) => {
       const seq = ++estimateSeqRef.current;
       clearTimeout(estimateTimerRef.current);
       setCostApproved(false);
 
-      const kind = videoCostKind(style);
+      const kind = videoCostKind(style, look);
       if (!loaded) {
         setEstimateState("loading");
         return;
@@ -357,7 +398,7 @@ export default function VideoWorkspace({
           return;
         }
 
-        const m = defaultRealisticModel(style, modelId);
+        const m = defaultRealisticModel(style, modelId, look);
         if (!m) {
           finish(false, "No video model is configured.");
           return;
@@ -871,7 +912,10 @@ export default function VideoWorkspace({
         });
       }
 
-      const fm = data.free_mode === true;
+      // A plan without paid AI (Starter / Grow) gets the free version of every style.
+      const planPaid = data.plan_allows_paid_ai !== false;
+      setPlanAllowsPaid(planPaid);
+      const fm = data.free_mode === true || !planPaid;
       const falR = !fm && Boolean(data.modes?.realistic?.fal_configured);
       const oaiR = !fm && Boolean(data.modes?.realistic?.openai_video_configured);
       const realR = fm || falR || oaiR || Boolean(data.modes?.realistic?.configured);
@@ -1094,7 +1138,8 @@ export default function VideoWorkspace({
         window.crypto && crypto.randomUUID
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
-      const isAnim = selectedStyle === "animated";
+      const aiAnim = selectedStyle === "animated" && costKind === "fal";
+      const isAnim = selectedStyle === "animated" && !aiAnim;
       let promptText = prompt.trim();
       if (!promptText) {
         const sug = await suggestPrompt("");
@@ -1147,6 +1192,7 @@ export default function VideoWorkspace({
                 ? "openai_video"
                 : "stock",
         video_mode: isAnim ? "animated" : "realistic",
+        visual_look: aiLook === "modern3d" && (aiAnim || selectedStyle === "talking_avatar") ? "animated_3d" : "live_action",
         target_platform: selectedPlatform,
         auto_compose: true,
         duration_mode: durMode,
@@ -1332,7 +1378,8 @@ export default function VideoWorkspace({
     }
   }
 
-  const isAnim = selectedStyle === "animated";
+  // The classic (free engine) options only apply when the animated video is built on this server.
+  const isAnim = selectedStyle === "animated" && videoCostKind() !== "fal";
   const engine = isAnim || freeMode;
   const showCharacter =
     (isAnim && animationStyle !== "anim_3d_motion") ||
@@ -1468,7 +1515,7 @@ export default function VideoWorkspace({
       "";
     return `Platform: ${jobMeta.display_name}\nStyle: ${jobStyleLabel}\nDuration: ${dur} s\nFormat: ${
       jobSettings.aspect_ratio || ""
-    }\nResolution: ${resStr}${voice}`;
+    }\nResolution: ${resStr}${voice}\nCredits: ${jobCreditsText(activeJob)}`;
   }, [activeJob, jobSettings, jobMeta, jobStyleLabel]);
 
   const jobDone = activeJob?.status === "COMPLETED";
@@ -1774,6 +1821,7 @@ export default function VideoWorkspace({
                 >
                   Realistic AI Video
                 </strong>
+                <CostPill paid={videoCostKind("realistic") !== "free"} />
                 <span className={HINT_CLS}>
                   {freeMode
                     ? "Stock footage and AI images for each scene, with voiceover, captions and your logo. Free."
@@ -1814,6 +1862,7 @@ export default function VideoWorkspace({
                 >
                   Talking presenter
                 </strong>
+                <CostPill paid={!freeMode && presenterReady} />
                 <span className={HINT_CLS}>
                   {freeMode
                     ? "A 3D character presents your script with lip sync and gestures. Free."
@@ -1852,14 +1901,57 @@ export default function VideoWorkspace({
                 >
                   Animated Video
                 </strong>
+                <CostPill paid={videoCostKind("animated") !== "free"} />
                 <span className={HINT_CLS}>
-                  {freeMode
-                    ? "A talking 2D or 3D character in moving scenes. Free."
-                    : "A talking 2D or 3D character in moving scenes, or realistic stock footage with AI images. Free."}
+                  {videoCostKind("animated") !== "free"
+                    ? "Modern 3D animated characters with real body language, a moving camera and scene transitions."
+                    : "A talking 2D or 3D character in moving scenes, built on this server."}
                 </span>
               </button>
 
             </div>
+            {!freeMode && falVideoReady && (selectedStyle === "animated" || selectedStyle === "talking_avatar") && (
+              <div className="mt-3 rounded-xl border border-line bg-surface p-3.5">
+                <p className="m-0 mb-2 text-[0.875rem] font-semibold">
+                  {selectedStyle === "animated" ? "Character look" : "Presenter look"}
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2" role="radiogroup">
+                  {(selectedStyle === "animated"
+                    ? [
+                        { id: "modern3d", title: "Modern 3D animation", hint: "AI animated film look: expressive characters, body language, moving camera.", paid: true },
+                        { id: "classic", title: "Classic character", hint: "Simple 2D or 3D character made on this server.", paid: false },
+                      ]
+                    : [
+                        { id: "classic", title: "Real person", hint: "A photoreal presenter with lip sync.", paid: true },
+                        { id: "modern3d", title: "3D animated presenter", hint: "A stylised 3D character with lip sync and gestures.", paid: true },
+                      ]
+                  ).map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={aiLook === o.id}
+                      onClick={() => {
+                        setAiLook(o.id);
+                        refreshEstimate({ look: o.id });
+                      }}
+                      className={`text-left flex flex-col gap-1 rounded-lg border p-3 transition-colors ${
+                        aiLook === o.id
+                          ? "border-accent-strong bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent-strong)]"
+                          : "border-line bg-surface hover:border-line-strong"
+                      }`}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <strong className="text-[0.875rem]">{o.title}</strong>
+                        <CostPill paid={o.paid} />
+                      </span>
+                      <span className={HINT_CLS}>{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <details className="group mt-3" open={selectedStyle === "glass_promo" || selectedStyle === "commercial_3d"}>
               <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
                 <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
@@ -1893,8 +1985,9 @@ export default function VideoWorkspace({
                 >
                   Glass Promo
                 </strong>
+                <CostPill paid={false} />
                 <span className={HINT_CLS}>
-                  Dark-teal frosted glassmorphism cards with 01–02–03 stepper, logo end card, voiceover and subtitles. Free.
+                  Dark-teal frosted glassmorphism cards with 01–02–03 stepper, logo end card, voiceover and subtitles.
                 </span>
               </button>
 
@@ -1925,8 +2018,9 @@ export default function VideoWorkspace({
                 >
                   Commercial 3D
                 </strong>
+                <CostPill paid={false} />
                 <span className={HINT_CLS}>
-                  4-beat storyboard with 3D scenes, glassmorphism KPI cards, brand end card, voiceover and subtitles. Free.
+                  4-beat storyboard with 3D scenes, glassmorphism KPI cards, brand end card, voiceover and subtitles.
                 </span>
               </button>
               </div>
@@ -2038,6 +2132,15 @@ export default function VideoWorkspace({
 
             {engine && <p className={`${HINT_CLS} mt-2 mb-0`}>{freeEngineHint}</p>}
             {providerStatusHint && <p className={`${HINT_CLS} mt-3 mb-0`}>{providerStatusHint}</p>}
+            {!planAllowsPaid && (
+              <p className="mt-3 mb-0 flex gap-2 items-start py-2.5 px-3 rounded-lg bg-accent-soft text-accent-text text-[0.8125rem]">
+                <UiIcon name="check" size={16} />
+                <span>
+                  Your plan makes every style with the free video engine, so no AI credits are used. Real
+                  people, the AI talking presenter and modern 3D animation come with the Enterprise plan.
+                </span>
+              </p>
+            )}
           </div>
 
           <div className={STEP_RAIL_CARD}>

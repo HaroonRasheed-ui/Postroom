@@ -83,6 +83,8 @@ class TextToVideoRequest:
     max_spend_usd: float | None = None
     # Native audio (speech with lip sync, ambience) for models that render sound, e.g. Veo 3.1.
     generate_audio: bool = False
+    # "realistic" (live action) or "animated" (3D animated characters): picks the negative prompt.
+    style: str = "realistic"
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ class TalkingAvatarRequest:
     resolution: str | None = None
     approved: bool = False
     max_spend_usd: float | None = None
+    style: str = "realistic"  # "realistic" | "animated"
 
 
 @dataclass(frozen=True)
