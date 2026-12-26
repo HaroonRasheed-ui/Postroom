@@ -284,6 +284,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v3_governance(conn)
     _migrate_brand_kits(conn)
     _migrate_phase1_3_tables(conn)
+    from services.governance import ensure_sqlite_tables
+
+    ensure_sqlite_tables(conn)
 
 
 def _add_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> set[str]:

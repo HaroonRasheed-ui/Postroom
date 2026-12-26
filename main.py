@@ -42,6 +42,18 @@ _video_cleanup_task: asyncio.Task[None] | None = None
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _cleanup_task, _video_cleanup_task
+    if db.is_mssql() and _env_bool("AUTO_MIGRATE", True):
+        # SQL Server: apply pending additive Alembic revisions (e.g. licensing / approvals / 2FA tables).
+        try:
+            from alembic import command as _alembic_command
+            from alembic.config import Config as _AlembicConfig
+
+            _cfg = _AlembicConfig(str(Path(__file__).resolve().parent / "alembic.ini"))
+            _cfg.set_main_option("script_location", str(Path(__file__).resolve().parent / "alembic"))
+            await run_in_threadpool(_alembic_command.upgrade, _cfg, "head")
+            logger.info("Database migrations are up to date (alembic head).")
+        except Exception as exc:  # noqa: BLE001 - the app still starts; run `alembic upgrade head` by hand
+            logger.warning("Automatic database migration failed (run 'alembic upgrade head'): %s", exc)
     db.init_db()
     try:
         from services.rbac import bootstrap_superadmin
@@ -117,6 +129,9 @@ app = FastAPI(title="Postroom", lifespan=lifespan)
 app.include_router(video_page_router)
 app.include_router(video_router)
 app.include_router(admin_router)
+from routers.governance_router import router as governance_router  # noqa: E402
+
+app.include_router(governance_router)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
@@ -598,6 +613,8 @@ class RegisterPayload(BaseModel):
     account_type: str = "company"
     otp_channel: str = "email"
     otp_verification_token: str = ""
+    requested_tier: str = ""
+    requested_period: str = ""
 
 
 class OtpSendPayload(BaseModel):
@@ -1878,6 +1895,15 @@ def _do_login(request: Request, email: str, password: str) -> tuple[bool, int, s
 @app.post("/login")
 def login(request: Request, email: str = Form(), password: str = Form()):
     ok, status_code, msg, target = _do_login(request, email, password)
+    if ok:
+        from services import governance as _gov
+
+        subj = ("user", int(request.session["user_id"])) if request.session.get("user_id") else (
+            ("company", int(request.session["company_id"])) if request.session.get("company_id") else None)
+        if subj and _gov.two_factor_enabled(*subj):
+            # Form login cannot ask for the authenticator code: never let it skip two-factor.
+            request.session.clear()
+            ok, status_code, msg = False, 403, "Two-factor is on for this account. Sign in from the app login page."
     return _page_result(request, msg, ok=ok, error_to="/login", success_to=target, status_code=status_code)
 
 
@@ -1900,6 +1926,24 @@ def api_login(request: Request, payload: LoginPayload):
         return JSONResponse({"ok": False, "message": msg}, status_code=status_code)
     if user_rec:
         clear_failed_attempts(int(user_rec["id"]))
+    # Two-factor authentication: hold the new session until the authenticator code is verified.
+    from services import governance as _gov
+
+    subject = ("user", int(request.session["user_id"])) if request.session.get("user_id") else (
+        ("company", int(request.session["company_id"])) if request.session.get("company_id") else None)
+    if subject and _gov.two_factor_enabled(*subject):
+        import time as _time
+
+        snapshot = dict(request.session)
+        request.session.clear()
+        request.session["pending_2fa"] = {"subject": list(subject), "snapshot": snapshot, "ts": _time.time(),
+                                          "redirect": target, "msg": msg}
+        return {"ok": True, "two_factor_required": True,
+                "message": "Enter the 6-digit code from your authenticator app."}
+    return _login_success_payload(request, user_rec, msg, target)
+
+
+def _login_success_payload(request: Request, user_rec: dict | None, msg: str, target: str) -> dict:
     company = db.get_company(_company_id(request) or 0) or _actor_from_user_session(request)
     from services.entitlements import get_subscription_summary
     sub = get_subscription_summary(int(company["id"])) if (company and _company_id(request)) else None
@@ -1931,6 +1975,35 @@ def api_login(request: Request, payload: LoginPayload):
         "theme_css": theme.theme_css(company) if _company_id(request) else "",
         "theme_color": theme.theme_color(company) if _company_id(request) else "#80602F",
     }
+
+
+class TwoFactorCodePayload(BaseModel):
+    code: str
+
+
+@app.post("/api/auth/2fa/verify")
+def api_auth_2fa_verify(request: Request, payload: TwoFactorCodePayload):
+    """Second login step: check the TOTP / backup code and restore the held session."""
+    import time as _time
+
+    from services import governance as _gov
+    from services.rbac import check_rate_limit, client_ip
+
+    pending = request.session.get("pending_2fa") or {}
+    subject = pending.get("subject")
+    if not subject or _time.time() - float(pending.get("ts") or 0) > 300:
+        request.session.pop("pending_2fa", None)
+        return JSONResponse({"ok": False, "message": "Your sign-in expired. Enter your password again."}, status_code=401)
+    if not check_rate_limit(f"2fa:{client_ip(request)}:{subject[0]}:{subject[1]}", limit=6, window_seconds=60):
+        return JSONResponse({"ok": False, "message": "Too many codes tried. Wait a minute."}, status_code=429)
+    if not _gov.verify_two_factor(str(subject[0]), int(subject[1]), payload.code):
+        return JSONResponse({"ok": False, "message": "That code is not right. Try the newest code."}, status_code=400)
+    snapshot = dict(pending.get("snapshot") or {})
+    request.session.clear()
+    request.session.update(snapshot)
+    user_rec = db.get_user_by_id(int(subject[1])) if subject[0] == "user" else None
+    return _login_success_payload(request, user_rec, str(pending.get("msg") or "Logged in."),
+                                  str(pending.get("redirect") or "/dashboard"))
 
 
 @app.get("/forgot-password")
@@ -2406,6 +2479,7 @@ async def api_register_with_logo(request: Request):
     )
     if not ok or company is None:
         return JSONResponse({"ok": False, "message": msg}, status_code=400)
+    _record_signup_plan(int(company["id"]), str(form.get("requested_tier") or ""), str(form.get("requested_period") or ""))
     from services.entitlements import get_subscription_summary
     sub = get_subscription_summary(int(company["id"]))
     logo_asset = db.get_active_brand_asset(int(company["id"]), "logo")
@@ -2453,6 +2527,18 @@ def register(
     return _page_result(request, msg, ok=ok, error_to="/register", success_to="/dashboard")
 
 
+def _record_signup_plan(company_id: int, tier: str, period: str) -> None:
+    """The plan the client picked on the sign-up form becomes a plan request for the admin to approve."""
+    if not (tier or "").strip():
+        return
+    try:
+        from services import governance as _gov
+
+        _gov.create_plan_request(company_id, tier, period or "demo", "Chosen at sign-up")
+    except Exception as exc:  # noqa: BLE001 - never fail a registration over the plan choice
+        logger.warning("Could not record the sign-up plan for company %s: %s", company_id, exc)
+
+
 @app.post("/api/auth/register")
 def api_register(request: Request, payload: RegisterPayload):
     ok, msg, company = _do_register(
@@ -2475,6 +2561,7 @@ def api_register(request: Request, payload: RegisterPayload):
     )
     if not ok or company is None:
         return JSONResponse({"ok": False, "message": msg}, status_code=400)
+    _record_signup_plan(int(company["id"]), payload.requested_tier, payload.requested_period)
     from services.entitlements import get_subscription_summary
     sub = get_subscription_summary(int(company["id"]))
     logo_asset = db.get_active_brand_asset(int(company["id"]), "logo")
@@ -3253,6 +3340,11 @@ def api_profile_save(request: Request, payload: ProfilePayload):
     )
     if isinstance(profile_data, str):
         return JSONResponse({"ok": False, "message": profile_data}, status_code=400)
+    staff = bool(company.get("is_admin") or company.get("is_super_admin") or request.session.get("impersonator_id")
+                 or request.session.get("user_role") in ("super_admin", "company_admin"))
+    if not staff:
+        # The registered company name is locked for clients (it is tied to the license); staff can change it.
+        profile_data["company_name"] = company.get("company_name") or profile_data.get("company_name")
     db.update_company(company["id"], **profile_data)
     updated = db.get_company(company["id"])
     return {
