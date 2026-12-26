@@ -2,198 +2,14 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+# Media files only (logos, brand assets). Every record lives in SQL Server.
 DATA_DIR = Path(__file__).resolve().parent / ".data"
-DB_PATH = DATA_DIR / "app.db"
-_ready: set[str] = set()
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS companies (
-    id INTEGER PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
-    company_name TEXT NOT NULL,
-    what_they_do TEXT NOT NULL,
-    audience TEXT NOT NULL,
-    offer TEXT NOT NULL,
-    proof TEXT NOT NULL,
-    voice TEXT NOT NULL,
-    brand_colors TEXT NOT NULL,
-    website TEXT,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS linkedin_connections (
-    company_id INTEGER PRIMARY KEY,
-    access_token TEXT NOT NULL,
-    member_sub TEXT,
-    display_name TEXT,
-    email TEXT,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE TABLE IF NOT EXISTS oauth_states (
-    state TEXT PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE TABLE IF NOT EXISTS password_reset_tokens (
-    token TEXT PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    expires_at TEXT NOT NULL,
-    used INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE TABLE IF NOT EXISTS drafts (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    angle TEXT,
-    provider TEXT,
-    model TEXT,
-    captions_json TEXT,
-    caption TEXT,
-    alt_text TEXT,
-    image_path TEXT,
-    linkedin_post_id TEXT,
-    approved INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_drafts_company ON drafts(company_id, id DESC);
-
-CREATE TABLE IF NOT EXISTS video_jobs (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    idempotency_key TEXT,
-    provider TEXT NOT NULL,
-    model TEXT NOT NULL,
-    generation_mode TEXT NOT NULL,
-    prompt TEXT NOT NULL,
-    settings_json TEXT NOT NULL,
-    estimated_cost_usd REAL NOT NULL,
-    actual_cost_usd REAL,
-    cost_approved INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL,
-    worker_id TEXT,
-    claimed_at TEXT,
-    provider_request_id TEXT,
-    uploaded_urls_json TEXT,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    max_attempts INTEGER NOT NULL DEFAULT 3,
-    next_retry_at TEXT,
-    error_code TEXT,
-    error_message TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    expires_at TEXT,
-    completed_at TEXT,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_video_jobs_company ON video_jobs(company_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_video_jobs_status ON video_jobs(status, next_retry_at, id ASC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_video_jobs_idempotency
-    ON video_jobs(company_id, idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS video_assets (
-    id INTEGER PRIMARY KEY,
-    job_id INTEGER NOT NULL,
-    company_id INTEGER NOT NULL,
-    asset_type TEXT NOT NULL,
-    storage_key TEXT NOT NULL,
-    content_type TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL DEFAULT 0,
-    sha256 TEXT,
-    status TEXT NOT NULL,
-    expires_at TEXT,
-    delete_attempts INTEGER NOT NULL DEFAULT 0,
-    deleted_at TEXT,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_video_assets_job ON video_assets(job_id, id DESC);
-CREATE INDEX IF NOT EXISTS idx_video_assets_status_exp ON video_assets(status, expires_at);
-
-CREATE TABLE IF NOT EXISTS social_connections (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    platform TEXT NOT NULL,
-    account_id TEXT NOT NULL,
-    account_name TEXT,
-    access_token_enc TEXT NOT NULL,
-    refresh_token_enc TEXT,
-    scopes TEXT,
-    expires_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    UNIQUE(company_id, platform, account_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_social_conn_company ON social_connections(company_id, platform);
-
-CREATE TABLE IF NOT EXISTS video_publications (
-    id INTEGER PRIMARY KEY,
-    job_id INTEGER NOT NULL,
-    company_id INTEGER NOT NULL,
-    platform TEXT NOT NULL,
-    idempotency_key TEXT,
-    caption TEXT,
-    status TEXT NOT NULL,
-    platform_post_id TEXT,
-    platform_post_url TEXT,
-    warnings_json TEXT,
-    error_message TEXT,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    published_at TEXT,
-    FOREIGN KEY (job_id) REFERENCES video_jobs(id),
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_video_pub_job ON video_publications(job_id, platform, id DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_video_pub_idempotency
-    ON video_publications(company_id, job_id, platform, idempotency_key)
-    WHERE idempotency_key IS NOT NULL;
-
--- Developer-app credentials for each social platform (one row per app: linkedin, meta, tiktok, x).
--- Entered by a workspace admin on the Platform setup page; the secret is AES-256-GCM encrypted.
-CREATE TABLE IF NOT EXISTS platform_apps (
-    app TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    client_secret_enc TEXT NOT NULL,
-    secret_last4 TEXT,
-    redirect_uri TEXT,
-    extra_json TEXT,
-    updated_by INTEGER,
-    updated_at TEXT NOT NULL
-);
-
--- OAuth results that need a choice from the user (which Facebook Page / LinkedIn Page to connect).
--- payload_enc holds the candidate accounts *with their tokens*, encrypted; it expires after 30 minutes.
-CREATE TABLE IF NOT EXISTS oauth_pending (
-    company_id INTEGER NOT NULL,
-    app TEXT NOT NULL,
-    payload_enc TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (company_id, app),
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-"""
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -219,35 +35,29 @@ def _get_mssql_engine():
     return eng
 
 
-def connect() -> Any:
-    if is_mssql():
-        from db_engine import MssqlCompatConnection
+class DatabaseNotConfigured(RuntimeError):
+    """Raised when POSTROOM_DB_URL does not point at SQL Server."""
 
-        return MssqlCompatConnection(_get_mssql_engine())
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    conn.execute("PRAGMA foreign_keys = ON")
-    key = str(DB_PATH.resolve())
-    if key not in _ready:
-        # journal_mode is persistent in the database file, so set it once per
-        # process. Re-issuing it on every connect needs an exclusive lock and
-        # raised "database is locked" under concurrent worker/web traffic.
-        journal_mode = os.getenv("SQLITE_JOURNAL_MODE", "WAL").strip().upper()
-        if journal_mode in ("WAL", "DELETE", "TRUNCATE", "PERSIST") and str(DB_PATH) != ":memory:":
-            try:
-                conn.execute(f"PRAGMA journal_mode = {journal_mode}")
-            except sqlite3.OperationalError:
-                pass  # another connection holds a lock; the mode is already set or will be next start
-        conn.executescript(SCHEMA)
-        _migrate(conn)
-        _ready.add(key)
-    return conn
+
+def connect() -> Any:
+    """Open a connection to the Postroom SQL Server database (PostroomDB).
+
+    All application data lives in SQL Server. Set POSTROOM_DB_URL (mssql+pyodbc) or POSTROOM_MSSQL_ODBC
+    in .env; the schema is created and upgraded by Alembic (`alembic upgrade head`, run automatically on start).
+    """
+    if not is_mssql():
+        raise DatabaseNotConfigured(
+            "Postroom stores all data in SQL Server. Set POSTROOM_DB_URL in .env, e.g. "
+            "mssql+pyodbc:///?odbc_connect=DRIVER%3D%7BODBC+Driver+17+for+SQL+Server%7D%3BSERVER%3Dlocalhost%3B"
+            "DATABASE%3DPostroomDB%3BTrusted_Connection%3Dyes%3BTrustServerCertificate%3Dyes"
+        )
+    from db_engine import MssqlCompatConnection
+
+    return MssqlCompatConnection(_get_mssql_engine())
 
 
 @contextmanager
-def session() -> Iterator[sqlite3.Connection]:
+def session() -> Iterator[Any]:
     conn = connect()
     try:
         yield conn
@@ -257,82 +67,9 @@ def session() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
-    with session():
-        return None
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
-    migrations = {
-        "approved": "ALTER TABLE drafts ADD COLUMN approved INTEGER NOT NULL DEFAULT 0",
-        "image_prompt": "ALTER TABLE drafts ADD COLUMN image_prompt TEXT",
-        "image_format": "ALTER TABLE drafts ADD COLUMN image_format TEXT",
-        "visual_style": "ALTER TABLE drafts ADD COLUMN visual_style TEXT",
-        "quality_report_json": "ALTER TABLE drafts ADD COLUMN quality_report_json TEXT",
-        "image_key": "ALTER TABLE drafts ADD COLUMN image_key TEXT",
-        "image_storage": "ALTER TABLE drafts ADD COLUMN image_storage TEXT",
-        "image_status": "ALTER TABLE drafts ADD COLUMN image_status TEXT",
-        "image_expires_at": "ALTER TABLE drafts ADD COLUMN image_expires_at TEXT",
-        "image_delete_attempts": "ALTER TABLE drafts ADD COLUMN image_delete_attempts INTEGER NOT NULL DEFAULT 0",
-        "image_deleted_at": "ALTER TABLE drafts ADD COLUMN image_deleted_at TEXT",
-    }
-    for col, sql in migrations.items():
-        if col not in columns:
-            conn.execute(sql)
-    _migrate_social(conn)
-    _migrate_tenant_foundation(conn)
-    _migrate_v3_governance(conn)
-    _migrate_brand_kits(conn)
-    _migrate_phase1_3_tables(conn)
-    from services.governance import ensure_sqlite_tables
-
-    ensure_sqlite_tables(conn)
-
-
-def _add_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> set[str]:
-    """Add missing columns; returns the names that were added."""
-    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-    if not existing:
-        return set()
-    added: set[str] = set()
-    for col, decl in columns.items():
-        if col not in existing:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-            added.add(col)
-    return added
-
-
-def _migrate_social(conn: sqlite3.Connection) -> None:
-    # Admin concept: one admin manages the platform apps. On an existing database the oldest company
-    # (lowest id) becomes the admin; on a new database the first company to register does (create_company).
-    if "is_admin" in _add_columns(conn, "companies", {"is_admin": "INTEGER NOT NULL DEFAULT 0"}):
-        conn.execute("UPDATE companies SET is_admin = 1 WHERE id = (SELECT MIN(id) FROM companies)")
-    _add_columns(conn, "companies", {"is_super_admin": "INTEGER NOT NULL DEFAULT 0"})
-    # OAuth state now remembers which platform it belongs to, the PKCE verifier (encrypted), and where
-    # to send the user afterwards.
-    _add_columns(
-        conn,
-        "oauth_states",
-        {"platform": "TEXT NOT NULL DEFAULT 'linkedin'", "code_verifier_enc": "TEXT", "return_to": "TEXT"},
-    )
-    # Connection health: 'connected' or 'needs_reconnect' (token refresh failed / token expired).
-    _add_columns(
-        conn,
-        "social_connections",
-        {"status": "TEXT NOT NULL DEFAULT 'connected'", "status_message": "TEXT", "refresh_expires_at": "TEXT"},
-    )
-    _add_columns(
-        conn,
-        "linkedin_connections",
-        {
-            "refresh_token": "TEXT",
-            "expires_at": "TEXT",
-            "refresh_expires_at": "TEXT",
-            "scopes": "TEXT",
-            "status": "TEXT NOT NULL DEFAULT 'connected'",
-            "status_message": "TEXT",
-        },
-    )
+    """Fail fast at startup if SQL Server is not configured or not reachable."""
+    with session() as conn:
+        conn.execute("SELECT 1").fetchone()
 
 
 def _company_from_row(row: Any, *, include_secret: bool = False) -> dict[str, Any] | None:
@@ -774,7 +511,7 @@ def get_linkedin(company_id: int) -> dict[str, Any] | None:
                     "UPDATE linkedin_connections SET access_token = ? WHERE company_id = ? AND access_token = ?",
                     (_encrypt_secret(data["access_token"]), company_id, stored),
                 )
-        except sqlite3.Error:
+        except Exception:  # noqa: BLE001
             pass
     return data
 
@@ -1047,7 +784,7 @@ def record_image_delete_failure(draft_id: int, company_id: int) -> None:
         )
 
 
-def _draft_from_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+def _draft_from_row(row: Any) -> dict[str, Any] | None:
     if row is None:
         return None
     data = dict(row)
@@ -1068,150 +805,8 @@ def _draft_from_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 # Multi-tenant creative foundation (additive migration + tenant-isolated CRUD helpers)
 # ------------------------------------------------------------------------------------------
 
-TENANT_FOUNDATION_SCHEMA = """
-CREATE TABLE IF NOT EXISTS projects (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    objective TEXT,
-    status TEXT NOT NULL DEFAULT 'active',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    UNIQUE (company_id, id)
-);
-CREATE INDEX IF NOT EXISTS idx_projects_company ON projects(company_id, status, id DESC);
 
-CREATE TABLE IF NOT EXISTS company_brand_assets (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    asset_type TEXT NOT NULL,
-    label TEXT,
-    storage_key TEXT NOT NULL,
-    content_type TEXT,
-    sha256 TEXT,
-    is_active INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id)
-);
-CREATE INDEX IF NOT EXISTS idx_brand_assets_company ON company_brand_assets(company_id, asset_type, is_active);
-
-CREATE TABLE IF NOT EXISTS characters (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    project_id INTEGER,
-    name TEXT NOT NULL,
-    role TEXT,
-    gender TEXT,
-    cultural_context TEXT,
-    personality TEXT,
-    voice_config_json TEXT,
-    restrictions_json TEXT,
-    active_version_id INTEGER,
-    status TEXT NOT NULL DEFAULT 'active',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    FOREIGN KEY (company_id, project_id) REFERENCES projects(company_id, id),
-    UNIQUE (company_id, id)
-);
-CREATE INDEX IF NOT EXISTS idx_characters_company ON characters(company_id, project_id, status);
-
-CREATE TABLE IF NOT EXISTS character_versions (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    character_id INTEGER NOT NULL,
-    version_number INTEGER NOT NULL,
-    appearance_description TEXT NOT NULL,
-    clothing_json TEXT,
-    accessories_json TEXT,
-    dialogue_style TEXT,
-    approved INTEGER NOT NULL DEFAULT 0,
-    approved_at TEXT,
-    change_note TEXT,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    FOREIGN KEY (company_id, character_id) REFERENCES characters(company_id, id),
-    UNIQUE (company_id, character_id, version_number),
-    UNIQUE (company_id, id)
-);
-CREATE INDEX IF NOT EXISTS idx_char_versions_char ON character_versions(company_id, character_id, version_number DESC);
-
-CREATE TABLE IF NOT EXISTS character_assets (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    character_id INTEGER NOT NULL,
-    version_id INTEGER,
-    view_type TEXT NOT NULL,
-    storage_key TEXT NOT NULL,
-    content_type TEXT,
-    sha256 TEXT,
-    is_active INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    FOREIGN KEY (company_id, character_id) REFERENCES characters(company_id, id),
-    FOREIGN KEY (company_id, version_id) REFERENCES character_versions(company_id, id)
-);
-CREATE INDEX IF NOT EXISTS idx_char_assets_char ON character_assets(company_id, character_id, view_type);
-
-CREATE TABLE IF NOT EXISTS creative_memory (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    project_id INTEGER,
-    memory_type TEXT NOT NULL,
-    memory_key TEXT NOT NULL,
-    value_json TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'user',
-    source_job_id INTEGER,
-    is_approved INTEGER NOT NULL DEFAULT 0,
-    is_locked INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (company_id) REFERENCES companies(id),
-    FOREIGN KEY (company_id, project_id) REFERENCES projects(company_id, id),
-    FOREIGN KEY (source_job_id) REFERENCES video_jobs(id)
-);
-CREATE INDEX IF NOT EXISTS idx_creative_memory_lookup
-    ON creative_memory(company_id, project_id, memory_type, is_locked);
-"""
-
-
-def _migrate_tenant_foundation(conn: sqlite3.Connection) -> None:
-    """Safely and idempotently apply additive multi-tenant tables, columns, and BlueLedger seed."""
-    conn.executescript(TENANT_FOUNDATION_SCHEMA)
-    # Check existing columns before adding nullable project_id to legacy tables.
-    _add_columns(conn, "drafts", {"project_id": "INTEGER NULL"})
-    _add_columns(conn, "video_jobs", {"project_id": "INTEGER NULL"})
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_project ON drafts(company_id, project_id, id DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_video_jobs_project ON video_jobs(company_id, project_id, id DESC)")
-
-    # Seed the existing BlueLedger logo ONLY for its existing company record (never other tenants).
-    logo_rel = "assets/brands/blueledger-logo.png"
-    logo_file = Path(__file__).resolve().parent / logo_rel
-    if logo_file.is_file():
-        row = conn.execute(
-            "SELECT id FROM companies WHERE LOWER(company_name) LIKE '%blueledger%' ORDER BY id ASC LIMIT 1"
-        ).fetchone()
-        if row:
-            bl_company_id = int(row["id"])
-            existing = conn.execute(
-                "SELECT id FROM company_brand_assets WHERE company_id = ? AND asset_type = 'logo' AND is_active = 1 LIMIT 1",
-                (bl_company_id,),
-            ).fetchone()
-            if not existing:
-                now = _now()
-                conn.execute(
-                    """
-                    INSERT INTO company_brand_assets (
-                        company_id, asset_type, label, storage_key, content_type, is_active, created_at, updated_at
-                    ) VALUES (?, 'logo', 'Official BlueLedger Logo', ?, 'image/png', 1, ?, ?)
-                    """,
-                    (bl_company_id, logo_rel, now, now),
-                )
-
-
-def _assert_project_owned(conn: sqlite3.Connection, company_id: int, project_id: int | None) -> None:
+def _assert_project_owned(conn: Any, company_id: int, project_id: int | None) -> None:
     if project_id is None:
         return
     row = conn.execute(
@@ -1222,7 +817,7 @@ def _assert_project_owned(conn: sqlite3.Connection, company_id: int, project_id:
         raise ValueError(f"Project {project_id} does not belong to company {company_id}.")
 
 
-def _assert_character_owned(conn: sqlite3.Connection, company_id: int, character_id: int) -> None:
+def _assert_character_owned(conn: Any, company_id: int, character_id: int) -> None:
     row = conn.execute(
         "SELECT id FROM characters WHERE id = ? AND company_id = ?",
         (int(character_id), int(company_id)),
@@ -1231,7 +826,7 @@ def _assert_character_owned(conn: sqlite3.Connection, company_id: int, character
         raise ValueError(f"Character {character_id} does not belong to company {company_id}.")
 
 
-def _assert_version_owned(conn: sqlite3.Connection, company_id: int, character_id: int, version_id: int | None) -> None:
+def _assert_version_owned(conn: Any, company_id: int, character_id: int, version_id: int | None) -> None:
     if version_id is None:
         return
     row = conn.execute(
@@ -1244,7 +839,7 @@ def _assert_version_owned(conn: sqlite3.Connection, company_id: int, character_i
         )
 
 
-def _assert_job_owned(conn: sqlite3.Connection, company_id: int, job_id: int | None) -> None:
+def _assert_job_owned(conn: Any, company_id: int, job_id: int | None) -> None:
     if job_id is None:
         return
     row = conn.execute(
@@ -1704,180 +1299,6 @@ def resolve_effective_memory(
 # Phase 2 Governance: Onboarding, OTP, Packages, Subscriptions, Audit & Usage
 # ---------------------------------------------------------------------------
 
-def _migrate_v3_governance(conn: sqlite3.Connection) -> None:
-    """Idempotent additive migration for SQLite test/legacy mode (PostroomDB uses Alembic)."""
-    added = _add_columns(
-        conn,
-        "companies",
-        {
-            "username": "TEXT",
-            "contact_number": "TEXT NOT NULL DEFAULT ''",
-            "account_type": "TEXT NOT NULL DEFAULT 'company'",
-            "otp_verified": "INTEGER NOT NULL DEFAULT 1",
-            "otp_verified_at": "TEXT",
-            "approval_status": "TEXT NOT NULL DEFAULT 'approved'",
-            "approved_by": "INTEGER",
-            "approved_at": "TEXT",
-            "suspension_reason": "TEXT NOT NULL DEFAULT ''",
-            "free_generation_enabled": "INTEGER NOT NULL DEFAULT 1",
-            "created_by_admin_id": "INTEGER",
-        },
-    )
-    if added:
-        # Grandfather existing accounts safely
-        conn.execute(
-            "UPDATE companies SET account_type = 'company', otp_verified = 1, "
-            "approval_status = 'approved', free_generation_enabled = 1 WHERE approval_status IS NULL OR approval_status = ''"
-        )
-    conn.executescript(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_username ON companies(username) WHERE username IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS idx_companies_approval ON companies(approval_status, created_at);
-
-        CREATE TABLE IF NOT EXISTS otp_challenges (
-            id INTEGER PRIMARY KEY,
-            target TEXT NOT NULL,
-            channel TEXT NOT NULL,
-            purpose TEXT NOT NULL DEFAULT 'signup',
-            code_hash TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            max_attempts INTEGER NOT NULL DEFAULT 5,
-            expires_at TEXT NOT NULL,
-            verified_at TEXT,
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_otp_target_created ON otp_challenges(target, channel, created_at);
-
-        CREATE TABLE IF NOT EXISTS packages (
-            id INTEGER PRIMARY KEY,
-            code TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            max_platforms INTEGER NOT NULL DEFAULT 1,
-            duration_days INTEGER NOT NULL DEFAULT 30,
-            allow_free_generation INTEGER NOT NULL DEFAULT 1,
-            allow_paid_ai INTEGER NOT NULL DEFAULT 0,
-            is_active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS subscriptions (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            package_id INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'active',
-            starts_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            assigned_by INTEGER,
-            notes TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY (company_id) REFERENCES companies(id),
-            FOREIGN KEY (package_id) REFERENCES packages(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_subscriptions_company_status ON subscriptions(company_id, status, expires_at);
-
-        CREATE TABLE IF NOT EXISTS subscription_events (
-            id INTEGER PRIMARY KEY,
-            subscription_id INTEGER NOT NULL,
-            company_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            previous_expires_at TEXT,
-            new_expires_at TEXT,
-            actor_admin_id INTEGER,
-            note TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (subscription_id) REFERENCES subscriptions(id),
-            FOREIGN KEY (company_id) REFERENCES companies(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_sub_events_company ON subscription_events(company_id, created_at);
-
-        CREATE TABLE IF NOT EXISTS admin_notifications (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            message TEXT NOT NULL,
-            is_read INTEGER NOT NULL DEFAULT 0,
-            resolved_by INTEGER,
-            resolved_at TEXT,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (company_id) REFERENCES companies(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_admin_notif_unread ON admin_notifications(is_read, created_at);
-
-        CREATE TABLE IF NOT EXISTS admin_audit_logs (
-            id INTEGER PRIMARY KEY,
-            actor_admin_id INTEGER NOT NULL,
-            target_company_id INTEGER,
-            action TEXT NOT NULL,
-            before_json TEXT NOT NULL DEFAULT '{}',
-            after_json TEXT NOT NULL DEFAULT '{}',
-            ip_address TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (actor_admin_id) REFERENCES companies(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_audit_actor_time ON admin_audit_logs(actor_admin_id, created_at);
-        CREATE INDEX IF NOT EXISTS idx_audit_target_time ON admin_audit_logs(target_company_id, created_at);
-
-        CREATE TABLE IF NOT EXISTS usage_events (
-            id INTEGER PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            resource_type TEXT NOT NULL,
-            provider TEXT NOT NULL,
-            model TEXT NOT NULL DEFAULT '',
-            ref_id INTEGER,
-            estimated_cost_usd REAL NOT NULL DEFAULT 0,
-            actual_cost_usd REAL,
-            status TEXT NOT NULL DEFAULT 'completed',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (company_id) REFERENCES companies(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_usage_company_time ON usage_events(company_id, created_at);
-
-        CREATE TABLE IF NOT EXISTS worker_control (
-            id INTEGER PRIMARY KEY,
-            video_worker_paused INTEGER NOT NULL DEFAULT 0,
-            paused_by TEXT NOT NULL DEFAULT '',
-            paused_at TEXT,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS video_job_submissions (
-            id INTEGER PRIMARY KEY,
-            job_id INTEGER NOT NULL,
-            scene_index INTEGER NOT NULL,
-            provider TEXT NOT NULL,
-            idempotency_key TEXT NOT NULL,
-            provider_request_id TEXT,
-            status TEXT NOT NULL,
-            local_asset_path TEXT,
-            error_message TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY (job_id) REFERENCES video_jobs(id)
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_vjs_job_scene ON video_job_submissions(job_id, scene_index);
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_vjs_idempotency ON video_job_submissions(idempotency_key);
-        """
-    )
-    now = _now()
-    if not conn.execute("SELECT 1 FROM worker_control WHERE id = 1").fetchone():
-        conn.execute(
-            "INSERT INTO worker_control (id, video_worker_paused, paused_by, paused_at, updated_at) VALUES (1, 0, '', NULL, ?)",
-            (now,),
-        )
-    for code, name, max_p, days, allow_free, allow_paid in (
-        ("starter", "Starter", 1, 30, 1, 0),
-        ("growth", "Growth", 3, 30, 1, 0),
-        ("enterprise", "Enterprise", 6, 365, 1, 1),
-    ):
-        if not conn.execute("SELECT 1 FROM packages WHERE code = ?", (code,)).fetchone():
-            conn.execute(
-                "INSERT INTO packages (code, name, max_platforms, duration_days, allow_free_generation, allow_paid_ai, is_active, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-                (code, name, max_p, days, allow_free, allow_paid, now, now),
-            )
-
 
 def get_company_by_login(identifier: str) -> dict[str, Any] | None:
     ident = (identifier or "").strip()
@@ -1998,7 +1419,7 @@ def create_or_update_package(
 
 
 def get_latest_subscription(company_id: int) -> dict[str, Any] | None:
-    top_sql = "SELECT TOP (1) s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC" if is_mssql() else "SELECT s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC LIMIT 1"
+    top_sql = "SELECT TOP (1) s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC"
     with session() as conn:
         row = conn.execute(top_sql, (int(company_id),)).fetchone()
     return dict(row) if row else None
@@ -2068,10 +1489,10 @@ def assign_or_renew_subscription(
 def list_subscription_events(company_id: int | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
     with session() as conn:
         if company_id is not None:
-            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events WHERE company_id = ? ORDER BY id DESC" if is_mssql() else f"SELECT * FROM subscription_events WHERE company_id = ? ORDER BY id DESC LIMIT {int(limit)}"
+            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events WHERE company_id = ? ORDER BY id DESC"
             rows = conn.execute(sql, (int(company_id),)).fetchall()
         else:
-            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events ORDER BY id DESC" if is_mssql() else f"SELECT * FROM subscription_events ORDER BY id DESC LIMIT {int(limit)}"
+            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events ORDER BY id DESC"
             rows = conn.execute(sql).fetchall()
     return [dict(r) for r in rows]
 
@@ -2095,11 +1516,7 @@ def count_recent_otp_sends(target: str, channel: str, since_iso: str) -> int:
 
 
 def get_latest_otp_challenge(target: str, channel: str, purpose: str = "signup") -> dict[str, Any] | None:
-    sql = (
-        "SELECT TOP (1) * FROM otp_challenges WHERE target = ? AND channel = ? AND purpose = ? AND verified_at IS NULL ORDER BY id DESC"
-        if is_mssql()
-        else "SELECT * FROM otp_challenges WHERE target = ? AND channel = ? AND purpose = ? AND verified_at IS NULL ORDER BY id DESC LIMIT 1"
-    )
+    sql = "SELECT TOP (1) * FROM otp_challenges WHERE target = ? AND channel = ? AND purpose = ? AND verified_at IS NULL ORDER BY id DESC"
     with session() as conn:
         row = conn.execute(sql, (target.strip().lower(), channel.strip().lower(), purpose.strip().lower())).fetchone()
     return dict(row) if row else None
@@ -2126,11 +1543,7 @@ def create_admin_notification(company_id: int, event_type: str, message: str) ->
 
 def list_admin_notifications(*, unread_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
     where = "WHERE n.is_read = 0" if unread_only else ""
-    sql = (
-        f"SELECT TOP ({int(limit)}) n.*, c.email, c.company_name FROM admin_notifications n JOIN companies c ON n.company_id = c.id {where} ORDER BY n.id DESC"
-        if is_mssql()
-        else f"SELECT n.*, c.email, c.company_name FROM admin_notifications n JOIN companies c ON n.company_id = c.id {where} ORDER BY n.id DESC LIMIT {int(limit)}"
-    )
+    sql = f"SELECT TOP ({int(limit)}) n.*, c.email, c.company_name FROM admin_notifications n JOIN companies c ON n.company_id = c.id {where} ORDER BY n.id DESC"
     with session() as conn:
         rows = conn.execute(sql).fetchall()
     return [dict(r) for r in rows]
@@ -2171,11 +1584,7 @@ def insert_admin_audit_log(
 
 
 def list_admin_audit_logs(*, limit: int = 100) -> list[dict[str, Any]]:
-    sql = (
-        f"SELECT TOP ({int(limit)}) l.*, a.email AS actor_email FROM admin_audit_logs l LEFT JOIN companies a ON l.actor_admin_id = a.id ORDER BY l.id DESC"
-        if is_mssql()
-        else f"SELECT l.*, a.email AS actor_email FROM admin_audit_logs l LEFT JOIN companies a ON l.actor_admin_id = a.id ORDER BY l.id DESC LIMIT {int(limit)}"
-    )
+    sql = f"SELECT TOP ({int(limit)}) l.*, a.email AS actor_email FROM admin_audit_logs l LEFT JOIN companies a ON l.actor_admin_id = a.id ORDER BY l.id DESC"
     with session() as conn:
         rows = conn.execute(sql).fetchall()
     return [dict(r) for r in rows]
@@ -2219,10 +1628,10 @@ def count_usage_events_since(company_id: int, *, resource_type: str | None = Non
 def list_usage_events(*, company_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
     with session() as conn:
         if company_id is not None:
-            sql = f"SELECT TOP ({int(limit)}) * FROM usage_events WHERE company_id = ? ORDER BY id DESC" if is_mssql() else f"SELECT * FROM usage_events WHERE company_id = ? ORDER BY id DESC LIMIT {int(limit)}"
+            sql = f"SELECT TOP ({int(limit)}) * FROM usage_events WHERE company_id = ? ORDER BY id DESC"
             rows = conn.execute(sql, (int(company_id),)).fetchall()
         else:
-            sql = f"SELECT TOP ({int(limit)}) u.*, c.email, c.company_name FROM usage_events u JOIN companies c ON u.company_id = c.id ORDER BY u.id DESC" if is_mssql() else f"SELECT u.*, c.email, c.company_name FROM usage_events u JOIN companies c ON u.company_id = c.id ORDER BY u.id DESC LIMIT {int(limit)}"
+            sql = f"SELECT TOP ({int(limit)}) u.*, c.email, c.company_name FROM usage_events u JOIN companies c ON u.company_id = c.id ORDER BY u.id DESC"
             rows = conn.execute(sql).fetchall()
     return [dict(r) for r in rows]
 
@@ -2245,29 +1654,6 @@ def count_distinct_connected_platforms(company_id: int) -> list[str]:
             if r["p"]:
                 platforms.add(str(r["p"]))
     return sorted(platforms)
-
-
-def _migrate_brand_kits(conn: sqlite3.Connection) -> None:
-    if is_mssql():
-        return
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS brand_kits (
-            company_id INTEGER PRIMARY KEY,
-            display_name TEXT NOT NULL DEFAULT '',
-            logo_path TEXT,
-            logo_light_path TEXT,
-            logo_dark_path TEXT,
-            primary_colour TEXT NOT NULL DEFAULT '#16325C',
-            secondary_colour TEXT NOT NULL DEFAULT '#0F8B8D',
-            website TEXT NOT NULL DEFAULT '',
-            email TEXT NOT NULL DEFAULT '',
-            phone TEXT NOT NULL DEFAULT '',
-            cta_text TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
 
 
 def get_brand_kit(company_id: int) -> dict[str, Any]:
@@ -2406,148 +1792,6 @@ def update_brand_kit_logos(
     return get_brand_kit(company_id)
 
 
-def _migrate_phase1_3_tables(conn: sqlite3.Connection) -> None:
-    if is_mssql():
-        return
-    # Alembic is the source of truth: if alembic_version has already run, skip legacy SQLite DDL.
-    has_alembic = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
-    ).fetchone()
-    if has_alembic:
-        ver = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
-        if ver is not None:
-            return
-    _add_columns(
-        conn,
-        "companies",
-        {
-            "x_mode": "TEXT NOT NULL DEFAULT 'share'",
-            "allow_x_links": "INTEGER NOT NULL DEFAULT 1",
-            "retention_days": "INTEGER NOT NULL DEFAULT 0",
-            "is_internal": "INTEGER NOT NULL DEFAULT 0",
-        },
-    )
-    for tbl in ("drafts", "video_jobs", "video_publications"):
-        _add_columns(conn, tbl, {"created_by": "INTEGER"})
-    for tbl in ("drafts", "video_jobs"):
-        _add_columns(conn, tbl, {"deleted_at": "TEXT"})
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            company_id INTEGER,
-            name TEXT NOT NULL DEFAULT '',
-            email TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member',
-            must_change_password INTEGER NOT NULL DEFAULT 0,
-            is_active INTEGER NOT NULL DEFAULT 1,
-            failed_logins INTEGER NOT NULL DEFAULT 0,
-            locked_until TEXT,
-            deleted_at TEXT,
-            created_at TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE SET NULL
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_company ON users(company_id)")
-
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS content_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            company_id INTEGER NOT NULL,
-            created_by INTEGER,
-            deleted_at TEXT,
-            kind TEXT NOT NULL DEFAULT 'video',
-            title TEXT NOT NULL DEFAULT '',
-            caption TEXT NOT NULL DEFAULT '',
-            caption_variants_json TEXT,
-            scene_plan_json TEXT,
-            settings_json TEXT,
-            media_key TEXT,
-            thumbnail_key TEXT,
-            content_type TEXT,
-            size_bytes INTEGER,
-            duration_seconds REAL,
-            width INTEGER,
-            height INTEGER,
-            sha256 TEXT,
-            status TEXT NOT NULL DEFAULT 'draft',
-            created_at TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_ci_company_created ON content_items(company_id, created_at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_ci_status ON content_items(status)")
-
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS publications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            company_id INTEGER NOT NULL,
-            content_item_id INTEGER NOT NULL,
-            platform TEXT NOT NULL,
-            account_id TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL DEFAULT 'queued',
-            external_post_id TEXT,
-            external_url TEXT,
-            error_code TEXT,
-            error_message TEXT,
-            scheduled_at TEXT,
-            published_at TEXT,
-            created_at TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
-            FOREIGN KEY (content_item_id) REFERENCES content_items(id) ON DELETE CASCADE
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_pub_company_created ON publications(company_id, created_at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_pub_platform_status ON publications(platform, status)")
-
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS background_jobs (
-            id TEXT PRIMARY KEY,
-            company_id INTEGER NOT NULL,
-            job_type TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'queued',
-            progress_pct INTEGER NOT NULL DEFAULT 0,
-            current_step TEXT NOT NULL DEFAULT '',
-            payload_json TEXT,
-            result_json TEXT,
-            logs_json TEXT,
-            error_message TEXT,
-            created_at TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_bgj_company_status ON background_jobs(company_id, status)")
-
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS audit_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            actor_id INTEGER,
-            actor_email TEXT NOT NULL DEFAULT '',
-            action TEXT NOT NULL,
-            target_type TEXT NOT NULL DEFAULT '',
-            target_id TEXT NOT NULL DEFAULT '',
-            company_id INTEGER,
-            ip_address TEXT NOT NULL DEFAULT '',
-            user_agent TEXT NOT NULL DEFAULT '',
-            details_json TEXT,
-            created_at TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_company_created ON audit_logs(company_id, created_at)")
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -2574,9 +1818,8 @@ def create_content_item(
 ) -> int:
     now = _now_iso()
     with session() as conn:
-        if is_mssql():
-            row = conn.execute(
-                """
+        row = conn.execute(
+            """
                 INSERT INTO content_items (
                     company_id, created_by, kind, title, caption, caption_variants_json,
                     scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
@@ -2585,13 +1828,13 @@ def create_content_item(
                 OUTPUT INSERTED.id
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    int(company_id), created_by, kind, title, caption, caption_variants_json,
-                    scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
-                    size_bytes, duration_seconds, width, height, sha256, status, now, now,
-                ),
-            ).fetchone()
-            return int(row[0])
+            (
+                int(company_id), created_by, kind, title, caption, caption_variants_json,
+                scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
+                size_bytes, duration_seconds, width, height, sha256, status, now, now,
+            ),
+        ).fetchone()
+        return int(row[0])
         cur = conn.execute(
             """
             INSERT INTO content_items (
@@ -2655,9 +1898,8 @@ def record_publication(
 ) -> int:
     now = _now_iso()
     with session() as conn:
-        if is_mssql():
-            row = conn.execute(
-                """
+        row = conn.execute(
+            """
                 INSERT INTO publications (
                     company_id, content_item_id, platform, account_id, status,
                     external_post_id, external_url, error_code, error_message,
@@ -2666,13 +1908,13 @@ def record_publication(
                 OUTPUT INSERTED.id
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    int(company_id), int(content_item_id), platform, account_id, status,
-                    external_post_id, external_url, error_code, error_message,
-                    scheduled_at, published_at, now,
-                ),
-            ).fetchone()
-            return int(row[0])
+            (
+                int(company_id), int(content_item_id), platform, account_id, status,
+                external_post_id, external_url, error_code, error_message,
+                scheduled_at, published_at, now,
+            ),
+        ).fetchone()
+        return int(row[0])
         cur = conn.execute(
             """
             INSERT INTO publications (
@@ -2774,18 +2016,11 @@ def list_content_history(
     with session() as conn:
         total_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM content_items ci WHERE {where_sql}", params).fetchone()
         total = int(total_row["cnt"]) if total_row else 0
-        if is_mssql():
-            sql = (
-                f"SELECT ci.* FROM content_items ci WHERE {where_sql} "
-                f"ORDER BY ci.created_at DESC, ci.id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
-            )
-            rows = conn.execute(sql, params + [offset, per_page]).fetchall()
-        else:
-            sql = (
-                f"SELECT ci.* FROM content_items ci WHERE {where_sql} "
-                f"ORDER BY ci.created_at DESC, ci.id DESC LIMIT ? OFFSET ?"
-            )
-            rows = conn.execute(sql, params + [per_page, offset]).fetchall()
+        sql = (
+            f"SELECT ci.* FROM content_items ci WHERE {where_sql} "
+            f"ORDER BY ci.created_at DESC, ci.id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        )
+        rows = conn.execute(sql, params + [offset, per_page]).fetchall()
         items = [dict(r) for r in rows]
         for item in items:
             pubs = conn.execute(
@@ -2877,9 +2112,8 @@ def record_audit_log(
 ) -> int:
     now = _now_iso()
     with session() as conn:
-        if is_mssql():
-            row = conn.execute(
-                """
+        row = conn.execute(
+            """
                 INSERT INTO audit_logs (
                     actor_id, actor_email, action, target_type, target_id,
                     company_id, ip_address, user_agent, details_json, created_at
@@ -2887,12 +2121,12 @@ def record_audit_log(
                 OUTPUT INSERTED.id
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    actor_id, actor_email, action, target_type, str(target_id),
-                    company_id, ip_address, user_agent[:500], details_json, now,
-                ),
-            ).fetchone()
-            return int(row[0])
+            (
+                actor_id, actor_email, action, target_type, str(target_id),
+                company_id, ip_address, user_agent[:500], details_json, now,
+            ),
+        ).fetchone()
+        return int(row[0])
         cur = conn.execute(
             """
             INSERT INTO audit_logs (
@@ -2924,10 +2158,7 @@ def list_audit_logs(
         params.append(str(action))
     where_sql = " AND ".join(where)
     with session() as conn:
-        if is_mssql():
-            sql = f"SELECT TOP ({int(limit)}) * FROM audit_logs WHERE {where_sql} ORDER BY id DESC"
-        else:
-            sql = f"SELECT * FROM audit_logs WHERE {where_sql} ORDER BY id DESC LIMIT {int(limit)}"
+        sql = f"SELECT TOP ({int(limit)}) * FROM audit_logs WHERE {where_sql} ORDER BY id DESC"
         rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
@@ -2965,9 +2196,8 @@ def create_user(
     now = _now_iso()
     norm_email = (email or "").strip().lower()
     with session() as conn:
-        if is_mssql():
-            row = conn.execute(
-                """
+        row = conn.execute(
+            """
                 INSERT INTO users (
                     company_id, name, email, password_hash, role,
                     must_change_password, is_active, failed_logins, created_at, updated_at
@@ -2975,20 +2205,9 @@ def create_user(
                 OUTPUT INSERTED.id
                 VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
                 """,
-                (company_id, name, norm_email, password_hash, role, 1 if must_change_password else 0, now, now),
-            ).fetchone()
-            uid = int(row[0])
-        else:
-            cur = conn.execute(
-                """
-                INSERT INTO users (
-                    company_id, name, email, password_hash, role,
-                    must_change_password, is_active, failed_logins, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
-                """,
-                (company_id, name, norm_email, password_hash, role, 1 if must_change_password else 0, now, now),
-            )
-            uid = int(cur.lastrowid)
+            (company_id, name, norm_email, password_hash, role, 1 if must_change_password else 0, now, now),
+        ).fetchone()
+        uid = int(row[0])
     return get_user_by_id(uid) or {}
 
 

@@ -9,14 +9,12 @@ Usage:
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
 
 VERSIONS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = VERSIONS_DIR.parent
 MANIFEST_PATH = VERSIONS_DIR / "manifest.json"
-DEFAULT_DB_PATH = REPO_ROOT / ".data" / "app.db"
 
 
 def load_manifest() -> dict[str, Any]:
@@ -42,12 +40,27 @@ def get_version(version: str) -> dict[str, Any] | None:
 
 
 def get_db_version_status(db_path: Path | str | None = None) -> dict[str, Any]:
-    """Read-only inspection of the SQLite database against ``versions/manifest.json``."""
-    target = Path(db_path) if db_path else DEFAULT_DB_PATH
-    if not target.is_file():
+    """Read-only inspection of the SQL Server database (PostroomDB) against ``versions/manifest.json``.
+    ``db_path`` is accepted for backward compatibility and ignored."""
+    try:
+        import db as _db
+
+        with _db.session() as conn:
+            tables = sorted(
+                str(r[0]) for r in conn.execute(
+                    "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE'"
+                ).fetchall()
+            )
+            try:
+                row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+                alembic_rev = str(row[0]) if row else None
+            except Exception:  # noqa: BLE001
+                alembic_rev = None
+    except Exception as exc:  # noqa: BLE001
         return {
             "exists": False,
-            "db_path": str(target),
+            "db_path": "SQL Server (POSTROOM_DB_URL)",
+            "error": str(exc),
             "user_version": None,
             "expected_schema_version": CURRENT_SCHEMA_VERSION,
             "detected_app_version": None,
@@ -55,16 +68,7 @@ def get_db_version_status(db_path: Path | str | None = None) -> dict[str, Any]:
             "missing_tables": [],
             "up_to_date": False,
         }
-
-    uri = f"file:{target.as_posix()}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    try:
-        tables = sorted(
-            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        )
-        user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    finally:
-        conn.close()
+    user_version = alembic_rev
 
     table_set = set(tables)
     expected_tables: set[str] = set()
@@ -81,7 +85,7 @@ def get_db_version_status(db_path: Path | str | None = None) -> dict[str, Any]:
     missing_tables = sorted(expected_tables - table_set)
     return {
         "exists": True,
-        "db_path": str(target),
+        "db_path": "SQL Server (POSTROOM_DB_URL)",
         "user_version": user_version,
         "expected_schema_version": CURRENT_SCHEMA_VERSION,
         "detected_schema_milestone": detected_version,
@@ -94,7 +98,6 @@ def get_db_version_status(db_path: Path | str | None = None) -> dict[str, Any]:
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
     "CURRENT_VERSION",
-    "DEFAULT_DB_PATH",
     "MANIFEST_PATH",
     "PENDING_VERSION",
     "REPO_ROOT",

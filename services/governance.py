@@ -70,86 +70,8 @@ def _rows(conn: Any, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-# ------------------------------------------------------------------------------------------- schema
-
-SQLITE_DDL = """
-CREATE TABLE IF NOT EXISTS plan_requests (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    package_code TEXT NOT NULL,
-    billing_period TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    decided_at TEXT,
-    decided_by INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_plan_requests_status ON plan_requests(status, created_at);
-CREATE TABLE IF NOT EXISTS content_approvals (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    requested_by INTEGER,
-    requested_by_name TEXT NOT NULL DEFAULT '',
-    item_type TEXT NOT NULL,
-    item_id INTEGER NOT NULL,
-    platforms_json TEXT NOT NULL DEFAULT '[]',
-    caption TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
-    client_note TEXT NOT NULL DEFAULT '',
-    result_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    decided_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_content_approvals_company ON content_approvals(company_id, status, created_at);
-CREATE TABLE IF NOT EXISTS client_notifications (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    title TEXT NOT NULL,
-    message TEXT NOT NULL DEFAULT '',
-    link TEXT NOT NULL DEFAULT '',
-    ref_type TEXT NOT NULL DEFAULT '',
-    ref_id INTEGER,
-    is_read INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_client_notif_company ON client_notifications(company_id, is_read, created_at);
-CREATE TABLE IF NOT EXISTS data_access_requests (
-    id INTEGER PRIMARY KEY,
-    company_id INTEGER NOT NULL,
-    admin_id INTEGER,
-    admin_name TEXT NOT NULL DEFAULT '',
-    scope TEXT NOT NULL DEFAULT 'confidential',
-    reason TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL,
-    decided_at TEXT,
-    expires_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_data_access_company ON data_access_requests(company_id, status, created_at);
-CREATE TABLE IF NOT EXISTS two_factor (
-    id INTEGER PRIMARY KEY,
-    subject_type TEXT NOT NULL,
-    subject_id INTEGER NOT NULL,
-    secret_enc TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 0,
-    backup_codes_json TEXT NOT NULL DEFAULT '[]',
-    last_used_step INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_two_factor_subject ON two_factor(subject_type, subject_id);
-"""
-
-
-def ensure_sqlite_tables(conn: Any) -> None:
-    """SQLite: create the governance tables and the subscriptions.billing_period column (idempotent).
-    SQL Server gets the same schema from Alembic revision 0008."""
-    conn.executescript(SQLITE_DDL)
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(subscriptions)")}
-    if cols and "billing_period" not in cols:
-        conn.execute("ALTER TABLE subscriptions ADD COLUMN billing_period TEXT")
-    conn.execute("UPDATE packages SET name = 'Grow' WHERE code = 'growth' AND name = 'Growth'")
+# Schema: SQL Server tables come from Alembic revision 0008 (plan_requests, content_approvals,
+# client_notifications, data_access_requests, two_factor, subscriptions.billing_period).
 
 
 # ------------------------------------------------------------------------------------------- notifications

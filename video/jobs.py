@@ -122,10 +122,8 @@ def create_video_job(
     settings_json = json.dumps(settings, sort_keys=True)
 
     with db.session() as conn:
-        # BEGIN IMMEDIATE: the quota checks + insert are atomic, so parallel requests can't both slip
-        # under the limit.
-        if not db.is_mssql() and enforce_company_quota and not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
+        # SQL Server: the quota checks + insert run in one transaction on this connection (committed by
+        # db.session), so parallel requests can't both slip under the limit.
         if clean_idem is not None:
             existing = conn.execute(
                 "SELECT * FROM video_jobs WHERE company_id = ? AND idempotency_key = ?",
@@ -281,23 +279,14 @@ def list_source_image_drafts(company_id: int, *, limit: int = 12) -> list[dict[s
 
 def _ensure_worker_control_row(conn: Any) -> None:
     now = _now_iso()
-    if db.is_mssql():
-        conn.execute(
-            """
+    conn.execute(
+        """
             IF NOT EXISTS (SELECT 1 FROM dbo.worker_control WITH (UPDLOCK, HOLDLOCK) WHERE id = 1)
             INSERT INTO dbo.worker_control (id, video_worker_paused, paused_by, paused_at, updated_at)
             VALUES (1, 0, N'', NULL, ?)
             """,
-            (now,),
-        )
-    else:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO worker_control (id, video_worker_paused, paused_by, paused_at, updated_at)
-            VALUES (1, 0, '', NULL, ?)
-            """,
-            (now,),
-        )
+        (now,),
+    )
 
 
 def is_worker_paused() -> bool:
@@ -312,11 +301,10 @@ def set_worker_paused(paused: bool, actor: str = "") -> dict[str, Any]:
     now = _now_iso()
     paused_at = now if paused else None
     paused_int = 1 if paused else 0
-    if db.is_mssql():
-        with db.session() as conn:
-            _ensure_worker_control_row(conn)
-            conn.execute(
-                """
+    with db.session() as conn:
+        _ensure_worker_control_row(conn)
+        conn.execute(
+            """
                 UPDATE dbo.worker_control WITH (UPDLOCK, HOLDLOCK)
                 SET video_worker_paused = ?,
                     paused_by = ?,
@@ -324,34 +312,8 @@ def set_worker_paused(paused: bool, actor: str = "") -> dict[str, Any]:
                     updated_at = ?
                 WHERE id = 1
                 """,
-                (paused_int, (actor or "")[:128], paused_at, now),
-            )
-    else:
-        conn = db.connect()
-        try:
-            conn.isolation_level = None
-            conn.execute("BEGIN IMMEDIATE")
-            _ensure_worker_control_row(conn)
-            conn.execute(
-                """
-                UPDATE worker_control
-                SET video_worker_paused = ?,
-                    paused_by = ?,
-                    paused_at = ?,
-                    updated_at = ?
-                WHERE id = 1
-                """,
-                (paused_int, (actor or "")[:128], paused_at, now),
-            )
-            conn.execute("COMMIT")
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:  # noqa: BLE001
-                pass
-            raise
-        finally:
-            conn.close()
+            (paused_int, (actor or "")[:128], paused_at, now),
+        )
     return get_worker_queue_counts()
 
 
@@ -507,10 +469,9 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
     on SQL Server (RCSI-safe), and BEGIN IMMEDIATE on SQLite.
     """
     now = _now_iso()
-    if db.is_mssql():
-        with db.session() as conn:
-            row = conn.execute(
-                """
+    with db.session() as conn:
+        row = conn.execute(
+            """
                 WITH next_job AS (
                     SELECT TOP (1) *
                     FROM dbo.video_jobs WITH (UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
@@ -534,19 +495,19 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
                     updated_at = ?
                 OUTPUT INSERTED.*;
                 """,
-                (
-                    STATUS_QUEUED,
-                    now,
-                    STATUS_CANCEL_REQUESTED,
-                    STATUS_CANCEL_REQUESTED,
-                    STATUS_CANCEL_REQUESTED,
-                    STATUS_CLAIMED,
-                    worker_id,
-                    now,
-                    now,
-                ),
-            ).fetchone()
-        return _row_to_job(row) if row is not None else None
+            (
+                STATUS_QUEUED,
+                now,
+                STATUS_CANCEL_REQUESTED,
+                STATUS_CANCEL_REQUESTED,
+                STATUS_CANCEL_REQUESTED,
+                STATUS_CLAIMED,
+                worker_id,
+                now,
+                now,
+            ),
+        ).fetchone()
+    return _row_to_job(row) if row is not None else None
 
     conn = db.connect()
     try:

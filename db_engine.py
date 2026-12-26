@@ -1,10 +1,7 @@
 """Centralized SQLAlchemy database engine, session management, and SQL Server utilities.
 
-Supports both:
-- Microsoft SQL Server (``mssql+pyodbc://...``) for ``PostroomDB``
-- SQLite (default fallback when ``POSTROOM_DB_URL`` / ``DATABASE_URL`` is unset)
-
-Never modifies ``.env`` or ``.data/app.db`` implicitly.
+Postroom runs on Microsoft SQL Server only (``mssql+pyodbc://...`` -> ``PostroomDB``).
+Never modifies ``.env`` implicitly.
 """
 
 from __future__ import annotations
@@ -75,7 +72,7 @@ def build_mssql_url(
 
 
 def create_postroom_engine(url: str) -> Engine:
-    """Create a configured SQLAlchemy Engine for SQL Server or SQLite."""
+    """Create a configured SQLAlchemy Engine for SQL Server."""
     if is_mssql_url(url):
         engine = sa.create_engine(
             url,
@@ -97,22 +94,7 @@ def create_postroom_engine(url: str) -> Engine:
 
         return engine
 
-    engine = sa.create_engine(
-        url,
-        connect_args={"check_same_thread": False, "timeout": 30},
-        future=True,
-    )
-
-    @event.listens_for(engine, "connect")
-    def _on_sqlite_connect(dbapi_conn: Any, _conn_rec: Any) -> None:
-        cur = dbapi_conn.cursor()
-        try:
-            cur.execute("PRAGMA foreign_keys = ON")
-            cur.execute("PRAGMA busy_timeout = 5000")
-        finally:
-            cur.close()
-
-    return engine
+    raise ValueError("Postroom needs a SQL Server URL (mssql+pyodbc://...). Set POSTROOM_DB_URL in .env.")
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
@@ -202,8 +184,8 @@ class _CompatCursor:
         return [CompatRow(self._cols, tuple(r)) for r in self._cur.fetchall()]
 
 
-def _adapt_sqlite_sql_to_mssql(sql: str) -> str:
-    """Translate minor SQLite-isms (LIMIT, datetime('now', ...)) when running on SQL Server."""
+def _adapt_sql_for_mssql(sql: str) -> str:
+    """Translate portable shorthand (LIMIT n, datetime('now', ...)) used in queries into T-SQL."""
     import re
 
     out = sql.strip()
@@ -245,7 +227,7 @@ def _normalize_mssql_params(params: tuple[Any, ...] | list[Any]) -> tuple[Any, .
 
 
 class MssqlCompatConnection:
-    """Lightweight sqlite3.Connection-compatible wrapper backed by a SQLAlchemy Engine connection."""
+    """DB-API style connection (execute/commit/rollback/close) over a SQL Server engine connection."""
 
     def __init__(self, engine: Engine) -> None:
         self._sa_conn = engine.connect()
@@ -257,7 +239,7 @@ class MssqlCompatConnection:
         return True
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _CompatCursor:
-        adapted = _adapt_sqlite_sql_to_mssql(sql)
+        adapted = _adapt_sql_for_mssql(sql)
         norm_params = _normalize_mssql_params(params) if params else ()
         cur = self._raw.cursor()
         is_insert = adapted.lstrip().upper().startswith("INSERT ")

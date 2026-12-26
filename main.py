@@ -42,7 +42,7 @@ _video_cleanup_task: asyncio.Task[None] | None = None
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _cleanup_task, _video_cleanup_task
-    if db.is_mssql() and _env_bool("AUTO_MIGRATE", True):
+    if _env_bool("AUTO_MIGRATE", True):
         # SQL Server: apply pending additive Alembic revisions (e.g. licensing / approvals / 2FA tables).
         try:
             from alembic import command as _alembic_command
