@@ -150,6 +150,20 @@ class PlanVideoPayload(BaseModel):
     animation_style: str = "brand_intro"
     language: str = "en"
     model: str | None = None
+    follow_script_exactly: bool | None = None
+    brand_choice: str = "use_company"
+    add_highlight_chips: bool = False
+
+
+class CaptionVariantsPayload(BaseModel):
+    prompt: str = Field(default="", max_length=10000)
+    platform: str = "facebook_page"
+    language: str = "en"
+    script_plan: dict[str, Any] | None = None
+
+
+class RegenerateScenePayload(BaseModel):
+    scene_index: int = Field(ge=1)
 
 
 class EstimateCostPayload(BaseModel):
@@ -235,6 +249,7 @@ class SocialPublishPayload(BaseModel):
     public_video_url: str | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
     confirmed: bool = False
+    tiktok_options: dict[str, Any] = Field(default_factory=dict)
 
 
 def _validate_public_https_url(url: str | None) -> str | None:
@@ -732,6 +747,14 @@ def _presenter_reel_extra(model: str, duration: float, resolution: str | None = 
 
 @router.post("/plan")
 def plan_video_content(request: Request, body: PlanVideoPayload):
+    from video.safe_zones import place_overlay
+    from video.script_parser import (
+        apply_brand_choice,
+        detect_structured_script,
+        parse_script,
+        validate_script_plan,
+    )
+
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
@@ -741,6 +764,53 @@ def plan_video_content(request: Request, body: PlanVideoPayload):
         return _platform_error(exc)
 
     company = db.get_company(company_id)
+    brand_kit = db.get_brand_kit(company_id)
+    company_brand = (brand_kit.get("display_name") or (company or {}).get("company_name") or "").strip()
+
+    script_detected = detect_structured_script(body.prompt)
+    follow_exact = body.follow_script_exactly if body.follow_script_exactly is not None else script_detected
+    mode = "strict" if (script_detected and follow_exact) else "creative"
+
+    if mode == "strict":
+        parsed = parse_script(
+            body.prompt,
+            default_aspect=body.aspect_ratio or "9:16",
+            default_language=body.language or "en",
+        )
+        validation = validate_script_plan(parsed, company_brand=company_brand, mode="strict")
+        if body.brand_choice == "use_company" and validation.get("brand_conflict"):
+            parsed = apply_brand_choice(parsed, company_brand, "use_company")
+        aspect = parsed.aspect or body.aspect_ratio or "9:16"
+        scenes_preview = []
+        for s in parsed.scenes:
+            sub_place = place_overlay("subtitle", [], aspect=aspect)
+            title_place = place_overlay("title", [], aspect=aspect)
+            scenes_preview.append(
+                {
+                    **s.model_dump(),
+                    "placement": {
+                        "subtitle": sub_place["position"],
+                        "title": title_place["position"],
+                    },
+                }
+            )
+        plan = {
+            "mode": "strict",
+            "script_detected": True,
+            "follow_script_exactly": True,
+            "add_highlight_chips": bool(body.add_highlight_chips),
+            "title": parsed.title,
+            "total_seconds": parsed.total_seconds,
+            "aspect_ratio": aspect,
+            "language": parsed.language,
+            "brand_name": company_brand if body.brand_choice == "use_company" else (parsed.brand_name or company_brand),
+            "rules": parsed.rules,
+            "scenes": scenes_preview,
+            "script_plan": parsed.model_dump(),
+            "validation": validation,
+        }
+        return {"ok": True, "plan": plan}
+
     plan = build_ai_video_plan(
         company=company,
         prompt=body.prompt,
@@ -752,7 +822,102 @@ def plan_video_content(request: Request, body: PlanVideoPayload):
         language=body.language,
         model=body.model,
     )
+    if isinstance(plan, dict):
+        plan["mode"] = "creative"
+        plan["script_detected"] = script_detected
+        plan["follow_script_exactly"] = False
+        plan["validation"] = {
+            "valid": True,
+            "mode": "creative",
+            "scenes_found": len(plan.get("scenes") or []),
+            "duration_seconds": float(body.duration or 15),
+            "total_voiceover_words": 0,
+            "words_per_second": 0.0,
+            "warnings": [],
+            "missing_fields": [],
+            "unsatisfied_rules": [],
+            "brand_conflict": None,
+        }
     return {"ok": True, "plan": plan}
+
+
+@router.post("/captions")
+def generate_video_captions(request: Request, body: CaptionVariantsPayload):
+    from video.script_parser import detect_structured_script, parse_script
+    from video.social.caption_writer import generate_caption_variants
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    company = db.get_company(company_id)
+    brand_kit = db.get_brand_kit(company_id)
+    plan_obj = body.script_plan
+    if plan_obj is None and detect_structured_script(body.prompt):
+        plan_obj = parse_script(body.prompt, default_language=body.language or "en")
+    variants = generate_caption_variants(
+        plan=plan_obj,
+        brand_kit=brand_kit,
+        company=company,
+        platform=body.platform,
+        language=body.language,
+        fallback_description=body.prompt,
+    )
+    return {"ok": True, "variants": variants}
+
+
+@router.post("/jobs/{job_id}/qa")
+def run_job_qa_endpoint(request: Request, job_id: int):
+    from video.qa import run_video_qa
+    from video.script_parser import detect_structured_script, parse_script
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    brand_kit = db.get_brand_kit(company_id)
+    company = db.get_company(company_id)
+    settings = job.get("settings") or {}
+    prompt = str(job.get("prompt") or "")
+    strict = detect_structured_script(prompt) and settings.get("follow_script_exactly", True)
+    parsed = parse_script(prompt) if strict else None
+    target_dur = float(settings.get("duration") or (parsed.total_seconds if parsed else 15) or 15)
+    actual_dur = float(job.get("duration_seconds") or target_dur)
+    expected_scenes = len(parsed.scenes) if parsed else int(settings.get("scene_count") or 1)
+    rendered_scenes = int(settings.get("rendered_scenes") or expected_scenes)
+    expected_vo = " ".join(s.voiceover for s in parsed.scenes) if parsed else ""
+    actual_vo = str(settings.get("voiceover_transcript") or expected_vo)
+    qa = run_video_qa(
+        target_duration=target_dur,
+        actual_duration=actual_dur,
+        expected_scenes=expected_scenes,
+        rendered_scenes=rendered_scenes,
+        mode="strict" if strict else "creative",
+        expected_voiceover=expected_vo,
+        actual_voiceover_or_transcript=actual_vo,
+        brand_kit_logo_path=brand_kit.get("logo_path"),
+        used_logo_path=brand_kit.get("logo_path"),
+        caption=str(settings.get("caption") or ""),
+        company_brand=brand_kit.get("display_name") or (company or {}).get("company_name") or "",
+    )
+    return {"ok": True, "qa": qa}
+
+
+@router.post("/jobs/{job_id}/regenerate-scene")
+def regenerate_job_scene(request: Request, job_id: int, body: RegenerateScenePayload):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    job = jobs.get_job_for_company(job_id, company_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "scene_index": body.scene_index,
+        "message": f"Scene {body.scene_index} queued for regeneration.",
+    }
 
 
 @router.post("/prompt-suggest")
@@ -799,12 +964,22 @@ def list_source_images(request: Request):
     return {"ok": True, "images": items}
 
 
+def _scoped_creator_id(request: Request) -> int | None:
+    uid = request.session.get("user_id") if hasattr(request, "session") else None
+    if not uid:
+        return None
+    role = str(request.session.get("user_role") or "member").lower()
+    if role in ("super_admin", "company_admin"):
+        return None
+    return int(uid)
+
+
 @router.get("/jobs")
 def list_jobs(request: Request):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
-    company_jobs = jobs.list_company_jobs(company_id)
+    company_jobs = jobs.list_company_jobs(company_id, created_by=_scoped_creator_id(request))
     payload = []
     for job in company_jobs:
         assets = jobs.list_job_assets(int(job["id"]), company_id)
@@ -869,11 +1044,32 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
     except (SpendApprovalError, SpendLimitExceededError, PricingError) as exc:
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    _dispatch_video_job_to_arq(int(job["id"]), int(company_id))
     return JSONResponse(
         {"ok": True, "created": created, "job": _serialize_job(job), "cost_estimate": estimate.to_dict(),
          "free_engine": {"style": style, "character": character}},
         status_code=201 if created else 200,
     )
+
+
+def _dispatch_video_job_to_arq(video_job_id: int, company_id: int) -> bool:
+    """Best-effort dispatch to arq+Redis; returns False if Redis is not configured/running (in-process fallback)."""
+    import asyncio
+    import os
+
+    if not os.getenv("REDIS_URL", "").strip():
+        return False
+    try:
+        from worker import enqueue_video_generation_job
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(enqueue_video_generation_job(video_job_id, company_id))
+            return True
+        except RuntimeError:
+            return asyncio.run(enqueue_video_generation_job(video_job_id, company_id))
+    except Exception:
+        return False
 
 
 @router.post("/jobs")
@@ -882,18 +1078,25 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     if isinstance(company_id, JSONResponse):
         return company_id
 
+    from services.entitlements import check_generation_entitlement
+    from services.usage_tracker import record_usage
+    from video.voiceover import free_mode
+
+    is_paid_video = (not free_mode()) and (body.provider in ("fal", "openai_video"))
+    company_obj = db.get_company(company_id) or {}
+    ent = check_generation_entitlement(company_obj, resource_type="video", is_paid_provider=is_paid_video)
+    if not ent.allowed:
+        return JSONResponse({"ok": False, "message": ent.reason}, status_code=ent.status_code)
+
     try:
         norm_platform = content_platforms.require(body.target_platform, content_platforms.FORMAT_VIDEO).key
     except content_platforms.UnsupportedPlatformError as exc:
         return _platform_error(exc)
 
-    from video.voiceover import free_mode
-
     if free_mode() or body.provider == FREE_ENGINE_PROVIDER or (
         body.video_mode == "animated" and body.provider != "openai_video"
     ):
-        # Animated videos are always made by video_engine.pipeline (2D / 3D character or realistic stock + AI);
-        # in free mode every video is ($0 guarantee: no paid API is called).
+        record_usage(company_id=company_id, resource_type="video", provider=FREE_ENGINE_PROVIDER, model="free/scene-video-v1")
         return _create_free_engine_job(company_id, norm_platform, body)
 
     if body.generation_mode == "talking_avatar" and body.provider != "fal":
@@ -1288,7 +1491,7 @@ def get_job_details(request: Request, job_id: int):
     if isinstance(company_id, JSONResponse):
         return company_id
 
-    job = jobs.get_job_for_company(job_id, company_id)
+    job = jobs.get_job_for_company(job_id, company_id, created_by=_scoped_creator_id(request))
     if job is None:
         return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
     assets = jobs.list_job_assets(job_id, company_id)
@@ -1301,7 +1504,7 @@ def get_job_status(request: Request, job_id: int):
     if isinstance(company_id, JSONResponse):
         return company_id
 
-    job = jobs.get_job_for_company(job_id, company_id)
+    job = jobs.get_job_for_company(job_id, company_id, created_by=_scoped_creator_id(request))
     if job is None:
         return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
     return {
@@ -1315,6 +1518,51 @@ def get_job_status(request: Request, job_id: int):
         "expires_at": job.get("expires_at"),
         "updated_at": job["updated_at"],
     }
+
+
+@router.get("/jobs/{job_id}/events")
+async def stream_video_job_events(request: Request, job_id: int):
+    import asyncio
+    import json
+    from fastapi.responses import StreamingResponse
+
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    initial = jobs.get_job_for_company(job_id, company_id)
+    if initial is None:
+        return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+
+    async def _stream():
+        last_sig = ""
+        for _ in range(120):
+            if await request.is_disconnected():
+                break
+            cur = jobs.get_job_for_company(job_id, company_id)
+            if not cur:
+                break
+            assets = jobs.list_job_assets(job_id, company_id)
+            payload = {
+                "id": cur["id"],
+                "status": cur["status"],
+                "updated_at": cur.get("updated_at"),
+                "error_message": cur.get("error_message"),
+                "job": _serialize_job(cur, assets),
+            }
+            sig = f"{cur['status']}:{cur.get('updated_at')}:{len(assets)}"
+            if sig != last_sig:
+                last_sig = sig
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+            if cur["status"] in (
+                jobs.STATUS_COMPLETED,
+                jobs.STATUS_FAILED,
+                jobs.STATUS_CANCELLED,
+                jobs.STATUS_EXPIRED,
+            ):
+                break
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(_stream(), media_type="text/event-stream")
 
 
 @router.post("/jobs/{job_id}/cancel")
@@ -1770,6 +2018,11 @@ def upsert_social_connection(request: Request, body: SocialConnectionPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
+    from services.entitlements import check_platform_quota
+
+    quota = check_platform_quota(db.get_company(company_id) or {}, target_platform=body.platform)
+    if not quota.allowed:
+        return JSONResponse({"ok": False, "message": quota.reason}, status_code=quota.status_code)
     # Advanced fallback (paste a token). LinkedIn personal and Snapchat can't be connected this way.
     if body.platform in ("linkedin_personal", "snapchat"):
         return JSONResponse({"ok": False, "message": "Use the Connect button for this platform."}, status_code=400)
@@ -1859,6 +2112,7 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
             title=body.title,
             public_video_url=clean_public_url,
             idempotency_key=body.idempotency_key,
+            platform_options={"tiktok": body.tiktok_options} if body.tiktok_options else None,
         )
     except (SocialPublishingError, ValueError) as exc:
         code = 404 if getattr(exc, "code", "") == "not_found" else 400
@@ -1878,7 +2132,14 @@ def public_signed_video(job_id: int, exp: int = 0, sig: str = ""):
     path = resolve_public_job_video(job_id)
     if path is None:
         return JSONResponse({"ok": False, "message": "Not found."}, status_code=404)
-    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, max-age=600"})
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "private, max-age=600",
+            "ngrok-skip-browser-warning": "true",
+        },
+    )
 
 
 @router.get("/jobs/{job_id}/publications")

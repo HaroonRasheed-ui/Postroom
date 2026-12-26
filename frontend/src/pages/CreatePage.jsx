@@ -64,6 +64,10 @@ export default function CreatePage() {
     ? urlPlatform
     : ctx?.initial_platform || "linkedin";
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [selectedPlatform]);
+
   const activeMeta = platformsMap[selectedPlatform] ||
     contentPlatforms[0] || {
       key: selectedPlatform,
@@ -109,13 +113,13 @@ export default function CreatePage() {
       <header className={PAGE_HEAD_CLS}>
         <div className="col-start-1 relative flex items-center gap-3">
           <PlatformIcon platform={activeMeta.key} compact />
-          <h1 className="mb-0 text-white">{activeMeta.display_name}</h1>
+          <h1 className="mb-0 text-side-ink">{activeMeta.display_name}</h1>
         </div>
         {(activeMeta.formats || []).length >= 2 && (
           <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
             <div
               ref={formatSwitchRef}
-              className="inline-grid grid-flow-col gap-0.5 p-[3px] m-0 bg-white/10 border border-white/25 rounded-[9px]"
+              className="inline-grid grid-flow-col gap-0.5 p-[3px] m-0 bg-black/20 border border-side-line rounded-[9px]"
               id="formatSwitch"
               role="radiogroup"
               aria-label="Post format"
@@ -128,8 +132,8 @@ export default function CreatePage() {
                 onClick={() => selectFormat("image")}
                 className={`inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-3 rounded-[7px] text-[0.8125rem] font-semibold transition-colors ${
                   effectiveFormat === "image"
-                    ? "bg-white text-brand-text shadow-sm"
-                    : "bg-transparent text-white/85 hover:text-white hover:bg-white/10"
+                    ? "gold-fill"
+                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(232,200,120,0.12)]"
                 }`}
               >
                 <svg
@@ -155,8 +159,8 @@ export default function CreatePage() {
                 onClick={() => selectFormat("video")}
                 className={`inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-3 rounded-[7px] text-[0.8125rem] font-semibold transition-colors ${
                   effectiveFormat === "video"
-                    ? "bg-white text-brand-text shadow-sm"
-                    : "bg-transparent text-white/85 hover:text-white hover:bg-white/10"
+                    ? "gold-fill"
+                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(232,200,120,0.12)]"
                 }`}
               >
                 <svg
@@ -200,6 +204,7 @@ export default function CreatePage() {
         <>
           {effectiveFormat === "image" && (
             <LinkedInImageWorkspace
+              key={`img-${selectedPlatform}`}
               company={ctx.company || company}
               initialDraft={ctx.draft}
               initialHasImage={ctx.has_image}
@@ -212,6 +217,7 @@ export default function CreatePage() {
           )}
 
           <VideoWorkspace
+            key={`vid-${selectedPlatform}`}
             company={ctx.company || company}
             models={ctx.models || []}
             platformsMap={platformsMap}

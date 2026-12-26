@@ -124,7 +124,7 @@ def create_video_job(
     with db.session() as conn:
         # BEGIN IMMEDIATE: the quota checks + insert are atomic, so parallel requests can't both slip
         # under the limit.
-        if enforce_company_quota and not conn.in_transaction:
+        if not db.is_mssql() and enforce_company_quota and not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
         if clean_idem is not None:
             existing = conn.execute(
@@ -190,6 +190,18 @@ def create_video_job(
     job = _row_to_job(row)
     if job is None:
         raise RuntimeError("Video job was not saved")
+    try:
+        db.create_content_item(
+            company_id,
+            kind="video",
+            title=(prompt or "Video")[:500].strip() or "Video",
+            caption="",
+            duration_seconds=duration_seconds,
+            settings_json=json.dumps({"video_job_id": job_id, "target_platform": settings.get("target_platform")}),
+            status="queued",
+        )
+    except Exception:
+        logger.debug("Could not create content_items row for video job %s", job_id, exc_info=True)
     return job, estimate, True
 
 
@@ -199,25 +211,53 @@ def get_job(job_id: int) -> dict[str, Any] | None:
     return _row_to_job(row)
 
 
-def get_job_for_company(job_id: int, company_id: int) -> dict[str, Any] | None:
+def get_job_for_company(
+    job_id: int,
+    company_id: int,
+    *,
+    created_by: int | None = None,
+    include_deleted: bool = False,
+) -> dict[str, Any] | None:
+    sql = "SELECT * FROM video_jobs WHERE id = ? AND company_id = ?"
+    if not include_deleted:
+        sql += " AND deleted_at IS NULL"
+    params: list[Any] = [job_id, company_id]
+    if created_by is not None:
+        sql += " AND created_by = ?"
+        params.append(int(created_by))
     with db.session() as conn:
-        row = conn.execute(
-            "SELECT * FROM video_jobs WHERE id = ? AND company_id = ?",
-            (job_id, company_id),
-        ).fetchone()
+        row = conn.execute(sql, params).fetchone()
     return _row_to_job(row)
 
 
-def list_company_jobs(company_id: int, *, limit: int = 25) -> list[dict[str, Any]]:
+def list_company_jobs(
+    company_id: int,
+    *,
+    limit: int = 25,
+    created_by: int | None = None,
+    since_iso: str | None = None,
+    include_deleted: bool = False,
+) -> list[dict[str, Any]]:
+    where = ["company_id = ?"]
+    if not include_deleted:
+        where.append("deleted_at IS NULL")
+    params: list[Any] = [company_id]
+    if created_by is not None:
+        where.append("created_by = ?")
+        params.append(int(created_by))
+    if since_iso:
+        where.append("created_at >= ?")
+        params.append(str(since_iso))
+    params.append(max(1, min(100, int(limit))))
     with db.session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM video_jobs
-            WHERE company_id = ?
+            WHERE {' AND '.join(where)}
             ORDER BY id DESC
             LIMIT ?
             """,
-            (company_id, max(1, min(100, int(limit)))),
+            params,
         ).fetchall()
     return [job for r in rows if (job := _row_to_job(r)) is not None]
 
@@ -239,28 +279,292 @@ def list_source_image_drafts(company_id: int, *, limit: int = 12) -> list[dict[s
     return [dict(r) for r in rows]
 
 
+def _ensure_worker_control_row(conn: Any) -> None:
+    now = _now_iso()
+    if db.is_mssql():
+        conn.execute(
+            """
+            IF NOT EXISTS (SELECT 1 FROM dbo.worker_control WITH (UPDLOCK, HOLDLOCK) WHERE id = 1)
+            INSERT INTO dbo.worker_control (id, video_worker_paused, paused_by, paused_at, updated_at)
+            VALUES (1, 0, N'', NULL, ?)
+            """,
+            (now,),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO worker_control (id, video_worker_paused, paused_by, paused_at, updated_at)
+            VALUES (1, 0, '', NULL, ?)
+            """,
+            (now,),
+        )
+
+
+def is_worker_paused() -> bool:
+    """Return True when database-backed video worker claim pause is active."""
+    with db.session() as conn:
+        row = conn.execute("SELECT video_worker_paused FROM worker_control WHERE id = 1").fetchone()
+    return bool(row and row["video_worker_paused"])
+
+
+def set_worker_paused(paused: bool, actor: str = "") -> dict[str, Any]:
+    """Atomically set DB-backed worker pause state and return current worker queue status."""
+    now = _now_iso()
+    paused_at = now if paused else None
+    paused_int = 1 if paused else 0
+    if db.is_mssql():
+        with db.session() as conn:
+            _ensure_worker_control_row(conn)
+            conn.execute(
+                """
+                UPDATE dbo.worker_control WITH (UPDLOCK, HOLDLOCK)
+                SET video_worker_paused = ?,
+                    paused_by = ?,
+                    paused_at = ?,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (paused_int, (actor or "")[:128], paused_at, now),
+            )
+    else:
+        conn = db.connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_worker_control_row(conn)
+            conn.execute(
+                """
+                UPDATE worker_control
+                SET video_worker_paused = ?,
+                    paused_by = ?,
+                    paused_at = ?,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (paused_int, (actor or "")[:128], paused_at, now),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        finally:
+            conn.close()
+    return get_worker_queue_counts()
+
+
+def get_worker_queue_counts() -> dict[str, Any]:
+    """Return pause state alongside separate active-job and queued-job counts."""
+    with db.session() as conn:
+        ctrl = conn.execute(
+            "SELECT video_worker_paused, paused_by, paused_at, updated_at FROM worker_control WHERE id = 1"
+        ).fetchone()
+        active_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM video_jobs
+            WHERE status IN ('CLAIMED', 'SUBMITTING', 'PROCESSING', 'DOWNLOADING', 'CANCEL_REQUESTED')
+            """
+        ).fetchone()
+        queued_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM video_jobs WHERE status = ?",
+            (STATUS_QUEUED,),
+        ).fetchone()
+    return {
+        "paused": bool(ctrl and ctrl["video_worker_paused"]),
+        "paused_by": str(ctrl["paused_by"] or "") if ctrl else "",
+        "paused_at": ctrl["paused_at"] if ctrl else None,
+        "updated_at": ctrl["updated_at"] if ctrl else None,
+        "active_count": int(active_row["cnt"] if active_row else 0),
+        "queued_count": int(queued_row["cnt"] if queued_row else 0),
+    }
+
+
+def pause_and_drain(timeout_seconds: float = 60.0, actor: str = "deploy.bat") -> int:
+    """Pause new claims in DB and wait up to timeout_seconds for active jobs to finish.
+
+    Returns 0 if active_count == 0, else 1.
+    """
+    import time
+
+    set_worker_paused(True, actor=actor)
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    while True:
+        counts = get_worker_queue_counts()
+        if counts["active_count"] == 0:
+            return 0
+        if time.monotonic() >= deadline:
+            return 1
+        time.sleep(2.0)
+
+
+def begin_scene_submission(job_id: int, scene_index: int, provider: str) -> dict[str, Any]:
+    """Record or inspect durable per-scene provider submission state before an external API call."""
+    now = _now_iso()
+    idem_key = f"postroom-vjob-{int(job_id)}-scene-{int(scene_index)}"
+    with db.session() as conn:
+        existing = conn.execute(
+            "SELECT * FROM video_job_submissions WHERE job_id = ? AND scene_index = ?",
+            (job_id, scene_index),
+        ).fetchone()
+        if existing is not None:
+            status = str(existing["status"])
+            if status in ("completed", "submitted"):
+                return {
+                    "id": int(existing["id"]),
+                    "job_id": int(existing["job_id"]),
+                    "scene_index": int(existing["scene_index"]),
+                    "provider": str(existing["provider"]),
+                    "idempotency_key": str(existing["idempotency_key"]),
+                    "provider_request_id": existing["provider_request_id"],
+                    "status": status,
+                    "local_asset_path": existing["local_asset_path"],
+                }
+            conn.execute(
+                "UPDATE video_job_submissions SET status = 'submitting', provider = ?, updated_at = ? WHERE id = ?",
+                (provider, now, int(existing["id"])),
+            )
+            row = conn.execute("SELECT * FROM video_job_submissions WHERE id = ?", (int(existing["id"]),)).fetchone()
+        else:
+            conn.execute(
+                """
+                INSERT INTO video_job_submissions
+                (job_id, scene_index, provider, idempotency_key, provider_request_id, status, local_asset_path, error_message, created_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, 'submitting', NULL, NULL, ?, ?)
+                """,
+                (job_id, scene_index, provider, idem_key, now, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM video_job_submissions WHERE job_id = ? AND scene_index = ?",
+                (job_id, scene_index),
+            ).fetchone()
+    return {
+        "id": int(row["id"]),
+        "job_id": int(row["job_id"]),
+        "scene_index": int(row["scene_index"]),
+        "provider": str(row["provider"]),
+        "idempotency_key": str(row["idempotency_key"]),
+        "provider_request_id": row["provider_request_id"],
+        "status": str(row["status"]),
+        "local_asset_path": row["local_asset_path"],
+    }
+
+
+def mark_scene_submitted(job_id: int, scene_index: int, provider_request_id: str) -> None:
+    now = _now_iso()
+    with db.session() as conn:
+        conn.execute(
+            """
+            UPDATE video_job_submissions
+            SET provider_request_id = ?, status = 'submitted', updated_at = ?
+            WHERE job_id = ? AND scene_index = ?
+            """,
+            (provider_request_id, now, job_id, scene_index),
+        )
+
+
+def mark_scene_completed(job_id: int, scene_index: int, local_asset_path: str = "") -> None:
+    now = _now_iso()
+    with db.session() as conn:
+        conn.execute(
+            """
+            UPDATE video_job_submissions
+            SET status = 'completed', local_asset_path = ?, updated_at = ?
+            WHERE job_id = ? AND scene_index = ?
+            """,
+            ((local_asset_path or "")[:500] or None, now, job_id, scene_index),
+        )
+
+
+def get_job_submissions(job_id: int) -> list[dict[str, Any]]:
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM video_job_submissions WHERE job_id = ? ORDER BY scene_index ASC",
+            (job_id,),
+        ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "job_id": int(r["job_id"]),
+            "scene_index": int(r["scene_index"]),
+            "provider": str(r["provider"]),
+            "idempotency_key": str(r["idempotency_key"]),
+            "provider_request_id": r["provider_request_id"],
+            "status": str(r["status"]),
+            "local_asset_path": r["local_asset_path"],
+            "error_message": r["error_message"],
+        }
+        for r in rows
+    ]
+
+
 def claim_next_job(worker_id: str) -> dict[str, Any] | None:
     """
     Atomically claim the oldest eligible QUEUED job (or unowned CANCEL_REQUESTED job
-    needing status reconciliation) using BEGIN IMMEDIATE.
-    Prevents two workers from claiming the same job.
+    needing status reconciliation), unless DB-backed worker pause is active.
+    Uses CTE + UPDLOCK/READPAST/ROWLOCK/READCOMMITTEDLOCK + worker_control UPDLOCK/HOLDLOCK
+    on SQL Server (RCSI-safe), and BEGIN IMMEDIATE on SQLite.
     """
     now = _now_iso()
+    if db.is_mssql():
+        with db.session() as conn:
+            row = conn.execute(
+                """
+                WITH next_job AS (
+                    SELECT TOP (1) *
+                    FROM dbo.video_jobs WITH (UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
+                    WHERE (
+                        (
+                            status = ?
+                            AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                            AND NOT EXISTS (
+                                SELECT 1 FROM dbo.worker_control WITH (UPDLOCK, HOLDLOCK)
+                                WHERE id = 1 AND video_worker_paused = 1
+                            )
+                        )
+                        OR (status = ? AND worker_id IS NULL)
+                    )
+                    ORDER BY id ASC
+                )
+                UPDATE next_job
+                SET status = CASE WHEN status = ? THEN ? ELSE ? END,
+                    worker_id = ?,
+                    claimed_at = ?,
+                    updated_at = ?
+                OUTPUT INSERTED.*;
+                """,
+                (
+                    STATUS_QUEUED,
+                    now,
+                    STATUS_CANCEL_REQUESTED,
+                    STATUS_CANCEL_REQUESTED,
+                    STATUS_CANCEL_REQUESTED,
+                    STATUS_CLAIMED,
+                    worker_id,
+                    now,
+                    now,
+                ),
+            ).fetchone()
+        return _row_to_job(row) if row is not None else None
+
     conn = db.connect()
     try:
         conn.isolation_level = None
         conn.execute("BEGIN IMMEDIATE")
+        ctrl = conn.execute("SELECT video_worker_paused FROM worker_control WHERE id = 1").fetchone()
+        paused = bool(ctrl and ctrl["video_worker_paused"])
         row = conn.execute(
             """
             SELECT id, status FROM video_jobs
             WHERE (
-                (status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?))
+                (? = 0 AND status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?))
                 OR (status = ? AND worker_id IS NULL)
             )
             ORDER BY id ASC
             LIMIT 1
             """,
-            (STATUS_QUEUED, now, STATUS_CANCEL_REQUESTED),
+            (1 if paused else 0, STATUS_QUEUED, now, STATUS_CANCEL_REQUESTED),
         ).fetchone()
         if row is None:
             conn.execute("COMMIT")
@@ -402,6 +706,7 @@ def mark_completed(
     """Complete the job unless the user cancelled it meanwhile. Returns the resulting status."""
     now = _now_iso()
     expires = compute_video_expiry_iso()
+    committed_completed = False
     with db.session() as conn:
         cur = conn.execute(
             """
@@ -418,13 +723,77 @@ def mark_completed(
             (STATUS_COMPLETED, actual_cost_usd, now, now, expires, job_id, STATUS_CANCELLED, STATUS_CANCEL_REQUESTED),
         )
         if cur.rowcount == 1:
-            return STATUS_COMPLETED
-        row = conn.execute("SELECT status FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+            committed_completed = True
+        else:
+            row = conn.execute("SELECT status FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+    if committed_completed:
+        _persist_completed_video_to_storage(job_id)
+        return STATUS_COMPLETED
     status = str(row["status"]) if row is not None else STATUS_FAILED
     if status == STATUS_CANCEL_REQUESTED:
         mark_cancelled(job_id, "Cancelled by user.")
         return STATUS_CANCELLED
     return status
+
+
+def _persist_completed_video_to_storage(job_id: int) -> None:
+    """Copy the final rendered video into permanent storage (storage.py) and update content_items."""
+    try:
+        from pathlib import Path
+        import storage as perm_storage
+
+        job = get_job(job_id)
+        if not job:
+            return
+        cid = int(job["company_id"])
+        assets = list_job_assets(job_id, cid)
+        primary = next((a for a in assets if a.get("asset_type") == "composed_video"), None)
+        if not primary:
+            primary = next((a for a in assets if a.get("asset_type") == "video"), None)
+        media_key = None
+        size_bytes = None
+        data: bytes | None = None
+        if primary:
+            if primary.get("local_path") and Path(str(primary["local_path"])).is_file():
+                data = Path(str(primary["local_path"])).read_bytes()
+            elif primary.get("storage_key"):
+                from video.storage import get_video_storage
+
+                vs = get_video_storage()
+                lp = vs.resolve_existing(str(primary["storage_key"])) if hasattr(vs, "resolve_existing") else None
+                if lp is not None and lp.is_file():
+                    data = lp.read_bytes()
+                elif hasattr(vs, "get_bytes"):
+                    data = vs.get_bytes(str(primary["storage_key"]))
+        if data:
+            perm_key = perm_storage.build_media_key(cid, "video", "mp4")
+            res = perm_storage.get_storage().put(perm_key, data, content_type="video/mp4")
+            media_key = res.get("key") or perm_key
+            size_bytes = res.get("size_bytes") or len(data)
+        existing = db.find_content_item_by_ref(cid, video_job_id=job_id)
+        if existing:
+            db.update_content_item(
+                int(existing["id"]),
+                cid,
+                media_key=media_key,
+                content_type="video/mp4" if media_key else None,
+                size_bytes=size_bytes,
+                status="completed",
+            )
+        else:
+            db.create_content_item(
+                cid,
+                kind="video",
+                title=(job.get("prompt") or f"Video #{job_id}")[:500],
+                media_key=media_key,
+                content_type="video/mp4" if media_key else None,
+                size_bytes=size_bytes,
+                duration_seconds=job.get("duration_seconds"),
+                settings_json=json.dumps({"video_job_id": job_id}),
+                status="completed",
+            )
+    except Exception:
+        logger.debug("Could not persist completed video %s to permanent storage", job_id, exc_info=True)
 
 
 def mark_failed_or_retry(
@@ -638,7 +1007,30 @@ def _recover_rows(conn: Any, rows: list[Any]) -> dict[str, int]:
         req_id = (row["provider_request_id"] or "").strip()
         attempts = int(row["attempt_count"])
         max_attempts = int(row["max_attempts"])
-        if status == STATUS_CANCEL_REQUESTED and req_id:
+        ambiguous_scene = conn.execute(
+            """
+            SELECT 1 FROM video_job_submissions
+            WHERE job_id = ? AND status = 'submitting'
+              AND (provider_request_id IS NULL OR provider_request_id = '')
+            """,
+            (job_id,),
+        ).fetchone()
+        if ambiguous_scene is not None:
+            conn.execute(
+                """
+                UPDATE video_jobs
+                SET status = ?,
+                    worker_id = NULL,
+                    claimed_at = NULL,
+                    error_code = 'submission_uncertain_manual_review',
+                    error_message = 'Worker interrupted during paid scene submission; manual review required to prevent duplicate charges.',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (STATUS_FAILED, now, job_id),
+            )
+            manual_review += 1
+        elif status == STATUS_CANCEL_REQUESTED and req_id:
             conn.execute(
                 """
                 UPDATE video_jobs
@@ -672,10 +1064,7 @@ def _recover_rows(conn: Any, rows: list[Any]) -> dict[str, int]:
             cancel_reconcile += 1
         elif attempts < max_attempts and (
             status == STATUS_CLAIMED
-            or str(row["provider"] or "") in ("local_animated", "stock", "openai_video", "free_engine")
-            # Multi-request pipelines (presenter reel, multi-scene) keep no single request id; once
-            # PROCESSING they re-run safely and reuse every clip already downloaded to the job folder.
-            or status in (STATUS_PROCESSING, STATUS_DOWNLOADING)
+            or str(row["provider"] or "") in ("local_animated", "stock", "free_engine")
         ):
             # Not yet submitted externally, or a local render that is safe to simply redo.
             conn.execute(
@@ -832,18 +1221,11 @@ def list_protected_job_ids() -> set[int]:
 
 
 def delete_video_job(job_id: int, company_id: int) -> bool:
-    """Permanently delete a video job and its child assets/publications for the given company."""
+    """Soft-delete a video job for the user while preserving the record for Super Admin visibility."""
+    now = _now_iso()
     with db.session() as conn:
-        conn.execute(
-            "DELETE FROM video_assets WHERE job_id = ? AND company_id = ?",
-            (job_id, company_id),
-        )
-        conn.execute(
-            "DELETE FROM video_publications WHERE job_id = ? AND company_id = ?",
-            (job_id, company_id),
-        )
         cur = conn.execute(
-            "DELETE FROM video_jobs WHERE id = ? AND company_id = ?",
-            (job_id, company_id),
+            "UPDATE video_jobs SET deleted_at = ?, updated_at = ? WHERE id = ? AND company_id = ? AND deleted_at IS NULL",
+            (now, now, job_id, company_id),
         )
     return cur.rowcount == 1

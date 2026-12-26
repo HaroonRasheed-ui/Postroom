@@ -180,6 +180,23 @@ class VideoWorker:
             except Exception:  # noqa: BLE001
                 cache_file = None
 
+        # Strict structured script: use the parsed Voiceover lines verbatim without LLM rewriting.
+        try:
+            from video.script_parser import apply_brand_choice, detect_structured_script, parse_script
+
+            if detect_structured_script(raw_text):
+                parsed = parse_script(raw_text, default_language=lang)
+                cname = str((company or {}).get("company_name") or "").strip()
+                if cname:
+                    parsed = apply_brand_choice(parsed, cname, "use_company")
+                verbatim = " ".join(s.voiceover.strip() for s in parsed.scenes if s.voiceover.strip())
+                if verbatim:
+                    if cache_file is not None:
+                        cache_file.write_text(verbatim, encoding="utf-8")
+                    return verbatim
+        except Exception:  # noqa: BLE001
+            pass
+
         # Leave ~0.8s of breathing room so the narration ends before the picture does.
         target_words = max(10, min(170, int(round(max(4.0, dur_s - 0.8) * words_per_second))))
         llm = self._script_llm_client()
@@ -945,6 +962,7 @@ class VideoWorker:
         return _check
 
     def _process_openai_video_job(self, job: dict[str, Any]) -> str:
+        from pathlib import Path
         from video.providers.openai_video_provider import OpenAIVideoProvider
 
         job_id = int(job["id"])
@@ -965,18 +983,23 @@ class VideoWorker:
         dest_key, dest_path = self.storage.asset_path(job_id, "output.mp4")
         work_dir = self.storage.job_dir(job_id) / "openai_work"
         try:
-            jobs.mark_downloading(job_id)
-            OpenAIVideoProvider().render_video(
-                prompt=prompt,
-                company=company,
-                video_mode=video_mode,
-                platform=platform,
-                duration=duration,
-                aspect_ratio=aspect_ratio,
-                output_path=dest_path,
-                work_dir=work_dir,
-                cancel_check=_is_cancelled,
-            )
+            sub_rec = jobs.begin_scene_submission(job_id, 0, "openai_video")
+            if sub_rec["status"] == "completed" and sub_rec.get("local_asset_path") and Path(str(sub_rec["local_asset_path"])).exists():
+                dest_path = Path(str(sub_rec["local_asset_path"]))
+            else:
+                jobs.mark_downloading(job_id)
+                OpenAIVideoProvider().render_video(
+                    prompt=prompt,
+                    company=company,
+                    video_mode=video_mode,
+                    platform=platform,
+                    duration=duration,
+                    aspect_ratio=aspect_ratio,
+                    output_path=dest_path,
+                    work_dir=work_dir,
+                    cancel_check=_is_cancelled,
+                )
+                jobs.mark_scene_completed(job_id, 0, str(dest_path))
             size_bytes, sha256 = storage.validate_video_file(dest_path)
             jobs.create_video_asset(
                 job_id=job_id,
@@ -1013,7 +1036,7 @@ class VideoWorker:
         import json
         from pathlib import Path
 
-        from video_engine.caption_extractor import extract_explicit_caption
+        from video_engine.caption_extractor import extract_content_package, extract_explicit_caption
         from video_engine.creative_planner import build_production_plan, resolve_effective_engine_style
         from video_engine.errors import FreeVideoError
         from video_engine.pipeline import render_scene_video
@@ -1027,7 +1050,13 @@ class VideoWorker:
         company = db.get_company(company_id)
         raw_prompt = str(job.get("prompt") or "")
         extracted_caption = extract_explicit_caption(main_description=raw_prompt)
-        visual_prompt = extracted_caption.stripped_description if extracted_caption.is_explicit else raw_prompt
+        content_pkg = extract_content_package(main_description=raw_prompt)
+        visual_prompt = (
+            extracted_caption.stripped_description.strip()
+            or content_pkg.voiceover_script
+            or content_pkg.video_title
+            or raw_prompt
+        )
 
         raw_vo_lang = str(settings.get("voiceover_language") or "en").strip().lower()
         voiceover_enabled = raw_vo_lang != "none"
@@ -1539,25 +1568,33 @@ class VideoWorker:
                     return Path(reused), None, 0.0
                 if abort.is_set():
                     raise VideoProviderError(f"Scene {idx + 1} aborted.", code="aborted", retryable=False)
-                sub = self.provider.submit_text_to_video(
-                    TextToVideoRequest(
-                        model=model,
-                        prompt=str(sc.get("visual_prompt") or job["prompt"])[:1900],
-                        duration=clip_seconds,
-                        resolution=resolution,
-                        aspect_ratio=aspect,
-                        prompt_enhance=False,
-                        approved=approved,
-                        max_spend_usd=per_scene_max + 0.05,
+                sub_rec = jobs.begin_scene_submission(job_id, idx, model)
+                if sub_rec["status"] == "submitted" and sub_rec.get("provider_request_id"):
+                    req_id = str(sub_rec["provider_request_id"])
+                    expected_cost = 0.0
+                else:
+                    sub = self.provider.submit_text_to_video(
+                        TextToVideoRequest(
+                            model=model,
+                            prompt=str(sc.get("visual_prompt") or job["prompt"])[:1900],
+                            duration=clip_seconds,
+                            resolution=resolution,
+                            aspect_ratio=aspect,
+                            prompt_enhance=False,
+                            approved=approved,
+                            max_spend_usd=per_scene_max + 0.05,
+                        )
                     )
-                )
-                req_id = sub.request_id
+                    req_id = sub.request_id
+                    jobs.mark_scene_submitted(job_id, idx, req_id)
+                    expected_cost = float(getattr(sub.estimated_cost, "estimated_total_usd", 0.0) or 0.0)
                 submitted[idx] = req_id
                 # Shared poller: cancels on abort/user cancel, rides out transient poll errors, records spend.
                 path, url, cost = self._await_fal_result(
                     job, model, req_id, filename, abort=abort, heartbeat=idx == 0,
-                    expected_cost=float(getattr(sub.estimated_cost, "estimated_total_usd", 0.0) or 0.0),
+                    expected_cost=expected_cost,
                 )
+                jobs.mark_scene_completed(job_id, idx, str(path))
                 self._write_clip_manifest(job, filename, manifest)
                 return Path(path), url, cost
 
@@ -2190,28 +2227,41 @@ class VideoWorker:
             bucket = max(5, math.ceil(billed_s - 0.06))  # billed per second of output (== audio length)
         else:
             bucket = next((d for d in (5, 10, 15) if d >= math.ceil(billed_s - 0.06)), 15)
-        sub = self.provider.submit_talking_avatar(
-            TalkingAvatarRequest(
-                model=model,
-                prompt=prompt,
-                image_bytes=None if image_url else image_bytes,
-                image_content_type=image_type,
-                image_url=image_url,
-                audio_bytes=audio,
-                audio_content_type="audio/mpeg",
-                duration=bucket,
-                resolution=str(settings.get("resolution") or "720P"),
-                approved=bool(job.get("cost_approved")),
-                max_spend_usd=float(job["estimated_cost_usd"]),
+        job_id = int(job["id"])
+        scene_key = 200 + idx
+        sub_rec = jobs.begin_scene_submission(job_id, scene_key, model)
+        if sub_rec["status"] == "submitted" and sub_rec.get("provider_request_id"):
+            req_id = str(sub_rec["provider_request_id"])
+            expected_cost = 0.0
+            uploaded_urls: list[str] = []
+        else:
+            sub = self.provider.submit_talking_avatar(
+                TalkingAvatarRequest(
+                    model=model,
+                    prompt=prompt,
+                    image_bytes=None if image_url else image_bytes,
+                    image_content_type=image_type,
+                    image_url=image_url,
+                    audio_bytes=audio,
+                    audio_content_type="audio/mpeg",
+                    duration=bucket,
+                    resolution=str(settings.get("resolution") or "720P"),
+                    approved=bool(job.get("cost_approved")),
+                    max_spend_usd=float(job["estimated_cost_usd"]),
+                )
             )
-        )
-        submitted.append((model, sub.request_id))
+            req_id = sub.request_id
+            jobs.mark_scene_submitted(job_id, scene_key, req_id)
+            expected_cost = float(getattr(sub.estimated_cost, "estimated_total_usd", 0.0) or 0.0)
+            uploaded_urls = list(sub.uploaded_input_urls)
+        submitted.append((model, req_id))
         path, url, cost = self._await_fal_result(
-            job, model, sub.request_id, filename, abort=abort, heartbeat=idx == 0,
-            expected_cost=float(getattr(sub.estimated_cost, "estimated_total_usd", 0.0) or 0.0),
+            job, model, req_id, filename, abort=abort, heartbeat=idx == 0,
+            expected_cost=expected_cost,
         )
+        jobs.mark_scene_completed(job_id, scene_key, str(path))
         self._write_clip_manifest(job, filename, manifest)
-        return path, url, cost, list(sub.uploaded_input_urls)
+        return path, url, cost, uploaded_urls
 
     def _process_presenter_reel_job(self, job: dict[str, Any]) -> str:
         """Talking presenter, edited like a pro reel, with every slow step running in parallel.
@@ -2273,7 +2323,11 @@ class VideoWorker:
 
             def _broll_task(i: int) -> tuple[Any, str | None, float]:
                 shot = broll_plan_f.result()[i]
-                return self._render_reel_broll(job, i, shot["visual"], aspect, abort, submitted)
+                scene_key = 100 + i
+                jobs.begin_scene_submission(job_id, scene_key, "presenter_reel_broll")
+                clip_path, url, cost = self._render_reel_broll(job, i, shot["visual"], aspect, abort, submitted)
+                jobs.mark_scene_completed(job_id, scene_key, str(clip_path))
+                return clip_path, url, cost
 
             vo_path, _ = self._synthesize_voiceover(job, plan["script"], lang=vo_lang, default_gender="male")
             vo_path, vo_s = self._fit_voiceover(job, vo_path, max_seconds=speech_s + 0.2)

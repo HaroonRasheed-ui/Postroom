@@ -109,6 +109,7 @@ SPECS: dict[str, AppSpec] = {
             "pages_show_list",
             "pages_read_engagement",
             "pages_manage_posts",
+            "business_management",
             "instagram_basic",
             "instagram_content_publish",
         ),
@@ -166,6 +167,20 @@ SPECS: dict[str, AppSpec] = {
             "https://developers.tiktok.com/doc/content-posting-api-get-started",
             "https://developers.tiktok.com/doc/content-sharing-guidelines",
         ),
+        extra_fields=(
+            AppField(
+                "env",
+                "Environment",
+                "select",
+                "Sandbox or Production label shown in the UI; the Client key and secret determine which app is used.",
+            ),
+            AppField(
+                "audited",
+                "App audited",
+                "checkbox",
+                "When off, TikTok posts are forced to Only me (SELF_ONLY). Turn on only after TikTok approves your audit.",
+            ),
+        ),
     ),
     "x": AppSpec(
         key="x",
@@ -177,7 +192,7 @@ SPECS: dict[str, AppSpec] = {
         env_secret="X_CLIENT_SECRET",
         env_redirect="X_REDIRECT_URI",
         portal_url="https://developer.x.com/en/portal/dashboard",
-        permissions=("tweet.read", "tweet.write", "users.read", "media", "offline.access"),
+        permissions=("tweet.read", "tweet.write", "users.read", "media.write", "offline.access"),
         steps=(
             "Open the X Developer Portal, create a project and app, then open “User authentication settings”.",
             "Choose app permissions “Read and write”, type of app “Web App, Automated App or Bot” (a confidential client).",
@@ -240,6 +255,27 @@ def _extra(row: dict[str, Any] | None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _tiktok_env_defaults() -> dict[str, Any]:
+    env_label = os.getenv("TIKTOK_ENV", "sandbox").strip().lower()
+    if env_label not in ("sandbox", "production"):
+        env_label = "sandbox"
+    audited = os.getenv("TIKTOK_AUDITED", "0").strip().lower() in ("1", "true", "yes", "on")
+    return {"env": env_label, "audited": audited}
+
+
+def tiktok_settings() -> dict[str, Any]:
+    """Effective TikTok runtime flags (DB Platform setup overrides .env)."""
+    defaults = _tiktok_env_defaults()
+    row = _row("tiktok")
+    extra = _extra(row)
+    env_label = str(extra.get("env") or defaults["env"]).strip().lower()
+    if env_label not in ("sandbox", "production"):
+        env_label = defaults["env"]
+    audited = bool(extra["audited"]) if "audited" in extra else defaults["audited"]
+    use_pkce = os.getenv("TIKTOK_USE_PKCE", "0").strip().lower() in ("1", "true", "yes", "on")
+    return {"env": env_label, "audited": audited, "use_pkce": use_pkce}
+
+
 def get_credentials(app: str, *, request_base: str | None = None) -> AppCredentials | None:
     """Credentials for one developer app, or None when it has not been set up yet."""
     spec = SPECS.get(app)
@@ -252,13 +288,20 @@ def get_credentials(app: str, *, request_base: str | None = None) -> AppCredenti
         except ValueError:
             secret = ""  # encryption key changed: the admin has to re-enter the secret
         if secret:
+            extra = _extra(row)
+            if app == "tiktok":
+                defaults = _tiktok_env_defaults()
+                extra = {
+                    "env": str(extra.get("env") or defaults["env"]).lower(),
+                    "audited": bool(extra["audited"]) if "audited" in extra else defaults["audited"],
+                }
             return AppCredentials(
                 app=app,
                 client_id=str(row["client_id"]),
                 client_secret=secret,
                 redirect_uri=str(row.get("redirect_uri") or "") or default_redirect_uri(app, request_base),
                 source="db",
-                extra=_extra(row),
+                extra=extra,
             )
     env_id = os.getenv(spec.env_id, "").strip()
     env_secret = os.getenv(spec.env_secret, "").strip()
@@ -272,7 +315,7 @@ def get_credentials(app: str, *, request_base: str | None = None) -> AppCredenti
             client_secret=env_secret,
             redirect_uri=redirect or default_redirect_uri(app, request_base),
             source="env",
-            extra={},
+            extra=_tiktok_env_defaults() if app == "tiktok" else {},
         )
     return None
 
@@ -318,25 +361,32 @@ def save_credentials(
         val = extra.get(f.name)
         if f.kind == "checkbox":
             clean_extra[f.name] = bool(val)
+        elif f.kind == "select" and f.name == "env":
+            v = str(val or "sandbox").strip().lower()
+            clean_extra[f.name] = v if v in ("sandbox", "production") else "sandbox"
         else:
             clean_extra[f.name] = str(val or "").strip()[:200]
+    updated_at = _now_iso()
+    extra_str = json.dumps(clean_extra)
     with db.session() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO platform_apps (app, client_id, client_secret_enc, secret_last4, redirect_uri, extra_json,
-                                       updated_by, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(app) DO UPDATE SET
-                client_id = excluded.client_id,
-                client_secret_enc = excluded.client_secret_enc,
-                secret_last4 = excluded.secret_last4,
-                redirect_uri = excluded.redirect_uri,
-                extra_json = excluded.extra_json,
-                updated_by = excluded.updated_by,
-                updated_at = excluded.updated_at
+            UPDATE platform_apps
+            SET client_id = ?, client_secret_enc = ?, secret_last4 = ?, redirect_uri = ?,
+                extra_json = ?, updated_by = ?, updated_at = ?
+            WHERE app = ?
             """,
-            (app, client_id, secret_enc, last4, redirect_uri or None, json.dumps(clean_extra), updated_by, _now_iso()),
+            (client_id, secret_enc, last4, redirect_uri or None, extra_str, updated_by, updated_at, app),
         )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO platform_apps (app, client_id, client_secret_enc, secret_last4, redirect_uri, extra_json,
+                                           updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (app, client_id, secret_enc, last4, redirect_uri or None, extra_str, updated_by, updated_at),
+            )
 
 
 def clear_credentials(app: str) -> None:
@@ -367,9 +417,9 @@ def admin_summary(request_base: str | None = None) -> list[dict[str, Any]]:
                 "has_saved_secret": bool(row),
                 "secret_unreadable": bool(row) and not secret_ok,
                 "secret_last4": (row or {}).get("secret_last4") or "",
-                "redirect_uri": creds.redirect_uri if creds else default_redirect_uri(key, request_base),
+                "redirect_uri": creds.redirect_uri if creds else (os.getenv(spec.env_redirect, "").strip() or default_redirect_uri(key, request_base)),
                 "suggested_redirect_uri": default_redirect_uri(key, request_base),
-                "extra": _extra(row),
+                "extra": tiktok_settings() if key == "tiktok" else _extra(row),
                 "updated_at": (row or {}).get("updated_at") or "",
             }
         )

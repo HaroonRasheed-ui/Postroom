@@ -142,3 +142,38 @@ available. On an 8 GB server the defaults render one video at a time with 2 fram
 Custom art (optional): 2D PNG layers in `assets/2d/<set>/` and sprites in `assets/2d/character/`; 3D
 `character.glb` or `<set>.glb` in `assets/3d/models/`. Anything missing falls back to the built-in art.
 `scripts\make_2d_assets.py` can draw 2D backgrounds with the free Cloudflare FLUX allowance.
+
+## Persistent Storage, SQL Server Backups, Optional Worker & Instagram Public Media
+
+### Database (Microsoft SQL Server)
+Postroom uses Microsoft SQL Server (`POSTROOM_DB_URL`, `mssql+pyodbc`, `PostroomDB`). Apply schema migrations with:
+```powershell
+venv\Scripts\python.exe -m alembic upgrade head
+```
+
+### SQL Server Backup & Restore (SSMS)
+Create a timestamped `.bak` backup (automatically keeps the last 14 backups):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\backup.ps1
+```
+To restore in SQL Server Management Studio (SSMS):
+1. Open SSMS and connect to `MSSQLSERVER`.
+2. Right-click **Databases** -> **Restore Database...**.
+3. Choose **Device**, click **...**, and select the `.bak` file from `C:\Sajjad\backups\PostroomDB\`.
+4. Under **Options**, check **Overwrite the existing database (WITH REPLACE)** if restoring over an existing `PostroomDB`, then click **OK**.
+
+### Optional Redis + arq Background Worker (OFF by default)
+Redis and `arq` are **optional and OFF by default**. When `REDIS_URL` is unset (the default), Postroom starts and runs all video generation and publishing jobs in-process with no Redis installed.
+If you want an external `arq` worker in addition to the app process, set `REDIS_URL=redis://localhost:6379/0` and run:
+```bash
+docker compose up -d redis
+python -m arq worker.WorkerSettings
+```
+
+### Instagram Public Media URL Resolution
+Instagram Graph API requires an `https://` URL for images and Reels. Postroom resolves media URLs in order:
+1. `STORAGE_BACKEND=s3` with `S3_PUBLIC_BASE_URL` (Cloudflare R2 / AWS S3 / MinIO)
+2. `PUBLIC_MEDIA_BASE_URL` (HTTPS reverse proxy to `/api/media/public/{token}`)
+3. `NGROK_AUTODETECT=1` (polls local ngrok at `http://127.0.0.1:4040/api/tunnels`, cached 60s)
+4. Otherwise fails fast with a clear setup message. Use Platform setup -> **Test public link** to verify.
+

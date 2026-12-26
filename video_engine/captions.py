@@ -214,9 +214,15 @@ def generate_platform_captions(
         video_description=video_description or topic,
     )
     if extracted.is_explicit:
-        # Byte-for-byte preservation: never call the LLM, never rewrite, never append tags.
+        # Byte-for-byte preservation: never call the LLM, never rewrite, never append extra tags.
+        # If hashtags were extracted from a separate `Hashtags:` section and aren't already in `extracted.text`,
+        # pass them in `hashtags` so PlatformPost.text renders cleanly without the word "Hashtags:".
+        extra_tags = [
+            t for t in extracted.hashtags
+            if t.lower() not in extracted.text.lower()
+        ]
         return [
-            PlatformPost(p, PLATFORMS[p]["label"], extracted.text, (), "")
+            PlatformPost(p, PLATFORMS[p]["label"], extracted.text, extra_tags if extra_tags else (), extracted.video_title)
             for p in platforms
         ]
 

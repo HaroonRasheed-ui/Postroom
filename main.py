@@ -4,13 +4,14 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import bcrypt
 from dotenv import load_dotenv
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
@@ -25,7 +26,7 @@ import theme
 from guidelines.brand_guidelines import resolve_brand_guidelines
 from guidelines.visual_styles import LINKEDIN_FORMATS, VISUAL_STYLES
 from video.router import page_router as video_page_router, router as video_router
-from video.social import apps as social_apps, oauth as social_oauth
+from video.social import apps as social_apps, oauth as social_oauth, service as social_service
 from video.storage import video_cleanup_loop
 
 load_dotenv()
@@ -42,6 +43,12 @@ _video_cleanup_task: asyncio.Task[None] | None = None
 async def lifespan(_app: FastAPI):
     global _cleanup_task, _video_cleanup_task
     db.init_db()
+    try:
+        from services.rbac import bootstrap_superadmin
+
+        bootstrap_superadmin()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Super admin bootstrap failed: %s", exc)
     try:
         stuck = db.recover_stuck_publishing()
         if stuck:
@@ -104,9 +111,12 @@ def _is_production() -> bool:
     return _env_bool("APP_PRODUCTION", os.getenv("APP_ENV", "").strip().lower() == "production")
 
 
+from routers.admin_router import router as admin_router
+
 app = FastAPI(title="Postroom", lifespan=lifespan)
 app.include_router(video_page_router)
 app.include_router(video_router)
+app.include_router(admin_router)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
@@ -122,6 +132,42 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Content-Type"],
 )
+from starlette.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def _timing_log_middleware(request: Request, call_next):
+    import time
+
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("ngrok-skip-browser-warning", "true")
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+    )
+    if is_https:
+        raw_cookies = response.headers.getlist("set-cookie")
+        if raw_cookies:
+            updated = False
+            new_cookies: list[str] = []
+            for cookie in raw_cookies:
+                if cookie.startswith("session=") and "; secure" not in cookie.lower():
+                    cookie = f"{cookie}; Secure"
+                    updated = True
+                new_cookies.append(cookie)
+            if updated:
+                del response.headers["set-cookie"]
+                for cookie in new_cookies:
+                    response.headers.append("set-cookie", cookie)
+    if elapsed_ms > 500:
+        logger.info("SLOW %s %s -> %s (%.2f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+    return response
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -318,6 +364,37 @@ def _store_draft_image(
         image_path=str(local_p) if local_p else "",
         quality_report_json=report_json,
     )
+    try:
+        import storage as perm_storage
+
+        perm_key = perm_storage.build_media_key(int(company_id), "image", "png")
+        put_res = perm_storage.get_storage().put(perm_key, png_bytes, content_type="image/png")
+        final_key = put_res.get("key") or perm_key
+        existing_ci = db.find_content_item_by_ref(int(company_id), draft_id=int(draft_id))
+        if existing_ci:
+            db.update_content_item(
+                int(existing_ci["id"]),
+                int(company_id),
+                caption=caption or existing_ci.get("caption") or "",
+                media_key=final_key,
+                content_type="image/png",
+                size_bytes=len(png_bytes),
+                status="draft",
+            )
+        else:
+            db.create_content_item(
+                int(company_id),
+                kind="image",
+                title=(caption or image_prompt or f"Image #{draft_id}")[:500],
+                caption=caption or "",
+                media_key=final_key,
+                content_type="image/png",
+                size_bytes=len(png_bytes),
+                settings_json=json.dumps({"draft_id": int(draft_id)}),
+                status="draft",
+            )
+    except Exception:
+        logger.debug("Could not mirror draft %s to permanent storage", draft_id, exc_info=True)
 
 
 def _flash(request: Request, message: str, kind: str = "error") -> None:
@@ -373,9 +450,42 @@ def _company_id(request: Request) -> int | None:
     return int(value) if value else None
 
 
+def _actor_from_user_session(request: Request) -> dict | None:
+    uid = request.session.get("user_id") if hasattr(request, "session") else None
+    if not uid:
+        return None
+    u = db.get_user_by_id(int(uid))
+    if not u or not u.get("is_active", 1):
+        return None
+    role = str(u.get("role") or "member").lower()
+    return {
+        "id": int(u["company_id"]) if u.get("company_id") else None,
+        "user_id": int(u["id"]),
+        "email": u["email"],
+        "company_name": u.get("name") or "Platform Super Admin",
+        "is_admin": 1 if role in ("company_admin", "super_admin") else 0,
+        "is_super_admin": 1 if role == "super_admin" else 0,
+        "role": role,
+        "must_change_password": bool(u.get("must_change_password")),
+    }
+
+
+def _scoped_creator_id(actor: dict | None) -> int | None:
+    """Enforce per-user isolation for non-admin RBAC users; company_admin/super_admin see their company/platform."""
+    if not actor or not actor.get("user_id"):
+        return None
+    role = str(actor.get("role") or "member").lower()
+    if role in ("super_admin", "company_admin") or actor.get("is_super_admin") or actor.get("is_admin"):
+        return None
+    return int(actor["user_id"])
+
+
 def _require_company(request: Request) -> dict | RedirectResponse:
     company_id = _company_id(request)
     if not company_id:
+        actor = _actor_from_user_session(request)
+        if actor is not None:
+            return actor
         return RedirectResponse("/login", status_code=303)
     company = db.get_company(company_id)
     if company is None:
@@ -384,14 +494,46 @@ def _require_company(request: Request) -> dict | RedirectResponse:
     return company
 
 
+_MUST_CHANGE_ALLOWED_PATHS = {
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/force-change-password",
+    "/api/auth/me",
+    "/api/me",
+    "/api/profile/password",
+    "/api/health",
+    "/health",
+}
+
+
 def _require_company_api(request: Request) -> dict | JSONResponse:
     company_id = _company_id(request)
+    actor = _actor_from_user_session(request)
     if not company_id:
+        if actor is not None:
+            if actor.get("must_change_password") and request.url.path not in _MUST_CHANGE_ALLOWED_PATHS:
+                return JSONResponse(
+                    {"ok": False, "code": "MUST_CHANGE_PASSWORD", "message": "You must change your temporary password before continuing."},
+                    status_code=403,
+                )
+            return actor
         return JSONResponse({"ok": False, "message": "Your session has expired. Sign in again."}, status_code=401)
     company = db.get_company(company_id)
     if company is None:
         request.session.clear()
         return JSONResponse({"ok": False, "message": "Your session has expired. Sign in again."}, status_code=401)
+    if actor is not None:
+        merged = dict(company)
+        merged["user_id"] = actor["user_id"]
+        merged["role"] = actor["role"]
+        merged["is_super_admin"] = actor["is_super_admin"]
+        merged["must_change_password"] = actor["must_change_password"]
+        if merged["must_change_password"] and request.url.path not in _MUST_CHANGE_ALLOWED_PATHS:
+            return JSONResponse(
+                {"ok": False, "code": "MUST_CHANGE_PASSWORD", "message": "You must change your temporary password before continuing."},
+                status_code=403,
+            )
+        return merged
     return company
 
 
@@ -443,14 +585,32 @@ class LoginPayload(BaseModel):
 class RegisterPayload(BaseModel):
     email: str
     password: str
-    company_name: str
-    what_they_do: str
-    audience: str
-    offer: str
-    proof: str
-    voice: str
-    brand_colors: str
+    company_name: str = ""
+    what_they_do: str = ""
+    audience: str = ""
+    offer: str = ""
+    proof: str = ""
+    voice: str = "Professional"
+    brand_colors: str = "#0B2436"
     website: str = ""
+    username: str = ""
+    contact_number: str = ""
+    account_type: str = "company"
+    otp_channel: str = "email"
+    otp_verification_token: str = ""
+
+
+class OtpSendPayload(BaseModel):
+    target: str
+    channel: str = "email"
+    purpose: str = "signup"
+
+
+class OtpVerifyPayload(BaseModel):
+    target: str
+    channel: str = "email"
+    code: str
+    purpose: str = "signup"
 
 
 class ForgotPasswordPayload(BaseModel):
@@ -597,6 +757,94 @@ def health():
         },
         status_code=200 if ok else 503,
     )
+
+
+@app.get("/api/health")
+def api_health():
+    db_ok = False
+    try:
+        db.count_companies()
+        db_ok = True
+    except Exception:
+        db_ok = False
+    from services.cache import redis_ping
+    from storage import get_storage
+
+    redis_ok = redis_ping()
+    storage_ok = False
+    storage_backend = "local"
+    try:
+        st = get_storage()
+        storage_backend = getattr(st, "backend_name", "local")
+        storage_ok = True
+    except Exception:
+        storage_ok = False
+    ok = db_ok and storage_ok
+    return JSONResponse(
+        {
+            "ok": ok,
+            "db": db_ok,
+            "redis": redis_ok,
+            "storage": storage_ok,
+            "storage_backend": storage_backend,
+        },
+        status_code=200 if ok else 503,
+    )
+
+
+@app.post("/api/jobs")
+async def api_enqueue_job(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    job_type = str(body.get("job_type") or "publish")
+    payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+    from worker import enqueue_background_job
+
+    rec = await enqueue_background_job(int(company["id"]), job_type, payload)
+    return JSONResponse({"ok": True, "job_id": rec["id"], "job": rec}, status_code=202)
+
+
+@app.get("/api/jobs/{job_id}")
+def api_get_job(job_id: str, request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    job = db.get_bg_job(job_id, company_id=int(company["id"]))
+    if not job:
+        return JSONResponse({"ok": False, "message": "Job not found."}, status_code=404)
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def api_job_events(job_id: str, request: Request):
+    from fastapi.responses import StreamingResponse
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    cid = int(company["id"])
+    initial = db.get_bg_job(job_id, company_id=cid)
+    if not initial:
+        return JSONResponse({"ok": False, "message": "Job not found."}, status_code=404)
+
+    async def _stream():
+        last_updated = ""
+        for _ in range(30):
+            if await request.is_disconnected():
+                break
+            cur = db.get_bg_job(job_id, company_id=cid)
+            if not cur:
+                break
+            if cur.get("updated_at") != last_updated:
+                last_updated = str(cur.get("updated_at") or "")
+                yield f"data: {json.dumps(cur)}\n\n"
+            if cur.get("status") in ("completed", "failed", "cancelled"):
+                break
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(_stream(), media_type="text/event-stream")
 
 
 @app.get("/assets/{asset_path:path}", include_in_schema=False)
@@ -813,13 +1061,24 @@ def _build_dashboard_data(company: dict) -> dict:
     }
 
 
-def _build_history_data(company: dict) -> dict:
+def _build_history_data(company: dict, *, days: int = 30) -> dict:
+    from datetime import datetime, timedelta, timezone
     from video import jobs as vjobs
     from video.platforms import all_platforms
     from video.social import list_job_publications
 
+    if not company.get("id"):
+        return {"videos": [], "images": [], "content_items": [], "days": days}
+    cid = int(company["id"])
+    creator_id = _scoped_creator_id(company)
+    cutoff_iso = (
+        (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat(timespec="seconds")
+        if days and int(days) > 0
+        else None
+    )
+
     platform_labels = {p.key: p.display_name for p in all_platforms()}
-    raw_videos = vjobs.list_company_jobs(company["id"], limit=30)
+    raw_videos = vjobs.list_company_jobs(cid, limit=30, created_by=creator_id, since_iso=cutoff_iso)
     video_items = []
     for j in raw_videos:
         settings = j.get("settings") or {}
@@ -854,7 +1113,7 @@ def _build_history_data(company: dict) -> dict:
             "publish_summary": pub_summary,
             "error_message": j.get("error_message"),
         })
-    raw_drafts = db.list_drafts(company["id"], limit=30)
+    raw_drafts = db.list_drafts(cid, limit=30, created_by=creator_id, since_iso=cutoff_iso)
     image_items = []
     for d in raw_drafts:
         has_img = _draft_has_image(d)
@@ -870,7 +1129,65 @@ def _build_history_data(company: dict) -> dict:
             "status_label": img_status,
             "created_label": _friendly_time(d.get("created_at")),
         })
-    return {"video_items": video_items, "image_items": image_items}
+
+    # Merge new content_items + publications so Content History shows both legacy and new items
+    seen_video_ids = {int(v["id"]) for v in video_items}
+    seen_draft_ids = {int(d["id"]) for d in image_items}
+    content_history_items: list[dict] = []
+    try:
+        ch = db.list_content_history(cid, page=1, per_page=50, days=days, created_by=creator_id)
+        content_history_items = ch.get("items") or []
+        for ci in content_history_items:
+            meta: dict = {}
+            try:
+                meta = json.loads(ci.get("settings_json") or "{}")
+            except Exception:
+                meta = {}
+            if meta.get("video_job_id") in seen_video_ids or meta.get("draft_id") in seen_draft_ids:
+                continue
+            pubs = ci.get("publications") or []
+            pub_summary = ", ".join(
+                f"{platform_labels.get(p['platform'], p['platform'])}: {p.get('status', '')}"
+                for p in pubs
+            ) if pubs else "Not published"
+            media_url = f"/api/media/local/{ci['media_key']}" if ci.get("media_key") else None
+            if ci.get("kind") == "image":
+                image_items.append({
+                    "id": f"ci-{ci['id']}",
+                    "content_item_id": ci["id"],
+                    "caption": ci.get("caption") or ci.get("title") or "",
+                    "image_url": media_url,
+                    "status_label": str(ci.get("status") or "draft").replace("_", " ").capitalize(),
+                    "created_at": ci.get("created_at"),
+                    "created_label": _friendly_time(ci.get("created_at")),
+                    "publications": pubs,
+                })
+            else:
+                video_items.append({
+                    "id": f"ci-{ci['id']}",
+                    "content_item_id": ci["id"],
+                    "generation_mode": "content_item",
+                    "target_platform": str(meta.get("target_platform") or "facebook_page"),
+                    "duration": ci.get("duration_seconds"),
+                    "prompt": ci.get("title") or ci.get("caption") or "",
+                    "status": str(ci.get("status") or "COMPLETED").upper(),
+                    "status_label": str(ci.get("status") or "completed").replace("_", " ").capitalize(),
+                    "platform_label": platform_labels.get(str(meta.get("target_platform") or ""), "Content"),
+                    "created_at": ci.get("created_at"),
+                    "created_label": _friendly_time(ci.get("created_at")),
+                    "media_url": media_url,
+                    "publish_summary": pub_summary,
+                    "publications": pubs,
+                })
+    except Exception:
+        logger.debug("Could not merge content_items into _build_history_data", exc_info=True)
+
+    if cutoff_iso:
+        video_items = [v for v in video_items if str(v.get("created_at") or "") >= cutoff_iso]
+        image_items = [im for im in image_items if str(im.get("created_at") or "") >= cutoff_iso]
+        content_history_items = [ci for ci in content_history_items if str(ci.get("created_at") or "") >= cutoff_iso]
+
+    return {"video_items": video_items, "image_items": image_items, "content_items": content_history_items, "window_days": int(days)}
 
 
 def _build_studio_context_data(company: dict, platform: str = "linkedin", format_name: str = "image") -> dict:
@@ -908,20 +1225,78 @@ def _build_studio_context_data(company: dict, platform: str = "linkedin", format
 
 @app.get("/api/me")
 def api_me(request: Request):
+    from services.entitlements import get_subscription_summary
+
     company_id = _company_id(request)
     company = db.get_company(company_id) if company_id else None
-    if company_id and company is None:
+    actor = _actor_from_user_session(request)
+    if company_id and company is None and actor is None:
         request.session.clear()
     flash = _pop_flash(request)
+    sub = get_subscription_summary(int(company["id"])) if company else None
+    logo_asset = db.get_active_brand_asset(int(company["id"]), "logo") if company else None
+    is_super_admin = bool((actor or {}).get("is_super_admin") or (company or {}).get("is_super_admin"))
+    is_admin = bool((company or {}).get("is_admin") or (actor or {}).get("is_admin") or is_super_admin)
+    user_info = (
+        {
+            "id": actor.get("user_id"),
+            "email": actor.get("email"),
+            "name": actor.get("user_name"),
+            "role": actor.get("user_role"),
+        }
+        if actor
+        else None
+    )
     return {
         "ok": True,
-        "authenticated": company is not None,
+        "authenticated": (company is not None) or (actor is not None),
         "company": _public_company(company),
-        "is_admin": bool(company.get("is_admin")) if company else False,
+        "user": user_info,
+        "is_admin": is_admin,
+        "is_super_admin": is_super_admin,
+        "must_change_password": bool((actor or {}).get("must_change_password")),
+        "subscription": sub,
+        "has_logo": bool(logo_asset),
+        "logo_url": f"/api/profile/logo?v={logo_asset['id']}" if logo_asset else None,
         "theme_css": theme.theme_css(company),
         "theme_color": theme.theme_color(company),
         "flash": flash,
     }
+
+
+@app.get("/api/profile/logo")
+def api_profile_logo(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    asset = db.get_active_brand_asset(int(company["id"]), "logo")
+    if not asset:
+        return JSONResponse({"ok": False, "message": "No logo uploaded."}, status_code=404)
+    p = Path(str(asset.get("storage_key") or ""))
+    if not p.is_file():
+        p = Path(__file__).resolve().parent / p
+    if not p.is_file():
+        return JSONResponse({"ok": False, "message": "Logo file not found."}, status_code=404)
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(p) as im:
+            rgba = im.convert("RGBA")
+            # Strip near-white background pixels so logos render transparently in light & dark UI
+            px = rgba.getdata()
+            out_px = []
+            for r, g, b, a in px:
+                if a > 0 and r >= 220 and g >= 220 and b >= 220:
+                    out_px.append((r, g, b, 0))
+                else:
+                    out_px.append((r, g, b, a))
+            rgba.putdata(out_px)
+            buf = io.BytesIO()
+            rgba.save(buf, format="PNG")
+            return Response(content=buf.getvalue(), media_type="image/png")
+    except Exception:
+        return FileResponse(p, media_type=str(asset.get("content_type") or "image/png"))
 
 
 @app.get("/api/dashboard")
@@ -932,12 +1307,336 @@ def api_dashboard(request: Request):
     return {"ok": True, **_build_dashboard_data(company)}
 
 
-@app.get("/api/history")
-def api_history(request: Request):
+@app.get("/api/settings/x-mode")
+def api_get_x_mode(request: Request):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    return {"ok": True, **_build_history_data(company)}
+    return {"ok": True, **db.get_company_x_mode(int(company["id"]))}
+
+
+@app.post("/api/settings/x-mode")
+async def api_set_x_mode(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    x_mode = str(body.get("x_mode") or "share")
+    allow_x_links = body.get("allow_x_links")
+    res = db.set_company_x_mode(
+        int(company["id"]),
+        x_mode,
+        allow_x_links=bool(allow_x_links) if allow_x_links is not None else None,
+    )
+    return {"ok": True, **res}
+
+
+@app.post("/api/social/share-intent")
+async def api_social_share_intent(request: Request):
+    from urllib.parse import urlencode
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    platform = str(body.get("platform") or "twitter_x").strip().lower()
+    caption = str(body.get("caption") or "").strip()
+    url = str(body.get("url") or "").strip()
+    cfg = db.get_company_x_mode(int(company["id"]))
+
+    if platform in ("twitter_x", "x"):
+        params = {"text": caption}
+        if url and cfg.get("allow_x_links", True):
+            params["url"] = url
+        share_url = f"https://x.com/intent/post?{urlencode(params)}"
+        tip = "Download the media first, then attach it inside X after the post window opens."
+    elif platform in ("facebook", "facebook_page"):
+        params = {"quote": caption}
+        if url:
+            params["u"] = url
+        share_url = f"https://www.facebook.com/sharer/sharer.php?{urlencode(params)}"
+        tip = "Copy your caption and download your media to post on your Facebook Page."
+    elif platform in ("linkedin", "linkedin_organization"):
+        params = {"text": caption}
+        share_url = f"https://www.linkedin.com/feed/?shareActive=true&{urlencode(params)}"
+        tip = "Copy your caption and download your media to attach it on LinkedIn."
+    else:
+        return JSONResponse({"ok": False, "message": f"Unsupported share platform: {platform}"}, status_code=400)
+
+    return {
+        "ok": True,
+        "platform": platform,
+        "share_url": share_url,
+        "x_mode": cfg.get("x_mode", "share"),
+        "manual_tip": tip,
+    }
+
+
+@app.post("/api/social/mark-published-manually")
+async def api_mark_published_manually(request: Request):
+    from datetime import datetime, timezone
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    platform = str(body.get("platform") or "twitter_x").strip().lower()
+    external_url = str(body.get("external_url") or "").strip() or None
+    content_item_id = body.get("content_item_id")
+    caption = str(body.get("caption") or "").strip()
+    title = str(body.get("title") or "Manual post").strip()
+    cid = int(company["id"])
+
+    if not content_item_id:
+        content_item_id = db.create_content_item(
+            cid,
+            kind=str(body.get("kind") or "video"),
+            title=title[:500],
+            caption=caption,
+            status="published_manually",
+        )
+    else:
+        db.update_content_item(int(content_item_id), cid, status="published_manually")
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    pub_id = db.record_publication(
+        cid,
+        int(content_item_id),
+        platform=platform,
+        status="published_manually",
+        external_url=external_url,
+        published_at=now,
+    )
+    return {"ok": True, "publication_id": pub_id, "content_item_id": int(content_item_id), "status": "published_manually"}
+
+
+@app.post("/api/social/x-selenium/auth")
+async def api_x_selenium_auth(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    browser = str((body or {}).get("browser") or "chrome")
+    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
+
+    try:
+        res = get_x_selenium_publisher().start_or_check_auth(
+            int(company["id"]),
+            company.get("user_id"),
+            browser=browser,
+        )
+        return res
+    except XSeleniumError as exc:
+        return JSONResponse(
+            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
+            status_code=400,
+        )
+
+
+@app.post("/api/social/x-selenium/prepare")
+async def api_x_selenium_prepare(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    cid = int(company["id"])
+    caption = str(body.get("caption") or "").strip()
+    job_id = body.get("job_id")
+    idempotency_key = str(body.get("idempotency_key") or "").strip() or None
+    browser = str(body.get("browser") or "chrome")
+
+    media_path = None
+    if job_id is not None:
+        from video import jobs as vjobs
+        from video.storage import get_video_storage
+
+        job = vjobs.get_job_for_company(int(job_id), cid)
+        if not job:
+            return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+        assets = vjobs.list_job_assets(int(job_id), cid)
+        primary = next((a for a in assets if a.get("asset_type") == "composed_video"), None) or next(
+            (a for a in assets if a.get("asset_type") == "video"), None
+        )
+        if primary and primary.get("storage_key"):
+            lp = get_video_storage().resolve_existing(str(primary["storage_key"]))
+            if lp is not None and lp.is_file():
+                media_path = str(lp)
+
+    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
+
+    try:
+        res = get_x_selenium_publisher().prepare_post(
+            cid,
+            company.get("user_id"),
+            caption=caption,
+            media_path=media_path,
+            idempotency_key=idempotency_key,
+            browser=browser,
+        )
+        return res
+    except XSeleniumError as exc:
+        return JSONResponse(
+            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
+            status_code=400,
+        )
+
+
+@app.post("/api/social/x-selenium/confirm")
+async def api_x_selenium_confirm(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    session_id = str(body.get("session_id") or "").strip()
+    confirmed = bool(body.get("confirmed"))
+    content_item_id = body.get("content_item_id")
+    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
+
+    try:
+        res = get_x_selenium_publisher().confirm_and_publish(
+            int(company["id"]),
+            company.get("user_id"),
+            session_id=session_id,
+            confirmed=confirmed,
+            content_item_id=int(content_item_id) if content_item_id else None,
+        )
+        return res
+    except XSeleniumError as exc:
+        return JSONResponse(
+            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
+            status_code=400,
+        )
+
+
+@app.post("/api/social/x-selenium/close")
+async def api_x_selenium_close(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from video.social.x_selenium import get_x_selenium_publisher
+
+    get_x_selenium_publisher().close_session(int(company["id"]), company.get("user_id"))
+    return {"ok": True}
+
+
+@app.get("/api/social/x-selenium/diagnostics")
+async def api_x_selenium_diagnostics(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from video.social.x_selenium import get_x_selenium_publisher
+
+    return get_x_selenium_publisher().get_session_diagnostics(
+        int(company["id"]),
+        company.get("user_id"),
+    )
+
+
+@app.post("/api/social/x-publish")
+async def api_x_dual_engine_publish(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    cid = int(company["id"])
+    caption = str(body.get("caption") or "").strip()
+    requested_engine = body.get("engine")
+    idempotency_key = body.get("idempotency_key")
+    job_id = body.get("job_id")
+    video_path = None
+    if job_id is not None:
+        from video import jobs as vjobs
+        from video.storage import get_video_storage
+
+        job = vjobs.get_job_for_company(int(job_id), cid)
+        if not job:
+            return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+        assets = vjobs.list_job_assets(int(job_id), cid)
+        primary = next((a for a in assets if a.get("asset_type") == "composed_video"), None) or next(
+            (a for a in assets if a.get("asset_type") == "video"), None
+        )
+        if primary and primary.get("storage_key"):
+            lp = get_video_storage().resolve_existing(str(primary["storage_key"]))
+            if lp is not None and lp.is_file():
+                video_path = str(lp)
+
+    from video.social.x_router import publish_x_via_router
+
+    res = publish_x_via_router(
+        company_id=cid,
+        user_id=company.get("user_id"),
+        caption=caption,
+        video_path=video_path,
+        requested_engine=requested_engine,
+        idempotency_key=idempotency_key,
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@app.get("/api/history")
+def api_history(request: Request, days: int = 30):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    return {"ok": True, **_build_history_data(company, days=days)}
+
+
+@app.get("/api/content-history")
+def api_content_history(
+    request: Request,
+    page: int = 1,
+    per_page: int = 25,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    days: int = 30,
+    platform: str | None = None,
+    status: str | None = None,
+    created_by: int | None = None,
+    q: str | None = None,
+):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    if not company.get("id"):
+        return {"ok": True, "items": [], "total": 0, "page": page, "per_page": per_page}
+    forced_creator = _scoped_creator_id(company)
+    effective_creator = forced_creator if forced_creator is not None else (
+        created_by if (company.get("is_admin") or company.get("is_super_admin")) else None
+    )
+    result = db.list_content_history(
+        int(company["id"]),
+        page=page,
+        per_page=per_page,
+        date_from=date_from,
+        date_to=date_to,
+        days=days,
+        platform=platform,
+        status=status,
+        created_by=effective_creator,
+        q=q,
+    )
+    return {"ok": True, **result}
+
+
+@app.get("/api/media/local/{key:path}")
+def api_media_local(key: str, request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from storage import get_storage
+
+    norm = key.replace("\\", "/").lstrip("/")
+    expected_prefix = f"company_{int(company['id'])}/"
+    if not norm.startswith(expected_prefix) and not bool(company.get("is_super_admin")):
+        return JSONResponse({"ok": False, "message": "Forbidden."}, status_code=403)
+    backend = get_storage()
+    if not backend.exists(norm):
+        return JSONResponse({"ok": False, "message": "Media not found."}, status_code=404)
+    local = backend.local_path(norm) if hasattr(backend, "local_path") else None
+    if local is not None and local.exists():
+        return FileResponse(local)
+    data = backend.read_bytes(norm)
+    return Response(content=data, media_type="application/octet-stream")
 
 
 @app.delete("/api/history/images/{draft_id}")
@@ -945,7 +1644,8 @@ def api_delete_history_image(draft_id: int, request: Request):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    draft = db.get_draft(draft_id, company["id"])
+    creator_id = _scoped_creator_id(company)
+    draft = db.get_draft(draft_id, company["id"], created_by=creator_id)
     if draft is None:
         return JSONResponse({"ok": False, "message": "Photo post not found."}, status_code=404)
     if str(draft.get("image_status") or "").upper() == temp_storage.STATUS_PUBLISHING:
@@ -970,7 +1670,8 @@ def api_delete_history_video(job_id: int, request: Request):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    job = vjobs.get_job_for_company(job_id, company["id"])
+    creator_id = _scoped_creator_id(company)
+    job = vjobs.get_job_for_company(job_id, company["id"], created_by=creator_id)
     if job is None:
         return JSONResponse({"ok": False, "message": "Video not found."}, status_code=404)
     if job.get("status") in ACTIVE_JOB_STATES:
@@ -1004,6 +1705,98 @@ def create_content_page() -> Response:
     return _spa_response()
 
 
+class BrandKitPayload(BaseModel):
+    display_name: str = ""
+    primary_colour: str = "#16325C"
+    secondary_colour: str = "#0F8B8D"
+    website: str = ""
+    email: str = ""
+    phone: str = ""
+    cta_text: str = ""
+
+
+def _public_brand_kit(kit: dict) -> dict:
+    from urllib.parse import quote
+
+    has_orig = bool(kit.get("logo_path"))
+    has_light = bool(kit.get("logo_light_path"))
+    has_dark = bool(kit.get("logo_dark_path"))
+    stamp = quote(str(kit.get("updated_at") or "1"), safe="")
+    return {
+        "company_id": kit.get("company_id"),
+        "display_name": kit.get("display_name") or "",
+        "primary_colour": kit.get("primary_colour") or "#16325C",
+        "secondary_colour": kit.get("secondary_colour") or "#0F8B8D",
+        "website": kit.get("website") or "",
+        "email": kit.get("email") or "",
+        "phone": kit.get("phone") or "",
+        "cta_text": kit.get("cta_text") or "",
+        "has_logo": has_orig,
+        "logo_url": f"/api/brand/logo/original?v={stamp}" if has_orig else None,
+        "logo_light_url": f"/api/brand/logo/light?v={stamp}" if has_light else (f"/api/brand/logo/original?v={stamp}" if has_orig else None),
+        "logo_dark_url": f"/api/brand/logo/dark?v={stamp}" if has_dark else (f"/api/brand/logo/original?v={stamp}" if has_orig else None),
+        "updated_at": kit.get("updated_at") or "",
+    }
+
+
+@app.get("/api/brand")
+def api_brand_get(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    kit = db.get_brand_kit(int(company["id"]))
+    return {"ok": True, "brand_kit": _public_brand_kit(kit)}
+
+
+@app.put("/api/brand")
+def api_brand_put(request: Request, payload: BrandKitPayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    kit = db.upsert_brand_kit(
+        int(company["id"]),
+        display_name=payload.display_name,
+        primary_colour=payload.primary_colour,
+        secondary_colour=payload.secondary_colour,
+        website=payload.website,
+        email=payload.email,
+        phone=payload.phone,
+        cta_text=payload.cta_text,
+    )
+    return {"ok": True, "message": "Brand kit saved.", "brand_kit": _public_brand_kit(kit)}
+
+
+@app.post("/api/brand/logo")
+async def api_brand_logo_upload(request: Request, logo: UploadFile = File(...)):
+    from services import brand_kit_service
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    raw = await logo.read(brand_kit_service.MAX_LOGO_BYTES + 1)
+    try:
+        kit = await run_in_threadpool(brand_kit_service.process_and_save_logo, int(company["id"]), raw)
+    except brand_kit_service.BrandLogoError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "message": "Brand logo uploaded.", "brand_kit": _public_brand_kit(kit)}
+
+
+@app.get("/api/brand/logo/{variant}")
+def api_brand_logo_get(request: Request, variant: str):
+    from services import brand_kit_service
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    if variant not in ("original", "light", "dark"):
+        return JSONResponse({"ok": False, "message": "Invalid variant."}, status_code=400)
+    resolved = brand_kit_service.get_brand_logo_file(int(company["id"]), variant)
+    if resolved is None:
+        return JSONResponse({"ok": False, "message": "Logo not found."}, status_code=404)
+    path, media_type = resolved
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+
+
 @app.get("/dashboard")
 def dashboard_page() -> Response:
     return _spa_response()
@@ -1019,6 +1812,11 @@ def accounts_page() -> Response:
     return _spa_response()
 
 
+@app.get("/admin")
+def admin_page() -> Response:
+    return _spa_response()
+
+
 @app.get("/login")
 def login_page() -> Response:
     return _spa_response()
@@ -1029,13 +1827,38 @@ def _do_login(request: Request, email: str, password: str) -> tuple[bool, int, s
     throttle_key = _login_key(request, email_clean)
     if _login_blocked(throttle_key):
         return False, 429, "Too many failed attempts. Wait 15 minutes and try again.", "/login"
-    record = db.get_company_by_email(email_clean)
+    user_row = db.get_user_by_email(email_clean)
+    if user_row is not None:
+        if not _check_password(password, user_row["password_hash"]):
+            _record_login_fail(throttle_key)
+            return False, 400, "That email/username and password do not match.", "/login"
+        if not user_row.get("is_active", 1):
+            return False, 403, "Account is suspended.", "/login"
+        _LOGIN_FAILS.pop(throttle_key, None)
+        role = str(user_row.get("role") or "member").lower()
+        default_dest = "/admin" if role in ("super_admin", "company_admin") else "/dashboard"
+        request.session.clear()
+        request.session["user_id"] = int(user_row["id"])
+        request.session["user_role"] = role
+        if user_row.get("company_id"):
+            request.session["company_id"] = int(user_row["company_id"])
+        if user_row.get("must_change_password"):
+            request.session["must_change_password"] = True
+        return True, 200, "Logged in.", default_dest
+
+    record = db.get_company_by_login(email_clean)
     if record is None or not _check_password(password, record["password_hash"]):
         _record_login_fail(throttle_key)
-        return False, 400, "That email and password do not match.", "/login"
+        return False, 400, "That email/username and password do not match.", "/login"
+    approval = str(record.get("approval_status") or "approved").lower()
+    if approval in ("rejected", "suspended"):
+        reason = str(record.get("suspension_reason") or "").strip()
+        msg = f"Account is {approval}. {reason}".strip()
+        return False, 403, msg, "/login"
     _LOGIN_FAILS.pop(throttle_key, None)
     after_login = str(request.session.get("after_login") or "")
-    success_to = after_login if after_login in _AFTER_LOGIN_ALLOWED else "/dashboard"
+    default_dest = "/admin" if int(record.get("is_admin") or 0) == 1 and not after_login else "/dashboard"
+    success_to = after_login if after_login in _AFTER_LOGIN_ALLOWED else default_dest
     # Fresh session on login (prevents session fixation carrying over pre-login state).
     request.session.clear()
     request.session["company_id"] = record["id"]
@@ -1050,18 +1873,53 @@ def login(request: Request, email: str = Form(), password: str = Form()):
 
 @app.post("/api/auth/login")
 def api_login(request: Request, payload: LoginPayload):
+    from services.rbac import check_rate_limit, clear_failed_attempts, client_ip, is_locked, record_failed_attempt
+
+    ip = client_ip(request)
+    email_norm = (payload.email or "").strip().lower()
+    if not check_rate_limit(f"login:{ip}:{email_norm}", limit=5, window_seconds=60):
+        return JSONResponse({"ok": False, "message": "Too many login attempts. Please wait a minute and try again."}, status_code=429)
+    user_rec = db.get_user_by_email(email_norm)
+    if user_rec and is_locked(user_rec):
+        return JSONResponse({"ok": False, "message": "Account temporarily locked due to too many failed attempts. Try again in 15 minutes."}, status_code=429)
+
     ok, status_code, msg, target = _do_login(request, payload.email, payload.password)
     if not ok:
+        if user_rec:
+            record_failed_attempt(int(user_rec["id"]), int(user_rec.get("failed_logins") or 0))
         return JSONResponse({"ok": False, "message": msg}, status_code=status_code)
-    company = db.get_company(_company_id(request) or 0)
+    if user_rec:
+        clear_failed_attempts(int(user_rec["id"]))
+    company = db.get_company(_company_id(request) or 0) or _actor_from_user_session(request)
+    from services.entitlements import get_subscription_summary
+    sub = get_subscription_summary(int(company["id"])) if (company and _company_id(request)) else None
+    logo_asset = db.get_active_brand_asset(int(company["id"]), "logo") if (company and _company_id(request)) else None
+    user_role = str((user_rec or {}).get("role") or "").lower()
+    is_super = bool((company or {}).get("is_super_admin")) or user_role == "super_admin"
     return {
         "ok": True,
         "message": msg,
         "redirect_to": target,
-        "company": _public_company(company),
-        "is_admin": bool(company.get("is_admin")) if company else False,
-        "theme_css": theme.theme_css(company),
-        "theme_color": theme.theme_color(company),
+        "company": _public_company(company) if _company_id(request) else company,
+        "user": (
+            {
+                "id": user_rec["id"],
+                "email": user_rec["email"],
+                "name": user_rec.get("name"),
+                "role": user_rec.get("role"),
+            }
+            if user_rec
+            else None
+        ),
+        "is_admin": bool((company or {}).get("is_admin") or is_super),
+        "is_super_admin": is_super,
+        "must_change_password": bool((user_rec or {}).get("must_change_password")),
+        "impersonating": bool(request.session.get("impersonator_id")),
+        "subscription": sub,
+        "has_logo": bool(logo_asset),
+        "logo_url": f"/api/profile/logo?v={logo_asset['id']}" if logo_asset else None,
+        "theme_css": theme.theme_css(company) if _company_id(request) else "",
+        "theme_color": theme.theme_color(company) if _company_id(request) else "#80602F",
     }
 
 
@@ -1079,7 +1937,7 @@ def _send_reset_email(to_email: str, reset_url: str) -> bool:
         return False
     port = int(os.getenv("SMTP_PORT", "587").strip() or "587")
     user = os.getenv("SMTP_USER", "").strip()
-    password = os.getenv("SMTP_PASSWORD", "").strip()
+    password = (os.getenv("SMTP_PASSWORD", "") or os.getenv("SMTP_PASS", "")).strip()
     sender = os.getenv("SMTP_FROM", "").strip() or user or "noreply@postroom.local"
     msg = EmailMessage()
     msg["Subject"] = "Reset your Postroom password"
@@ -1094,16 +1952,53 @@ def _send_reset_email(to_email: str, reset_url: str) -> bool:
     return True
 
 
-def _do_forgot_password(request: Request, email: str) -> str:
+def _hash_reset_token(raw_token: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
+
+
+def _lookup_reset_token(raw_token: str) -> tuple[str, dict | None]:
+    tok = raw_token.strip()
+    if not tok:
+        return "none", None
+    tok_hash = _hash_reset_token(tok)
+    row = db.get_password_reset_token(tok_hash) or db.get_password_reset_token(tok)
+    if row is not None:
+        return "company", row
+    bg = db.get_bg_job(tok_hash, company_id=0)
+    if bg is not None:
+        try:
+            payload = json.loads(bg.get("payload_json") or "{}")
+            is_used = bool(payload.get("used", False)) or str(bg.get("status") or "").lower() == "used"
+            return "user", {"id": bg["id"], "user_id": payload.get("user_id"), "expires_at": payload.get("expires_at"), "used": is_used}
+        except Exception:
+            return "none", None
+    return "none", None
+
+
+def _do_forgot_password(request: Request, email: str) -> tuple[str, str | None]:
     from datetime import datetime, timedelta, timezone
 
     email_clean = email.strip().lower()
     record = db.get_company_by_email(email_clean)
-    if record is not None:
+    user_rec = db.get_user_by_email(email_clean) if record is None else None
+    exposed_reset_url: str | None = None
+    if record is not None or user_rec is not None:
         token = secrets.token_urlsafe(32)
+        tok_hash = _hash_reset_token(token)
         expires_at = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat(timespec="seconds")
-        db.create_password_reset_token(token, record["id"], expires_at)
-        base = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+        if record is not None:
+            db.create_password_reset_token(tok_hash, record["id"], expires_at)
+        else:
+            db.create_or_update_bg_job(
+                tok_hash,
+                0,
+                job_type="user_reset",
+                status="pending",
+                payload_json=json.dumps({"user_id": int(user_rec["id"]), "expires_at": expires_at, "used": False}),
+            )
+        base = _request_base(request).rstrip("/") or os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
         reset_url = f"{base}/reset-password?token={token}"
         sent = False
         try:
@@ -1112,20 +2007,34 @@ def _do_forgot_password(request: Request, email: str) -> str:
             logger.warning("Failed to send password reset email: %s", exc)
         if not sent:
             logger.warning("SMTP not configured; password reset link for %s: %s", email_clean, reset_url)
-    return "If that email is registered, a password reset link has been generated (check your email, or server logs if SMTP is not configured)."
+            if (user_rec and str(user_rec.get("role") or "") in ("super_admin", "company_admin")) or (record and int(record.get("is_admin") or 0) == 1) or not _is_production():
+                exposed_reset_url = reset_url
+    return (
+        "If that email is registered, a password reset link has been generated (check your email, or server logs if SMTP is not configured).",
+        exposed_reset_url,
+    )
 
 
 @app.post("/forgot-password")
 def forgot_password(request: Request, email: str = Form()):
-    msg = _do_forgot_password(request, email)
-    _flash(request, msg, "ok")
+    msg, reset_url = _do_forgot_password(request, email)
+    _flash(request, f"{msg} {reset_url}" if reset_url else msg, "ok")
     return RedirectResponse("/forgot-password", status_code=303)
 
 
 @app.post("/api/auth/forgot-password")
 def api_forgot_password(request: Request, payload: ForgotPasswordPayload):
-    msg = _do_forgot_password(request, payload.email)
-    return {"ok": True, "message": msg}
+    from services.rbac import check_rate_limit, client_ip
+
+    ip = client_ip(request)
+    email_norm = (payload.email or "").strip().lower()
+    if not check_rate_limit(f"reset:{ip}:{email_norm}", limit=5, window_seconds=60):
+        return JSONResponse({"ok": False, "message": "Too many reset requests. Please wait a minute."}, status_code=429)
+    msg, reset_url = _do_forgot_password(request, payload.email)
+    resp_body: dict[str, Any] = {"ok": True, "message": msg}
+    if reset_url:
+        resp_body["reset_url"] = reset_url
+    return resp_body
 
 
 def _is_reset_token_valid(row: dict | None) -> bool:
@@ -1149,8 +2058,7 @@ def reset_password_page() -> Response:
 
 @app.get("/api/auth/reset-password/validate")
 def api_validate_reset_token(token: str = ""):
-    tok = token.strip()
-    row = db.get_password_reset_token(tok) if tok else None
+    _kind, row = _lookup_reset_token(token)
     valid = _is_reset_token_valid(row)
     return {
         "ok": True,
@@ -1161,7 +2069,7 @@ def api_validate_reset_token(token: str = ""):
 
 def _do_reset_password(token: str, password: str, confirm_password: str) -> tuple[bool, int, str, str]:
     tok = token.strip()
-    row = db.get_password_reset_token(tok)
+    kind, row = _lookup_reset_token(tok)
     if not _is_reset_token_valid(row):
         return False, 400, "This reset link is invalid or has expired.", "/forgot-password"
     if len(password) < 8:
@@ -1170,8 +2078,21 @@ def _do_reset_password(token: str, password: str, confirm_password: str) -> tupl
         return False, 400, "Password must be 72 bytes or fewer.", f"/reset-password?token={tok}"
     if password != confirm_password:
         return False, 400, "Passwords do not match.", f"/reset-password?token={tok}"
-    db.update_company_password(int(row["company_id"]), _hash_password(password))
-    db.mark_password_reset_used(tok)
+    hashed = _hash_password(password)
+    if kind == "user" and row is not None:
+        db.update_user_password(int(row["user_id"]), hashed, clear_must_change=True)
+        db.create_or_update_bg_job(
+            str(row["id"]),
+            0,
+            status="used",
+            payload_json=json.dumps({"user_id": row["user_id"], "expires_at": row["expires_at"], "used": True}),
+        )
+    elif row is not None:
+        db.update_company_password(int(row["company_id"]), hashed)
+        db.mark_password_reset_used(str(row["token"]))
+        from services.rbac import invalidate_company_sessions
+
+        invalidate_company_sessions(int(row["company_id"]))
     _LOGIN_FAILS.clear()
     return True, 200, "Password updated. You can now log in.", "/login"
 
@@ -1207,6 +2128,9 @@ def _do_change_password(company: dict, current_password: str, new_password: str,
     if new_password != confirm_password:
         return False, "New passwords do not match."
     db.update_company_password(company["id"], _hash_password(new_password))
+    from services.rbac import invalidate_company_sessions
+
+    invalidate_company_sessions(int(company["id"]))
     return True, "Password changed successfully."
 
 
@@ -1225,6 +2149,43 @@ def profile_change_password(
     return RedirectResponse("/profile", status_code=303)
 
 
+@app.post("/api/auth/force-change-password")
+def api_force_change_password(request: Request, payload: ChangePasswordPayload):
+    uid = request.session.get("user_id") if hasattr(request, "session") else None
+    if not uid:
+        return JSONResponse({"ok": False, "message": "Authentication required."}, status_code=401)
+    user_row = db.get_user_by_id(int(uid))
+    if not user_row:
+        return JSONResponse({"ok": False, "message": "User not found."}, status_code=404)
+    if not _check_password(payload.current_password, user_row["password_hash"]):
+        return JSONResponse({"ok": False, "message": "Current temporary password is incorrect."}, status_code=400)
+    if len(payload.new_password) < 8:
+        return JSONResponse({"ok": False, "message": "New password must be at least 8 characters."}, status_code=400)
+    if len(payload.new_password.encode()) > 72:
+        return JSONResponse({"ok": False, "message": "New password must be 72 bytes or fewer."}, status_code=400)
+    if payload.new_password != payload.confirm_password:
+        return JSONResponse({"ok": False, "message": "New passwords do not match."}, status_code=400)
+    db.update_user_password(int(uid), _hash_password(payload.new_password), clear_must_change=True)
+    request.session.pop("must_change_password", None)
+    db.record_audit_log(
+        actor_id=int(uid),
+        actor_email=str(user_row.get("email") or ""),
+        action="force_change_password",
+        target_type="user",
+        target_id=str(uid),
+        company_id=user_row.get("company_id"),
+        ip_address=request.client.host if request.client else "",
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    role = str(user_row.get("role") or "member").lower()
+    return {
+        "ok": True,
+        "message": "Password updated.",
+        "must_change_password": False,
+        "redirect_to": "/admin" if role in ("super_admin", "company_admin") else "/dashboard",
+    }
+
+
 @app.post("/api/profile/password")
 def api_profile_change_password(request: Request, payload: ChangePasswordPayload):
     company = _require_company_api(request)
@@ -1241,6 +2202,41 @@ def register_page() -> Response:
     return _spa_response()
 
 
+def _save_company_logo_bytes(company_id: int, raw_bytes: bytes) -> None:
+    """Validate PNG/JPEG/WEBP magic bytes (<= 5 MB), convert to transparent PNG, and register."""
+    import hashlib
+    import io
+    from PIL import Image
+    from video_engine.logo_system import prepare_transparent_logo
+
+    if not raw_bytes or len(raw_bytes) > 5 * 1024 * 1024:
+        raise ValueError("Logo file must be under 5 MB.")
+    sig = raw_bytes[:12]
+    is_png = sig.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpg = sig.startswith(b"\xff\xd8\xff")
+    is_webp = sig[:4] == b"RIFF" and sig[8:12] == b"WEBP"
+    if not (is_png or is_jpg or is_webp):
+        raise ValueError("Logo must be a valid PNG, JPEG, or WEBP image.")
+
+    dest_dir = db.DATA_DIR / "brand_assets" / f"company_{int(company_id)}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    raw_path = dest_dir / "logo_upload.png"
+    with Image.open(io.BytesIO(raw_bytes)) as im:
+        im.convert("RGBA").save(raw_path, format="PNG")
+    trans_path = dest_dir / "logo_transparent.png"
+    prepare_transparent_logo(raw_path, trans_path)
+    sha = hashlib.sha256(trans_path.read_bytes()).hexdigest()
+    db.add_brand_asset(
+        int(company_id),
+        asset_type="logo",
+        storage_key=str(trans_path),
+        label="Uploaded Logo",
+        content_type="image/png",
+        sha256=sha,
+        is_active=True,
+    )
+
+
 def _do_register(
     request: Request,
     *,
@@ -1254,24 +2250,167 @@ def _do_register(
     voice: str,
     brand_colors: str,
     website: str,
+    username: str = "",
+    contact_number: str = "",
+    account_type: str = "company",
+    otp_channel: str = "email",
+    otp_verification_token: str = "",
+    logo_bytes: bytes | None = None,
 ) -> tuple[bool, str, dict | None]:
+    from services import otp_service
+
     email_clean = email.strip().lower()
-    profile = _profile_values(
-        company_name, what_they_do, audience, offer, proof, voice, brand_colors, website
-    )
+    uname_clean = (username or "").strip().lower()
+    acct_type = (account_type or "company").strip().lower()
+    if acct_type not in ("individual", "company"):
+        return False, "Account type must be 'individual' or 'company'.", None
     if not email_clean or "@" not in email_clean:
-        return False, "Enter a valid work email.", None
+        return False, "Enter a valid email address.", None
+    if uname_clean and not re.match(r"^[a-z0-9_.-]{3,40}$", uname_clean):
+        return False, "Username must be 3-40 lowercase letters, numbers, '.', '_', or '-'.", None
+    if contact_number and not re.match(r"^\+?[1-9]\d{6,15}$", contact_number.strip().replace(" ", "").replace("-", "")):
+        return False, "Enter a valid WhatsApp / contact number (e.g. +9665XXXXXXXX).", None
     if len(password) < 8:
         return False, "Use a password of at least 8 characters.", None
     if len(password.encode("utf-8")) > 72:
         return False, "Use a password of at most 72 bytes (about 72 characters).", None
+
+    # Default neutral profile values for Individual accounts
+    if acct_type == "individual":
+        company_name = company_name.strip() or (uname_clean or email_clean.split("@")[0])
+        what_they_do = what_they_do.strip() or "Personal marketing & content creation"
+        audience = audience.strip() or "Social media audience"
+        offer = offer.strip() or "Insights, updates, and digital content"
+        proof = proof.strip() or "Authentic personal voice"
+        voice = voice.strip() or "Clear and engaging"
+        brand_colors = brand_colors.strip() or "#0B2436"
+
+    profile = _profile_values(
+        company_name, what_they_do, audience, offer, proof, voice, brand_colors, website
+    )
     if isinstance(profile, str):
         return False, profile, None
     if db.get_company_by_email(email_clean):
         return False, "That email is already registered. Log in instead.", None
-    company = db.create_company(email=email_clean, password_hash=_hash_password(password), **profile)
+    if uname_clean and db.get_company_by_username(uname_clean):
+        return False, "That username is already taken.", None
+
+    require_otp = _env_bool("REQUIRE_SIGNUP_OTP", False) or bool(otp_verification_token)
+    otp_ok = False
+    if require_otp:
+        target = email_clean if otp_channel == "email" else contact_number.strip()
+        otp_ok = otp_service.validate_verification_token(
+            otp_verification_token,
+            expected_target=target,
+            expected_channel=otp_channel,
+            purpose="signup",
+        )
+        if not otp_ok:
+            return False, "OTP verification failed or expired. Please verify your OTP first.", None
+
+    require_approval = _env_bool("REQUIRE_ADMIN_APPROVAL", True)
+    approval_status = "pending_approval" if require_approval else "approved"
+    company = db.create_company(
+        email=email_clean,
+        password_hash=_hash_password(password),
+        username=uname_clean or None,
+        contact_number=contact_number.strip(),
+        account_type=acct_type,
+        otp_verified=otp_ok,
+        approval_status=approval_status,
+        free_generation_enabled=False if require_approval else True,
+        **profile,
+    )
+    if logo_bytes:
+        try:
+            _save_company_logo_bytes(int(company["id"]), logo_bytes)
+        except ValueError as exc:
+            return False, str(exc), None
+    db.create_admin_notification(
+        int(company["id"]),
+        "signup_pending",
+        f"New {acct_type} registration: {company['company_name']} ({email_clean}) is awaiting approval.",
+    )
     request.session["company_id"] = company["id"]
-    return True, "Company registered.", company
+    msg = (
+        "Registration submitted! Your account is awaiting administrator approval."
+        if require_approval
+        else "Registered successfully."
+    )
+    return True, msg, company
+
+
+@app.post("/api/auth/otp/send")
+def api_otp_send(payload: OtpSendPayload):
+    from services import otp_service
+
+    try:
+        res = otp_service.send_otp(target=payload.target, channel=payload.channel, purpose=payload.purpose)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    except PermissionError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+    return {"ok": True, **res}
+
+
+@app.post("/api/auth/otp/verify")
+def api_otp_verify(payload: OtpVerifyPayload):
+    from services import otp_service
+
+    try:
+        token = otp_service.verify_otp(target=payload.target, channel=payload.channel, code=payload.code, purpose=payload.purpose)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    except PermissionError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=429)
+    return {"ok": True, "otp_verification_token": token}
+
+
+@app.post("/api/auth/register-with-logo")
+async def api_register_with_logo(request: Request):
+    form = await request.form()
+    logo_file = form.get("logo")
+    logo_bytes: bytes | None = None
+    if logo_file is not None and hasattr(logo_file, "read"):
+        raw = await logo_file.read()
+        if raw:
+            logo_bytes = raw
+    ok, msg, company = _do_register(
+        request,
+        email=str(form.get("email") or ""),
+        password=str(form.get("password") or ""),
+        company_name=str(form.get("company_name") or ""),
+        what_they_do=str(form.get("what_they_do") or ""),
+        audience=str(form.get("audience") or ""),
+        offer=str(form.get("offer") or ""),
+        proof=str(form.get("proof") or ""),
+        voice=str(form.get("voice") or "Professional"),
+        brand_colors=str(form.get("brand_colors") or "#0B2436"),
+        website=str(form.get("website") or ""),
+        username=str(form.get("username") or ""),
+        contact_number=str(form.get("contact_number") or ""),
+        account_type=str(form.get("account_type") or "company"),
+        otp_channel=str(form.get("otp_channel") or "email"),
+        otp_verification_token=str(form.get("otp_verification_token") or ""),
+        logo_bytes=logo_bytes,
+    )
+    if not ok or company is None:
+        return JSONResponse({"ok": False, "message": msg}, status_code=400)
+    from services.entitlements import get_subscription_summary
+    sub = get_subscription_summary(int(company["id"]))
+    logo_asset = db.get_active_brand_asset(int(company["id"]), "logo")
+    return {
+        "ok": True,
+        "message": msg,
+        "company": _public_company(company),
+        "is_admin": bool(company.get("is_admin") or company.get("is_super_admin")),
+        "is_super_admin": bool(company.get("is_super_admin")),
+        "subscription": sub,
+        "has_logo": bool(logo_asset),
+        "logo_url": f"/api/profile/logo?v={logo_asset['id']}" if logo_asset else None,
+        "theme_css": theme.theme_css(company),
+        "theme_color": theme.theme_color(company),
+    }
 
 
 @app.post("/register")
@@ -1318,14 +2457,26 @@ def api_register(request: Request, payload: RegisterPayload):
         voice=payload.voice,
         brand_colors=payload.brand_colors,
         website=payload.website,
+        username=payload.username,
+        contact_number=payload.contact_number,
+        account_type=payload.account_type,
+        otp_channel=payload.otp_channel,
+        otp_verification_token=payload.otp_verification_token,
     )
     if not ok or company is None:
         return JSONResponse({"ok": False, "message": msg}, status_code=400)
+    from services.entitlements import get_subscription_summary
+    sub = get_subscription_summary(int(company["id"]))
+    logo_asset = db.get_active_brand_asset(int(company["id"]), "logo")
     return {
         "ok": True,
         "message": msg,
         "company": _public_company(company),
-        "is_admin": bool(company.get("is_admin")),
+        "is_admin": bool(company.get("is_admin") or company.get("is_super_admin")),
+        "is_super_admin": bool(company.get("is_super_admin")),
+        "subscription": sub,
+        "has_logo": bool(logo_asset),
+        "logo_url": f"/api/profile/logo?v={logo_asset['id']}" if logo_asset else None,
         "theme_css": theme.theme_css(company),
         "theme_color": theme.theme_color(company),
     }
@@ -1365,8 +2516,14 @@ def _do_studio_generate(
     image_format: str,
     visual_style: str,
 ) -> tuple[bool, int, str, dict | None]:
+    from services.entitlements import check_generation_entitlement
+    from services.usage_tracker import record_usage
     from video_engine.caption_extractor import extract_explicit_caption
     from video_engine.logo_system import composite_logo_on_image_bytes, resolve_company_transparent_logo
+
+    ent = check_generation_entitlement(company, resource_type="image", is_paid_provider=(provider == "openai"))
+    if not ent.allowed:
+        return False, ent.status_code, ent.reason, None
 
     extracted = extract_explicit_caption(main_description=brief)
     visual_brief = extracted.stripped_description if extracted.is_explicit else brief
@@ -1398,6 +2555,7 @@ def _do_studio_generate(
         )
         draft = db.create_draft(
             company_id=company["id"],
+            created_by=company.get("user_id"),
             angle=plan["angle"],
             provider=provider,
             model=model,
@@ -1409,6 +2567,13 @@ def _do_studio_generate(
             visual_style=img_plan.visual_style.key,
         )
         brand = resolve_brand_guidelines(company)
+        record_usage(
+            company_id=int(company["id"]),
+            resource_type="image",
+            provider=provider,
+            model=model,
+            ref_id=int(draft["id"]),
+        )
         png_bytes, report = generate.render_image_bytes(
             img_plan.prompt,
             provider=provider,
@@ -1489,7 +2654,8 @@ def api_studio_generate(request: Request, payload: StudioGeneratePayload):
 
 
 def _do_studio_approve(company: dict, draft_id: int, caption: str) -> tuple[bool, str, dict | None]:
-    draft = db.get_draft(draft_id, company["id"])
+    creator_id = _scoped_creator_id(company)
+    draft = db.get_draft(draft_id, company["id"], created_by=creator_id)
     clean = caption.strip()
     if draft is None or not clean:
         return False, "Generate a post before approving it.", None
@@ -1529,7 +2695,8 @@ def api_studio_approve(request: Request, payload: StudioApprovePayload):
 
 
 def _do_studio_revise(company: dict, draft_id: int) -> tuple[bool, str, dict | None]:
-    draft = db.get_draft(draft_id, company["id"])
+    creator_id = _scoped_creator_id(company)
+    draft = db.get_draft(draft_id, company["id"], created_by=creator_id)
     if draft is None:
         return False, "Generate a post before editing it.", None
     if draft.get("linkedin_post_id"):
@@ -1640,6 +2807,21 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
             image_expires_at=temp_storage.compute_expiry_iso(),
         )
     )
+    try:
+        from video.social.service import _record_publication_safe
+
+        await run_in_threadpool(
+            lambda: _record_publication_safe(
+                int(company["id"]),
+                platform="linkedin",
+                status="published",
+                draft_id=int(draft["id"]),
+                caption=caption[:3000],
+                external_post_id=post_id or "published",
+            )
+        )
+    except Exception:
+        logger.debug("Could not record LinkedIn publication row for draft %s", draft["id"], exc_info=True)
     return True, 200, "Posted to your LinkedIn profile.", post_id or ""
 
 
@@ -1658,6 +2840,188 @@ async def studio_publish(
         return company
     ok, status_code, message, post_id = await _do_studio_publish(company, draft_id)
     return _publish_result(request, message, ok=ok, status_code=status_code, post_id=post_id)
+
+
+class MetaPublishPayload(BaseModel):
+    platform: str = "facebook_page"
+    draft_id: int | None = None
+    caption: str = ""
+
+
+@app.get("/api/media/public/{token}")
+def api_media_public(token: str, request: Request, exp: int = 0, sig: str = ""):
+    """Unauthenticated, signed + expiring media download (supports draft_id or storage media_key + Range 206)."""
+    if token.isdigit() and exp > 0:
+        draft_id = int(token)
+        draft = db.get_draft_by_id(draft_id) if hasattr(db, "get_draft_by_id") else None
+        if draft is None:
+            with db.session() as conn:
+                row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+                draft = dict(row) if row else None
+        if draft is None or not social_service.verify_public_image_signature(draft_id, int(draft["company_id"]), exp, sig):
+            return JSONResponse({"ok": False, "message": "Not found."}, status_code=404)
+        image_bytes = _load_draft_image_bytes(draft)
+        if not image_bytes:
+            return JSONResponse({"ok": False, "message": "Not found."}, status_code=404)
+        return Response(
+            content=image_bytes,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "private, max-age=600",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(len(image_bytes)),
+                "ngrok-skip-browser-warning": "true",
+            },
+        )
+
+    media_key = social_service.verify_media_token(token, sig)
+    if not media_key:
+        return JSONResponse({"ok": False, "message": "Invalid or expired media link."}, status_code=404)
+
+    import mimetypes
+    from storage import get_storage
+
+    backend = get_storage()
+    if not backend.exists(media_key):
+        return JSONResponse({"ok": False, "message": "Media not found."}, status_code=404)
+    data = backend.read_bytes(media_key)
+    total = len(data)
+    ctype = mimetypes.guess_type(media_key)[0] or "application/octet-stream"
+    common_headers = {
+        "Cache-Control": "private, max-age=600",
+        "Accept-Ranges": "bytes",
+        "ngrok-skip-browser-warning": "true",
+    }
+    range_hdr = (request.headers.get("range") or "").strip()
+    if range_hdr.startswith("bytes=") and total > 0:
+        spec = range_hdr[6:].split(",")[0].strip()
+        start_s, _, end_s = spec.partition("-")
+        try:
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else total - 1
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+        except ValueError:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{total}"})
+        chunk = data[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=ctype,
+            headers={
+                **common_headers,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+    return Response(
+        content=data,
+        media_type=ctype,
+        headers={
+            **common_headers,
+            "Content-Length": str(total),
+        },
+    )
+
+
+@app.get("/api/media/source")
+def api_media_source(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    return {"ok": True, **social_service.active_media_url_source()}
+
+
+@app.post("/api/media/test-public-link")
+def api_test_public_link(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    src = social_service.active_media_url_source()
+    if src["source"] == "none" or not src["base_url"]:
+        return JSONResponse(
+            {"ok": False, "source": "none", "message": "No public media URL source configured (S3_PUBLIC_BASE_URL, PUBLIC_MEDIA_BASE_URL, or NGROK_AUTODETECT=1)."},
+            status_code=400,
+        )
+    from storage import build_media_key, get_storage
+    from video.social.publishers import InstagramReelsPublisher
+
+    key = build_media_key(int(company["id"]), "preflight", "txt")
+    st = get_storage()
+    st.put(key, b"postroom-preflight-ok", "text/plain")
+    try:
+        url = social_service.get_public_media_url(key, ttl_seconds=600)
+        check = InstagramReelsPublisher.preflight_check_media_url(url)
+        return {"ok": True, **src, "test_url": url, "preflight": check}
+    except Exception as exc:
+        return JSONResponse(
+            {"ok": False, **src, "message": str(exc)},
+            status_code=502,
+        )
+
+
+class SocialMultiPublishPayload(BaseModel):
+    platforms: list[str]
+    draft_id: int | None = None
+    caption: str = ""
+
+
+@app.post("/api/social/publish")
+def api_social_publish(request: Request, payload: SocialMultiPublishPayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    caption = (payload.caption or "").strip()
+    image_bytes: bytes | None = None
+    public_image_url: str | None = None
+    if payload.draft_id is not None:
+        draft = db.get_draft(payload.draft_id, company["id"])
+        if draft is None:
+            return JSONResponse({"ok": False, "message": "Draft not found."}, status_code=404)
+        if not caption:
+            caption = (draft.get("caption") or "").strip()
+        image_bytes = _load_draft_image_bytes(draft)
+        if image_bytes:
+            public_image_url = social_service.signed_public_image_url(payload.draft_id, company["id"])
+    return social_service.publish_post_to_platforms(
+        company_id=company["id"],
+        platforms=payload.platforms,
+        caption=caption,
+        image_bytes=image_bytes,
+        public_image_url=public_image_url,
+    )
+
+
+@app.post("/api/meta/publish")
+def api_meta_publish(request: Request, payload: MetaPublishPayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    caption = (payload.caption or "").strip()
+    image_bytes: bytes | None = None
+    public_image_url: str | None = None
+    if payload.draft_id is not None:
+        draft = db.get_draft(payload.draft_id, company["id"])
+        if draft is None:
+            return JSONResponse({"ok": False, "message": "Draft not found."}, status_code=404)
+        if not caption:
+            caption = (draft.get("caption") or "").strip()
+        image_bytes = _load_draft_image_bytes(draft)
+        if image_bytes:
+            public_image_url = social_service.signed_public_image_url(payload.draft_id, company["id"])
+    try:
+        result = social_service.publish_post_to_meta(
+            company_id=company["id"],
+            platform=payload.platform,
+            caption=caption,
+            image_bytes=image_bytes,
+            public_image_url=public_image_url,
+        )
+    except social_service.SocialAuthError as exc:
+        return JSONResponse({"ok": False, "message": str(exc), "needs_reconnect": True}, status_code=401)
+    except social_service.SocialPublishingError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400 if not exc.retryable else 502)
+    return result
 
 
 @app.post("/api/studio/publish")
@@ -1680,7 +3044,8 @@ def _do_studio_regenerate_image(
     image_format: str,
     visual_style: str,
 ) -> tuple[bool, str, dict | None]:
-    draft = db.get_draft(draft_id, company["id"])
+    creator_id = _scoped_creator_id(company)
+    draft = db.get_draft(draft_id, company["id"], created_by=creator_id)
     if draft is None:
         return False, "Generate a post before regenerating its image.", None
     if draft.get("linkedin_post_id"):
@@ -1693,6 +3058,13 @@ def _do_studio_regenerate_image(
     img_plan = None
     try:
         brand = resolve_brand_guidelines(company)
+        record_usage(
+            company_id=int(company["id"]),
+            resource_type="image",
+            provider=provider,
+            model=model,
+            ref_id=int(draft["id"]),
+        )
         if not edited_prompt:
             img_plan = generate.build_image_plan(
                 company,
@@ -1883,7 +3255,7 @@ def api_profile_save(request: Request, payload: ProfilePayload):
 # registers on /integrations. Tokens are stored per company (encrypted); a company only ever sees, uses or
 # disconnects its own connections. The flow logic lives in video/social/oauth.py.
 
-_RETURN_TARGETS = {"/accounts", "/create?platform=linkedin"}
+_RETURN_TARGETS = {"/accounts", "/integrations", "/create?platform=linkedin"}
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
@@ -1978,7 +3350,7 @@ def _connect_path(app: str) -> str:
     return "/auth/linkedin" if app == "linkedin" else f"/auth/{app}/connect"
 
 
-_AFTER_LOGIN_ALLOWED = {_connect_path(a) for a in social_apps.APP_KEYS}
+_AFTER_LOGIN_ALLOWED = {_connect_path(a) for a in social_apps.APP_KEYS} | {"/auth/meta/start", "/auth/x/start", "/auth/tiktok/start"}
 
 
 def _start_connect(request: Request, app: str, hostfix: int, next_url: str | None):
@@ -1988,6 +3360,20 @@ def _start_connect(request: Request, app: str, hostfix: int, next_url: str | Non
     if creds is not None:
         extra = f"&next={return_to}" if next_url and return_to != _oauth_default_return(app) else ""
         other_host = _callback_host_url(request, creds.redirect_uri, extra)
+        if app == "tiktok" and other_host:
+            from urllib.parse import urlsplit
+            import html as _html
+
+            parts = urlsplit(creds.redirect_uri)
+            origin = f"{parts.scheme}://{parts.netloc}"
+            safe_origin = _html.escape(origin, quote=True)
+            return HTMLResponse(
+                f"<!doctype html><html><body style='font-family:sans-serif;padding:2rem;max-width:560px;margin:auto'>"
+                f"<h2>Open Postroom on the TikTok callback address</h2>"
+                f"<p>Open Postroom at <a href='{safe_origin}/accounts'>{safe_origin}</a> to connect TikTok.</p>"
+                f"</body></html>",
+                status_code=200,
+            )
         if other_host and not hostfix:
             return RedirectResponse(other_host, status_code=303)
         if other_host:
@@ -2011,6 +3397,12 @@ def _start_connect(request: Request, app: str, hostfix: int, next_url: str | Non
                 "ok",
             )
         return company
+    from services.entitlements import check_platform_quota
+
+    quota = check_platform_quota(company, target_platform=app)
+    if not quota.allowed:
+        _flash(request, quota.reason)
+        return RedirectResponse(return_to, status_code=303)
     if creds is None:
         if company.get("is_admin"):
             _flash(request, f"{name} isn't set up yet. Add its app details under Platform setup first.")
@@ -2048,15 +3440,25 @@ def _finish_connect(
             _flash(request, f"{name} connection failed: {reason}")
         return RedirectResponse(return_to, status_code=303)
     session_company = _company_id(request)
-    if (
-        not code
-        or record is None
-        or record["platform"] != app
-        or not expected_state
-        or not secrets.compare_digest(expected_state, str(state))
-        or session_company is None
-        or int(session_company) != int(record["company_id"])
-    ):
+    if app == "tiktok":
+        invalid_state = (
+            not code
+            or record is None
+            or record["platform"] != app
+            or (expected_state and not secrets.compare_digest(expected_state, str(state)))
+            or (session_company is not None and int(session_company) != int(record["company_id"]))
+        )
+    else:
+        invalid_state = (
+            not code
+            or record is None
+            or record["platform"] != app
+            or not expected_state
+            or not secrets.compare_digest(expected_state, str(state))
+            or session_company is None
+            or int(session_company) != int(record["company_id"])
+        )
+    if invalid_state:
         _flash(request, f"That {name} login expired or was started from another session. Try Connect again.")
         return RedirectResponse(return_to, status_code=303)
     try:
@@ -2066,9 +3468,9 @@ def _finish_connect(
     except social_oauth.OAuthFlowError as exc:
         _flash(request, str(exc))
         return RedirectResponse(return_to, status_code=303)
-    except Exception:  # noqa: BLE001 — network timeouts must not become a 500 page
+    except Exception as exc:  # noqa: BLE001 — network timeouts must not become a 500 page
         logger.exception("%s OAuth exchange failed", name)
-        _flash(request, f"{name} could not be reached. Please try Connect again.")
+        _flash(request, f"{name} callback processing failed ({type(exc).__name__}). Please try Connect again.")
         return RedirectResponse(return_to, status_code=303)
     _flash(request, message, "ok")
     return RedirectResponse(return_to, status_code=303)
@@ -2094,6 +3496,21 @@ def auth_callback(
 ):
     """Legacy LinkedIn redirect URL (LINKEDIN_REDIRECT_URI=.../auth/callback keeps working)."""
     return _finish_connect(request, "linkedin", code, state, error, error_description)
+
+
+@app.get("/auth/meta/start")
+def auth_meta_start(request: Request, hostfix: int = 0, next: str | None = None):  # noqa: A002
+    return _start_connect(request, "meta", hostfix, next)
+
+
+@app.get("/auth/x/start")
+def auth_x_start(request: Request, hostfix: int = 0, next: str | None = None):  # noqa: A002
+    return _start_connect(request, "x", hostfix, next)
+
+
+@app.get("/auth/tiktok/start")
+def auth_tiktok_start(request: Request, hostfix: int = 0, next: str | None = None):  # noqa: A002
+    return _start_connect(request, "tiktok", hostfix, next)
 
 
 @app.get("/auth/{app_key}/connect")
@@ -2176,9 +3593,51 @@ def api_accounts_get(request: Request):
         "linkedin_ready": linkedin.configured(),
         "cards": social_oauth.account_cards(company["id"]),
         "pending": social_oauth.pending_choices(company["id"]),
+        "x_accounts": social_oauth.list_x_accounts(company["id"]),
+        "tiktok_settings": social_apps.tiktok_settings(),
         "is_admin": bool(company.get("is_admin")),
         "flash": _pop_flash(request),
     }
+
+
+@app.get("/api/social/tiktok/creator-info")
+def api_tiktok_creator_info(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    try:
+        return social_service.get_tiktok_creator_info(company["id"])
+    except (social_service.SocialAuthError, social_service.SocialPublishingError) as exc:
+        status_code = 401 if isinstance(exc, social_service.SocialAuthError) else 400
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=status_code)
+
+
+@app.post("/api/accounts/x/check")
+def api_accounts_x_check(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    return social_oauth.check_x_connection(company["id"])
+
+
+@app.get("/api/accounts/x/list")
+def api_accounts_x_list(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    return {"ok": True, "accounts": social_oauth.list_x_accounts(company["id"])}
+
+
+@app.post("/api/accounts/x/select")
+async def api_accounts_x_select(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    body = await request.json()
+    try:
+        return social_oauth.select_x_account(company["id"], str((body or {}).get("account_id") or ""))
+    except social_oauth.OAuthFlowError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
 @app.post("/api/accounts/choose/{app_key}")
@@ -2214,6 +3673,10 @@ def _do_accounts_disconnect(company: dict, platform: str) -> tuple[bool, str]:
     if platform == "linkedin_personal":
         db.clear_linkedin(company["id"])
     elif platform in social_apps.PLATFORM_APP:
+        if platform == "twitter_x":
+            social_oauth.revoke_x_token(company["id"])
+        elif platform == "tiktok":
+            social_oauth.revoke_tiktok_token(company["id"])
         with db.session() as conn:
             # company_id in the WHERE clause: a company can only ever remove its own connection.
             conn.execute(

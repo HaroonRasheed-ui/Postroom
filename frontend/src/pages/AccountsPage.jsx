@@ -128,7 +128,7 @@ export default function AccountsPage() {
         <p className="col-start-1 relative m-0 mb-1 text-accent-on-dark text-[0.8125rem] font-semibold tracking-[0.02em]">
           {comp.company_name}
         </p>
-        <h1 className="col-start-1 relative mb-0 text-white">Social Accounts</h1>
+        <h1 className="col-start-1 relative mb-0 text-side-ink">Social Accounts</h1>
         {admin && (
           <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
             <Link className={PAGE_HEAD_GHOST} to="/integrations">
@@ -354,11 +354,40 @@ export default function AccountsPage() {
                       Set up
                     </Link>
                   )}
+                  {c.platform === "twitter_x" && (
+                    <div className="inline-flex items-center gap-1 rounded-[8px] border border-line bg-surface-2 p-0.5 text-xs">
+                      {[
+                        { key: "selenium", label: "Selenium Browser" },
+                        { key: "api", label: "Official API" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          className="rounded-[6px] px-2.5 py-1 font-medium text-ink hover:bg-surface"
+                          onClick={async () => {
+                            const saved = await apiPost("/api/settings/x-mode", { x_mode: opt.key });
+                            if (saved.ok) {
+                              setFlash({
+                                message: `X publishing engine set to ${opt.label}.`,
+                                kind: "ok",
+                              });
+                            }
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {c.status !== "connected" &&
                     c.status !== "needs_reconnect" &&
                     c.status !== "not_set_up" && (
                       <a className={BTN_PRIMARY} href={c.connect_url}>
-                        {c.platform === "instagram_reels" ? "Connect with Facebook" : "Connect"}
+                        {c.platform === "instagram_reels"
+                          ? "Connect with Facebook"
+                          : c.platform === "facebook_page"
+                            ? "Connect Facebook"
+                            : "Connect"}
                       </a>
                     )}
                 </div>

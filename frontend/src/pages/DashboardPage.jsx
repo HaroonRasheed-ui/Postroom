@@ -5,6 +5,7 @@ import FlashBanner from "../components/FlashBanner";
 import { PlatformIcon, UiIcon } from "../components/Icons";
 import { useAuth } from "../context/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import SuperAdminDashboardPage from "./SuperAdminDashboardPage";
 import {
   BTN_GHOST,
   HINT_CLS,
@@ -18,8 +19,8 @@ const PLATFORM_BAR_COLOR = {
   linkedin: "bg-[#0a66c2]",
   facebook_page: "bg-[#1877f2]",
   instagram_reels: "bg-[linear-gradient(180deg,#f58529_0%,#dd2a7b_55%,#8134af_100%)]",
-  tiktok: "bg-[#111111]",
-  twitter_x: "bg-[#0f1419]",
+  tiktok: "bg-[#111111] mono-edge",
+  twitter_x: "bg-[#0f1419] mono-edge",
 };
 
 const PLATFORM_FILTERS = [
@@ -33,24 +34,37 @@ const PLATFORM_FILTERS = [
 
 export default function DashboardPage() {
   useDocumentTitle("Dashboard");
-  const { flash } = useAuth();
+  const { flash, isSuperAdmin } = useAuth();
+  if (isSuperAdmin) {
+    return <SuperAdminDashboardPage />;
+  }
   const [data, setData] = useState(null);
+  const [adminOverview, setAdminOverview] = useState(null);
+  const [adminContent, setAdminContent] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedPlatform, setSelectedPlatform] = useState("all");
-  const [monthRange, setMonthRange] = useState(6);
+  const [monthRange, setMonthRange] = useState(1);
 
   useEffect(() => {
     let active = true;
     async function load() {
       try {
-        const { resp, data: json, ok } = await apiGet("/api/dashboard", { cache: "no-store" });
+        const reqs = [apiGet("/api/dashboard", { cache: "no-store" })];
+        if (isSuperAdmin) {
+          reqs.push(apiGet("/api/admin/overview", { cache: "no-store" }));
+          reqs.push(apiGet("/api/admin/platform-content", { cache: "no-store" }));
+        }
+        const [dashRes, ovRes, pcRes] = await Promise.all(reqs);
         if (!active) return;
+        const { resp, data: json, ok } = dashRes;
         if (!ok) {
           setError(apiError(resp, json, "Could not load dashboard."));
         } else {
           setData(json);
         }
+        if (ovRes?.ok) setAdminOverview(ovRes.data);
+        if (pcRes?.ok) setAdminContent(pcRes.data);
       } catch {
         if (active) setError("Can't reach the server. Refresh to try again.");
       } finally {
@@ -61,7 +75,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isSuperAdmin]);
 
   const platformStats = useMemo(() => data?.platform_stats || [], [data]);
   const monthlyStats = useMemo(() => data?.monthly_stats || [], [data]);
@@ -82,7 +96,7 @@ export default function DashboardPage() {
   }, [platformStats]);
 
   const monthlySeries = useMemo(() => {
-    const slice = monthRange === 6 ? monthlyStats.slice(-6) : monthlyStats;
+    const slice = monthRange === 1 ? monthlyStats.slice(-1) : monthRange === 6 ? monthlyStats.slice(-6) : monthlyStats;
     return slice.map((m) => {
       if (selectedPlatform === "all") {
         return {
@@ -136,7 +150,7 @@ export default function DashboardPage() {
     <>
       <header className={PAGE_HEAD_CLS}>
         <div className="col-start-1 relative">
-          <h1 className="mb-0 text-white">Dashboard</h1>
+          <h1 className="mb-0 text-side-ink">Dashboard</h1>
         </div>
         <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
           <Link to="/create" className={PAGE_HEAD_PRIMARY}>
@@ -146,36 +160,73 @@ export default function DashboardPage() {
         </div>
       </header>
 
+      {isSuperAdmin && adminOverview && (
+        <section className={`${PANEL_CLS} mb-4 grid gap-3 border-brand/40`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-brand">Super Admin Overview</span>
+              <h2 className={`${SECTION_TITLE_CLS} m-0`}>Platform-Wide Activity</h2>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link to="/admin" className={BTN_GHOST}>Super Admin Console</Link>
+              <Link to="/integrations" className={BTN_GHOST}>Platform Setup</Link>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <div className="text-muted font-semibold uppercase text-[10px]">Total Users</div>
+              <div className="text-xl font-bold text-ink mt-0.5">{adminOverview.total_users ?? 0}</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <div className="text-muted font-semibold uppercase text-[10px]">Active Licences</div>
+              <div className="text-xl font-bold text-ink mt-0.5">{adminOverview.active_subscriptions ?? 0}</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <div className="text-muted font-semibold uppercase text-[10px]">Pending Approvals</div>
+              <div className="text-xl font-bold text-ink mt-0.5">{adminOverview.pending_approvals ?? 0}</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <div className="text-muted font-semibold uppercase text-[10px]">Generated Videos</div>
+              <div className="text-xl font-bold text-ink mt-0.5">{adminContent?.summary?.total_video_jobs ?? 0}</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <div className="text-muted font-semibold uppercase text-[10px]">Published Posts</div>
+              <div className="text-xl font-bold text-ink mt-0.5">{adminContent?.summary?.published_count ?? 0}</div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <FlashBanner flash={error ? { message: error, kind: "error" } : flash} />
 
       {loading && !data ? (
-        <p className={HINT_CLS}>Loading dashboard…</p>
+        <p className={`${HINT_CLS} text-shimmer`}>Loading dashboard…</p>
       ) : (
-        <div className="grid gap-3.5">
-          {/* Compact stats summary */}
-          <div className="grid grid-cols-3 max-[720px]:grid-cols-1 gap-2.5">
-            <div className="bg-surface border border-line border-t-[3px] border-t-accent rounded-[12px] py-2.5 px-3.5 shadow-card">
-              <span className="text-muted text-[0.75rem] block">Total Uploaded</span>
-              <strong className="block font-display text-[1.35rem] font-semibold leading-[1.2] text-brand-text tabular-nums mt-0.5">
+        <div className="grid gap-3.5 stagger">
+          {/* Compact stats summary — harmonized Champagne, Bronze & Mocha cards */}
+          <div className="grid grid-cols-3 max-[720px]:grid-cols-1 gap-2.5 stagger">
+            <div className="spotlight card-luxury-base card-cinematic-champagne border-t-[3px]! border-t-[#E8C878]! py-3 px-4 shadow-card">
+              <span className="text-muted text-[0.75rem] font-medium block">Total Uploaded</span>
+              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
                 {totals.totalUploaded}
               </strong>
             </div>
-            <div className="bg-surface border border-line border-t-[3px] border-t-brand rounded-[12px] py-2.5 px-3.5 shadow-card">
-              <span className="text-muted text-[0.75rem] block">Total Created Posts</span>
-              <strong className="block font-display text-[1.35rem] font-semibold leading-[1.2] text-brand-text tabular-nums mt-0.5">
+            <div className="spotlight card-luxury-base card-cinematic-bronze border-t-[3px]! border-t-[#80602F]! py-3 px-4 shadow-card">
+              <span className="text-muted text-[0.75rem] font-medium block">Total Created Posts</span>
+              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
                 {totals.totalCreated}
               </strong>
             </div>
-            <div className="bg-surface border border-line border-t-[3px] border-t-[#1769aa] rounded-[12px] py-2.5 px-3.5 shadow-card">
-              <span className="text-muted text-[0.75rem] block">Connected Platforms</span>
-              <strong className="block font-display text-[1.35rem] font-semibold leading-[1.2] text-brand-text tabular-nums mt-0.5">
+            <div className="spotlight card-luxury-base card-cinematic-mocha border-t-[3px]! border-t-[#B87345]! py-3 px-4 shadow-card">
+              <span className="text-muted text-[0.75rem] font-medium block">Connected Platforms</span>
+              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
                 {totals.connected} of 5
               </strong>
             </div>
           </div>
 
           {/* Platform Uploads Graph */}
-          <section className={`${PANEL_CLS} !p-4`} aria-labelledby="graphTitle">
+          <section className={`${PANEL_CLS} card-luxury-base card-cinematic-espresso !p-4`} aria-labelledby="graphTitle">
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <div>
                 <h2 className={`${SECTION_TITLE_CLS} m-0`} id="graphTitle">
@@ -187,11 +238,11 @@ export default function DashboardPage() {
               </div>
               <div className="flex items-center gap-4 text-[0.75rem] font-medium text-ink-2">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-[3px] bg-accent inline-block" />
-                  Uploaded
+                  <span className="w-3 h-3 rounded-[3px] bg-[linear-gradient(135deg,#0a66c2_0%,#1877f2_30%,#dd2a7b_60%,#111111_100%)] inline-block" />
+                  Uploaded (platform colour)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-[3px] bg-brand-soft border border-brand-line inline-block" />
+                  <span className="w-3 h-3 rounded-[3px] bg-chart-created border border-chart-created-line inline-block" />
                   Created
                 </span>
               </div>
@@ -210,7 +261,7 @@ export default function DashboardPage() {
               </div>
 
               <div className="relative z-[1] grid grid-cols-5 max-[720px]:grid-cols-2 max-[480px]:grid-cols-1 gap-2 items-end">
-                {platformStats.map((stat) => {
+                {platformStats.map((stat, statIdx) => {
                   const uploadedPct = Math.round(
                     ((stat.uploaded_count || 0) / maxGraphValue) * 100
                   );
@@ -248,10 +299,11 @@ export default function DashboardPage() {
                             {stat.uploaded_count}
                           </span>
                           <div
-                            className={`w-full rounded-t-[6px] transition-all duration-300 ${
+                            className={`chart-bar w-full rounded-t-[6px] transition-all duration-300 ${
                               PLATFORM_BAR_COLOR[stat.key] || "bg-accent"
                             }`}
                             style={{
+                              animationDelay: `${180 + statIdx * 90}ms`,
                               height: `${stat.uploaded_count > 0 ? Math.max(10, uploadedPct) : 4}%`,
                               opacity: stat.uploaded_count > 0 ? 1 : 0.25,
                             }}
@@ -264,8 +316,9 @@ export default function DashboardPage() {
                             {stat.created_count}
                           </span>
                           <div
-                            className="w-full rounded-t-[6px] bg-brand-soft border border-brand-line transition-all duration-300"
+                            className="chart-bar w-full rounded-t-[6px] bg-chart-created border border-chart-created-line transition-all duration-300"
                             style={{
+                              animationDelay: `${230 + statIdx * 90}ms`,
                               height: `${stat.created_count > 0 ? Math.max(10, createdPct) : 4}%`,
                             }}
                           />
@@ -290,7 +343,7 @@ export default function DashboardPage() {
           </section>
 
           {/* Monthly Uploads & Activity Graph */}
-          <section className={`${PANEL_CLS} !p-4`} aria-labelledby="monthlyGraphTitle">
+          <section className={`${PANEL_CLS} card-luxury-base card-cinematic-ivory !p-4`} aria-labelledby="monthlyGraphTitle">
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <div>
                 <h2 className={`${SECTION_TITLE_CLS} m-0`} id="monthlyGraphTitle">
@@ -306,7 +359,7 @@ export default function DashboardPage() {
                   role="group"
                   aria-label="Select month range"
                 >
-                  {[6, 12].map((rangeVal) => (
+                  {[1, 6, 12].map((rangeVal) => (
                     <button
                       key={rangeVal}
                       type="button"
@@ -314,11 +367,11 @@ export default function DashboardPage() {
                       onClick={() => setMonthRange(rangeVal)}
                       className={`min-h-7 py-0.5 px-2.5 rounded-[6px] text-[0.75rem] transition-colors cursor-pointer ${
                         monthRange === rangeVal
-                          ? "bg-brand text-white font-semibold shadow-sm"
+                          ? "bg-brand text-brand-ink font-semibold shadow-sm"
                           : "bg-transparent text-ink-2 font-medium hover:text-brand-text"
                       }`}
                     >
-                      {rangeVal} Months
+                      {rangeVal === 1 ? "30 Days" : `${rangeVal} Months`}
                     </button>
                   ))}
                 </div>
@@ -361,11 +414,11 @@ export default function DashboardPage() {
               </div>
               <div className="flex items-center gap-4 text-[0.75rem] font-medium text-ink-2">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-[3px] bg-accent inline-block" />
+                  <span className="w-3 h-3 rounded-[3px] bg-chart-uploaded inline-block" />
                   Uploaded ({monthlyHighlights.totalUploadedRange})
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-[3px] bg-brand inline-block opacity-30" />
+                  <span className="w-3 h-3 rounded-[3px] bg-chart-created border border-chart-created-line inline-block" />
                   Created ({monthlyHighlights.totalCreatedRange})
                 </span>
               </div>
@@ -389,7 +442,7 @@ export default function DashboardPage() {
                     : "grid-cols-12 max-[900px]:grid-cols-6 max-[520px]:grid-cols-4"
                 }`}
               >
-                {monthlySeries.map((m) => {
+                {monthlySeries.map((m, mIdx) => {
                   const uploadedPct = Math.round((m.uploaded / maxMonthlyValue) * 100);
                   const createdPct = Math.round((m.created / maxMonthlyValue) * 100);
                   const isCurrent =
@@ -409,8 +462,9 @@ export default function DashboardPage() {
                             {m.uploaded}
                           </span>
                           <div
-                            className="w-full rounded-t-[4px] bg-accent transition-all duration-300"
+                            className="chart-bar w-full rounded-t-[4px] bg-chart-uploaded transition-all duration-300"
                             style={{
+                              animationDelay: `${300 + mIdx * 55}ms`,
                               height: `${m.uploaded > 0 ? Math.max(10, uploadedPct) : 4}%`,
                               opacity: m.uploaded > 0 ? 1 : 0.25,
                             }}
@@ -421,8 +475,9 @@ export default function DashboardPage() {
                             {m.created}
                           </span>
                           <div
-                            className="w-full rounded-t-[4px] bg-brand-soft border border-brand-line transition-all duration-300"
+                            className="chart-bar w-full rounded-t-[4px] bg-chart-created border border-chart-created-line transition-all duration-300"
                             style={{
+                              animationDelay: `${340 + mIdx * 55}ms`,
                               height: `${m.created > 0 ? Math.max(10, createdPct) : 4}%`,
                             }}
                           />

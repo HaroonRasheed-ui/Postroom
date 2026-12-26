@@ -344,14 +344,113 @@ def free_chat() -> ChatFn:
     return chat
 
 
-def synthesize_voice(text: str, dest: Path, *, language: str = "en", gender: str = "male") -> float:
-    """Voice-over WAV at ``dest`` from the free voice chain (Gemini TTS models -> Cloudflare Aura -> Piper).
-    Returns the duration in seconds; raises :class:`FreeVideoError` when every voice fails."""
+def _concat_wav_segments(segment_paths: list[Path], dest: Path, pause_s: float = 0.25) -> float:
+    """Concatenate mono/PCM WAV segments with a short natural pause between characters."""
+    import subprocess
+    import tempfile
+
+    from video.composer import ffmpeg_bin
+    from video.voiceover import validate_wav_bytes
+
+    if len(segment_paths) == 1:
+        dest.write_bytes(segment_paths[0].read_bytes())
+        secs, _ = validate_wav_bytes(dest.read_bytes())
+        return float(secs)
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        norm_files: list[Path] = []
+        sil_wav = td_path / "silence.wav"
+        subprocess.run(
+            [
+                ffmpeg_bin(), "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+                "-t", f"{pause_s:.2f}", "-c:a", "pcm_s16le", str(sil_wav),
+            ],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        for idx, p in enumerate(segment_paths):
+            norm = td_path / f"seg_{idx}.wav"
+            subprocess.run(
+                [ffmpeg_bin(), "-y", "-i", str(p), "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(norm)],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            if norm.is_file():
+                norm_files.append(norm)
+                if idx < len(segment_paths) - 1 and sil_wav.is_file():
+                    norm_files.append(sil_wav)
+        lst = td_path / "concat.txt"
+        lst.write_text("\n".join(f"file '{f.as_posix()}'" for f in norm_files), encoding="utf-8")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [ffmpeg_bin(), "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c:a", "pcm_s16le", str(dest)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+    secs, _ = validate_wav_bytes(dest.read_bytes())
+    return float(secs)
+
+
+def synthesize_voice(
+    text: str,
+    dest: Path,
+    *,
+    language: str = "en",
+    gender: str = "auto",
+    company: dict[str, Any] | None = None,
+    prompt: str = "",
+    platform: str = "",
+    personality: str = "auto",
+    dialogue_segments: list[dict[str, str]] | tuple[dict[str, str], ...] | None = None,
+) -> float:
+    """Voice-over WAV at ``dest`` from the free voice chain with dynamic personality & character casting."""
+    import tempfile
+
+    from video.voice_casting import cast_character_voices, cast_voice
     from video.voiceover import VoiceoverError, VoiceProfile, free_voice_chain, validate_wav_bytes
 
-    prof = VoiceProfile("free", language, gender, "professional", "Free voice", "gemini_tts", language, age_group="middle")
+    chain = free_voice_chain()
+    # Multi-character dialogue path: each character gets a consistent, distinguishable voice across scenes.
+    if dialogue_segments and len({str(d.get("speaker") or "").strip() for d in dialogue_segments if d.get("line")}) >= 2:
+        speakers = [str(d["speaker"]).strip() for d in dialogue_segments if d.get("speaker") and d.get("line")]
+        char_casts = cast_character_voices(
+            speakers, prompt=prompt or text, company=company, platform=platform, language=language,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            seg_paths: list[Path] = []
+            for idx, seg in enumerate(dialogue_segments):
+                spk = str(seg.get("speaker") or "").strip()
+                line = str(seg.get("line") or "").strip()
+                if not spk or not line:
+                    continue
+                vc = char_casts[spk]
+                prof = VoiceProfile(
+                    f"char_{spk.lower()}", language, vc.gender, vc.personality,
+                    f"Character: {spk}", "gemini_tts", language, age_group=vc.age_group, cast=vc,
+                )
+                seg_wav = Path(td) / f"turn_{idx}.wav"
+                try:
+                    chain.synthesize(line, prof, seg_wav, speed=vc.speed)
+                except VoiceoverError as exc:
+                    raise FreeVideoError(f"No free voice available for {spk}: {exc}") from exc
+                seg_paths.append(seg_wav)
+            if seg_paths:
+                return _concat_wav_segments(seg_paths, dest)
+
+    cast = cast_voice(
+        gender=gender,
+        personality=personality,
+        has_presenter=False,
+        prompt=prompt or text,
+        company=company,
+        platform=platform,
+        language=language,
+        seed=str((company or {}).get("company_name") or prompt or text[:60]),
+    )
+    prof = VoiceProfile(
+        "free", language, cast.gender, cast.personality,
+        f"Dynamic ({cast.profile_id})", "gemini_tts", language, age_group=cast.age_group, cast=cast,
+    )
     try:
-        free_voice_chain().synthesize(text, prof, dest)
+        chain.synthesize(text, prof, dest, speed=cast.speed)
     except VoiceoverError as exc:
         raise FreeVideoError(f"No free voice available: {exc}") from exc
     seconds, _ = validate_wav_bytes(dest.read_bytes())

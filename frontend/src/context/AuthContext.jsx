@@ -32,28 +32,80 @@ export function AuthProvider({ children }) {
     authenticated: false,
     company: null,
     isAdmin: false,
+    isSuperAdmin: false,
+    subscription: null,
+    logoUrl: null,
+    lastLogoUrl: (() => {
+      try {
+        return window.localStorage.getItem("postroom_last_logo_url") || null;
+      } catch {
+        return null;
+      }
+    })(),
   });
   const [flash, setFlash] = useState(null);
+  const [themeMode, setThemeMode] = useState(() => {
+    try {
+      return window.localStorage.getItem("postroom_theme_mode") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", themeMode);
+    try {
+      window.localStorage.setItem("postroom_theme_mode", themeMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [themeMode]);
+
+  const toggleThemeMode = useCallback(() => {
+    setThemeMode((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
 
   const applyServerPayload = useCallback((data) => {
     if (!data) return;
     if ("theme_css" in data || "theme_color" in data) {
-      applyThemeToHead(data.theme_css || "", data.theme_color || "#16325C");
+      // Server theme_css (per-company navy/teal palette) is not applied: the gold & brown
+      // design system in index.css is the single source of truth for app colours.
+      applyThemeToHead("", "#1A100A");
+    }
+    const nextLogo = data.logo_url || null;
+    if (nextLogo) {
+      try {
+        window.localStorage.setItem("postroom_last_logo_url", nextLogo);
+      } catch {
+        // ignore storage errors
+      }
     }
     if ("authenticated" in data) {
-      setState({
+      setState((prev) => ({
         loading: false,
         authenticated: Boolean(data.authenticated),
         company: data.company || null,
+        user: data.user || null,
+        mustChangePassword: Boolean(data.must_change_password),
         isAdmin: Boolean(data.is_admin ?? data.company?.is_admin),
-      });
+        isSuperAdmin: Boolean(data.is_super_admin ?? data.company?.is_super_admin),
+        subscription: data.subscription || null,
+        logoUrl: nextLogo,
+        lastLogoUrl: nextLogo || prev.lastLogoUrl,
+      }));
     } else if (data.company) {
       setState((prev) => ({
         ...prev,
         loading: false,
         authenticated: true,
         company: data.company,
+        user: "user" in data ? data.user : prev.user,
+        mustChangePassword: "must_change_password" in data ? Boolean(data.must_change_password) : prev.mustChangePassword,
         isAdmin: Boolean(data.is_admin ?? data.company?.is_admin),
+        isSuperAdmin: Boolean(data.is_super_admin ?? data.company?.is_super_admin),
+        subscription: "subscription" in data ? data.subscription : prev.subscription,
+        logoUrl: "logo_url" in data ? nextLogo : prev.logoUrl,
+        lastLogoUrl: nextLogo || prev.lastLogoUrl,
       }));
     }
     if (data.flash && data.flash.message) {
@@ -71,7 +123,16 @@ export function AuthProvider({ children }) {
     } catch {
       // keep unauthenticated fallback
     }
-    setState({ loading: false, authenticated: false, company: null, isAdmin: false });
+    setState((prev) => ({
+      loading: false,
+      authenticated: false,
+      company: null,
+      isAdmin: false,
+      isSuperAdmin: false,
+      subscription: null,
+      logoUrl: null,
+      lastLogoUrl: prev.lastLogoUrl,
+    }));
     return null;
   }, [applyServerPayload]);
 
@@ -85,8 +146,17 @@ export function AuthProvider({ children }) {
     } catch {
       // clear local state even if network failed
     }
-    applyThemeToHead("", "#16325C");
-    setState({ loading: false, authenticated: false, company: null, isAdmin: false });
+    applyThemeToHead("", "#1A100A");
+    setState((prev) => ({
+      loading: false,
+      authenticated: false,
+      company: null,
+      isAdmin: false,
+      isSuperAdmin: false,
+      subscription: null,
+      logoUrl: null,
+      lastLogoUrl: prev.lastLogoUrl,
+    }));
     setFlash({ message: "Logged out.", kind: "ok" });
   }, []);
 
@@ -99,6 +169,8 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         ...state,
+        themeMode,
+        toggleThemeMode,
         flash,
         showFlash,
         clearFlash,

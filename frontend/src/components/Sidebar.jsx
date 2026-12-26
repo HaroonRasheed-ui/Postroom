@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { BrandLogo, PlatformIcon, UiIcon } from "./Icons";
+import LogoBadge from "./LogoBadge";
+import { PlatformIcon, UiIcon } from "./Icons";
 
 const CREATE_CHANNELS = [
   { key: "linkedin", label: "LinkedIn" },
@@ -15,14 +16,14 @@ const NAV_LINKS_BEFORE = [{ to: "/dashboard", icon: "dashboard", label: "Dashboa
 const NAV_LINKS_AFTER = [
   { to: "/history", icon: "history", label: "Content History" },
   { to: "/accounts", icon: "accounts", label: "Social Accounts" },
-  { to: "/profile", icon: "settings", label: "Settings" },
 ];
+const SETTINGS_LINK = { to: "/profile", icon: "settings", label: "Settings" };
 
 export default function Sidebar({ collapsed = false, onToggleCollapse }) {
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { company, logout } = useAuth();
+  const { company, user, isAdmin, isSuperAdmin, logoUrl, logout } = useAuth();
 
   const onCreatePage = pathname === "/create";
   const activePlatform = onCreatePage ? searchParams.get("platform") || "linkedin" : "";
@@ -49,8 +50,8 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
       collapsed ? "justify-center py-2 px-0" : "gap-2.5 py-1.5 px-2.5"
     } ${
       active
-        ? "text-white font-semibold border border-[#49a5e8]/30 bg-[linear-gradient(90deg,rgba(21,194,196,0.28),rgba(73,165,232,0.22))] shadow-[0_6px_16px_-10px_rgba(21,194,196,0.65)] max-[900px]:shadow-[inset_0_-2px_0_var(--accent-on-dark)]"
-        : `text-side-ink font-medium hover:bg-brand-deep-2 hover:text-white ${
+        ? "gold-fill nav-active font-semibold border"
+        : `text-side-ink/90 font-medium border border-transparent hover:bg-[rgba(232,200,120,0.12)] hover:border-side-line hover:text-side-ink ${
             collapsed ? "" : "hover:translate-x-[3px]"
           }`
     }`;
@@ -68,7 +69,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-expanded={!collapsed}
-          className="absolute -right-2.5 top-5 z-40 w-5 h-5 rounded-full bg-white border-[1.5px] border-ink ring-1 ring-white text-muted grid place-items-center shadow-[0_2px_6px_rgba(23,32,51,0.16)] hover:text-ink hover:scale-105 transition-all max-[900px]:hidden"
+          className="gold-fill absolute -right-2.5 top-5 z-40 w-5 h-5 rounded-full border grid place-items-center hover:scale-110 transition-transform max-[900px]:hidden"
         >
           <svg
             width="10"
@@ -88,17 +89,22 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
       )}
 
       <aside
-        className={`h-full w-full flex flex-col gap-4 pt-4 pb-3.5 text-side-ink overflow-y-auto transition-[padding] duration-200 bg-[linear-gradient(170deg,#0b1e3d_0%,var(--brand-deep)_52%,#0e4a6f_100%)] shadow-[4px_0_24px_-12px_rgba(11,30,61,0.45)] [&_:focus-visible]:outline-[var(--accent-on-dark)] max-[900px]:h-auto max-[900px]:flex-row max-[900px]:flex-wrap max-[900px]:items-center max-[900px]:justify-between max-[900px]:gap-x-4 max-[900px]:gap-y-2 max-[900px]:pt-2.5 max-[900px]:px-4 max-[900px]:pb-0 max-[900px]:overflow-visible max-[900px]:border-b-[3px] max-[900px]:border-b-accent ${
+        className={`h-full w-full flex flex-col gap-4 pt-4 pb-3.5 text-side-ink overflow-y-auto transition-[padding] duration-200 glass-nav border-r border-[rgba(201,160,74,0.38)] shadow-[4px_0_28px_-12px_rgba(0,0,0,0.6)] [&_:focus-visible]:outline-[var(--accent-on-dark)] max-[900px]:h-auto max-[900px]:flex-row max-[900px]:flex-wrap max-[900px]:items-center max-[900px]:justify-between max-[900px]:gap-x-4 max-[900px]:gap-y-2 max-[900px]:pt-2.5 max-[900px]:px-4 max-[900px]:pb-0 max-[900px]:overflow-visible max-[900px]:border-r-0 max-[900px]:border-b-[3px] max-[900px]:border-b-accent ${
           collapsed ? "px-2" : "px-3"
         }`}
       >
         <div className={`flex items-center ${collapsed ? "justify-center" : "justify-start"}`}>
           <Link
-            className="inline-flex items-center no-underline"
+            className={`inline-flex items-center no-underline ${collapsed ? "" : "w-full"}`}
             to="/dashboard"
-            title="Blue Ledger Advisory & CPAs"
+            title={isSuperAdmin ? "Postroom Super Admin" : company?.company_name || "Postroom"}
           >
-            <BrandLogo compact={collapsed} className="h-6 w-auto" />
+            <LogoBadge
+              logoUrl={isSuperAdmin ? null : logoUrl}
+              alt={isSuperAdmin ? "Postroom" : company?.company_name || "Postroom"}
+              collapsed={collapsed}
+              size="sidebar"
+            />
           </Link>
         </div>
 
@@ -121,7 +127,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
                 name={item.icon}
                 size={15}
                 className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
-                  active ? "text-accent-on-dark" : "text-side-muted"
+                  active ? "text-[#1B100B]" : "text-side-muted"
                 }`}
               />
               {!collapsed && <span className="truncate">{item.label}</span>}
@@ -145,7 +151,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
                 name="create"
                 size={15}
                 className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
-                  onCreatePage ? "text-accent-on-dark" : "text-side-muted"
+                  onCreatePage ? "text-[#1B100B]" : "text-side-muted"
                 }`}
               />
               {!collapsed && <span className="truncate">Create Content</span>}
@@ -173,7 +179,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           {!collapsed && createOpen && (
             <div
               id="sidebarCreateDropdown"
-              className="grid gap-0.5 pl-2 ml-2.5 border-l border-side-line/70 py-0.5 max-[900px]:absolute max-[900px]:left-0 max-[900px]:top-full max-[900px]:mt-1 max-[900px]:z-40 max-[900px]:w-48 max-[900px]:rounded-[10px] max-[900px]:bg-brand-deep-3 max-[900px]:p-1.5 max-[900px]:ml-0 max-[900px]:border max-[900px]:border-side-line max-[900px]:shadow-pop"
+              className="animate-drop-in grid gap-0.5 pl-2 ml-2.5 border-l border-side-line/70 py-0.5 max-[900px]:absolute max-[900px]:left-0 max-[900px]:top-full max-[900px]:mt-1 max-[900px]:z-40 max-[900px]:w-48 max-[900px]:rounded-[10px] max-[900px]:bg-brand-deep-3 max-[900px]:p-1.5 max-[900px]:ml-0 max-[900px]:border max-[900px]:border-side-line max-[900px]:shadow-pop"
             >
               {CREATE_CHANNELS.map((ch) => {
                 const isSelected = onCreatePage && activePlatform === ch.key;
@@ -186,8 +192,8 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
                     }}
                     className={`flex items-center gap-2 py-1 px-2 rounded-[6px] no-underline text-[0.75rem] transition-all duration-150 ${
                       isSelected
-                        ? "bg-white/15 text-white font-semibold shadow-[inset_0_0_0_1px_rgba(73,165,232,0.35)]"
-                        : "text-side-ink/90 font-medium hover:bg-brand-deep-2 hover:text-white"
+                        ? "bg-[rgba(232,200,120,0.16)] text-side-ink font-semibold border border-[rgba(232,200,120,0.45)]"
+                        : "text-side-ink/85 font-medium border border-transparent hover:bg-[rgba(232,200,120,0.10)] hover:text-side-ink"
                     }`}
                   >
                     <PlatformIcon platform={ch.key} size="xs" />
@@ -214,13 +220,67 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
                 name={item.icon}
                 size={15}
                 className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
-                  active ? "text-accent-on-dark" : "text-side-muted"
+                  active ? "text-[#1B100B]" : "text-side-muted"
                 }`}
               />
               {!collapsed && <span className="truncate">{item.label}</span>}
             </Link>
           );
         })}
+
+        {isAdmin && (
+          <>
+            <Link
+              to="/admin"
+              title={collapsed ? "Admin Console" : undefined}
+              onClick={() => setCreateOpen(false)}
+              aria-current={pathname === "/admin" ? "page" : undefined}
+              className={navLinkClass(pathname === "/admin")}
+            >
+              <UiIcon
+                name="shield"
+                size={15}
+                className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
+                  pathname === "/admin" ? "text-[#1B100B]" : "text-side-muted"
+                }`}
+              />
+              {!collapsed && <span className="truncate">Admin Console</span>}
+            </Link>
+            <Link
+              to="/integrations"
+              title={collapsed ? "Platform Setup" : undefined}
+              onClick={() => setCreateOpen(false)}
+              aria-current={pathname === "/integrations" ? "page" : undefined}
+              className={navLinkClass(pathname === "/integrations")}
+            >
+              <UiIcon
+                name="sliders"
+                size={15}
+                className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
+                  pathname === "/integrations" ? "text-[#1B100B]" : "text-side-muted"
+                }`}
+              />
+              {!collapsed && <span className="truncate">Platform Setup</span>}
+            </Link>
+          </>
+        )}
+
+        <Link
+          to={SETTINGS_LINK.to}
+          title={collapsed ? SETTINGS_LINK.label : undefined}
+          onClick={() => setCreateOpen(false)}
+          aria-current={pathname === SETTINGS_LINK.to ? "page" : undefined}
+          className={navLinkClass(pathname === SETTINGS_LINK.to)}
+        >
+          <UiIcon
+            name={SETTINGS_LINK.icon}
+            size={15}
+            className={`shrink-0 transition-colors duration-150 max-[900px]:w-3.5 max-[900px]:h-3.5 ${
+              pathname === SETTINGS_LINK.to ? "text-[#1B100B]" : "text-side-muted"
+            }`}
+          />
+          {!collapsed && <span className="truncate">{SETTINGS_LINK.label}</span>}
+        </Link>
       </nav>
 
       <div
@@ -228,13 +288,24 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           collapsed ? "px-0 justify-items-center" : "px-2"
         }`}
       >
-        {!collapsed && company?.email && (
-          <p
-            className="m-0 text-side-muted text-[0.75rem] truncate max-[900px]:hidden"
-            title={company.email}
-          >
-            {company.email}
-          </p>
+        {!collapsed && (user?.email || company?.email) && (
+          <div className="grid gap-1 max-[900px]:hidden">
+            <p
+              className="m-0 text-side-muted text-xs truncate"
+              title={user?.email || company?.email}
+            >
+              {user?.email || company?.email}
+            </p>
+            <span
+              className={`inline-flex w-fit rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider border ${
+                isSuperAdmin
+                  ? "bg-[rgba(232,200,120,0.16)] text-accent-on-dark border-[rgba(232,200,120,0.45)]"
+                  : "bg-white/5 text-side-ink border-side-line"
+              }`}
+            >
+              {isSuperAdmin ? "Super Admin" : isAdmin ? "Admin" : company.account_type === "individual" ? "Individual" : "Company"}
+            </span>
+          </div>
         )}
         <form onSubmit={handleLogout} className="block">
           <button

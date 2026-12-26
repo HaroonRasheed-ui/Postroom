@@ -15,7 +15,7 @@ const STEP_RAIL_CARD =
   "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-[1.875rem] before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-[linear-gradient(180deg,var(--brand-line),var(--accent-line))] last:before:hidden max-[720px]:before:hidden";
 
 const STEP_NUM_CLS =
-  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-[1.875rem] h-[1.875rem] rounded-full text-white font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums bg-[linear-gradient(135deg,#1769aa_0%,#0f8b8d_100%)] shadow-[0_4px_12px_-4px_rgba(23,105,170,0.55)]";
+  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-[1.875rem] h-[1.875rem] rounded-full gold-fill border font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums";
 
 const CARD_HEAD_CLS =
   "py-4 px-[1.125rem] flex gap-3 items-center border-b border-brand-line bg-[linear-gradient(180deg,var(--brand-soft),var(--surface))]";

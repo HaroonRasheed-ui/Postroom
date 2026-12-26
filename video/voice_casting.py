@@ -37,10 +37,105 @@ PERSONALITIES: tuple[str, ...] = (
     "premium",
     "inspiring",
 )
+# Eight named voice personality profiles (mapped onto base traits + distinct TTS voices & delivery directions).
+VOICE_PERSONALITY_PROFILES: dict[str, dict[str, Any]] = {
+    "corporate_executive": {
+        "label": "Corporate Executive",
+        "base": "authoritative",
+        "delivery": "Authoritative, confident, composed executive delivery with steady pacing and natural emphasis.",
+        "gemini_male": "Charon",
+        "gemini_female": "Kore",
+        "cf_male": "zeus",
+        "cf_female": "hera",
+        "speed_delta": -0.02,
+    },
+    "business_consultant": {
+        "label": "Business Consultant",
+        "base": "professional",
+        "delivery": "Knowledgeable, analytical, trustworthy advisory tone; clear and articulate.",
+        "gemini_male": "Orus",
+        "gemini_female": "Aoede",
+        "cf_male": "orion",
+        "cf_female": "athena",
+        "speed_delta": 0.0,
+    },
+    "technology_expert": {
+        "label": "Technology Expert",
+        "base": "energetic",
+        "delivery": "Intelligent, modern, forward-looking technology presenter with crisp articulation.",
+        "gemini_male": "Fenrir",
+        "gemini_female": "Zephyr",
+        "cf_male": "apollo",
+        "cf_female": "luna",
+        "speed_delta": 0.03,
+    },
+    "friendly_presenter": {
+        "label": "Friendly Presenter",
+        "base": "friendly",
+        "delivery": "Approachable, conversational, engaging presenter with natural warmth.",
+        "gemini_male": "Puck",
+        "gemini_female": "Leda",
+        "cf_male": "arcas",
+        "cf_female": "asteria",
+        "speed_delta": 0.02,
+    },
+    "storyteller": {
+        "label": "Storyteller",
+        "base": "inspiring",
+        "delivery": "Expressive, natural, emotionally engaging storytelling narration with varied cadence.",
+        "gemini_male": "Algenib",
+        "gemini_female": "Sulafat",
+        "cf_male": "orpheus",
+        "cf_female": "stella",
+        "speed_delta": -0.01,
+    },
+    "premium_brand_narrator": {
+        "label": "Premium Brand Narrator",
+        "base": "premium",
+        "delivery": "Sophisticated, calm, polished luxury brand narration with unhurried poise.",
+        "gemini_male": "Charon",
+        "gemini_female": "Sulafat",
+        "cf_male": "helios",
+        "cf_female": "hera",
+        "speed_delta": -0.04,
+    },
+    "energetic_promoter": {
+        "label": "Energetic Promoter",
+        "base": "energetic",
+        "delivery": "Enthusiastic, persuasive, dynamic promotional voice with lively momentum.",
+        "gemini_male": "Puck",
+        "gemini_female": "Leda",
+        "cf_male": "perseus",
+        "cf_female": "luna",
+        "speed_delta": 0.05,
+    },
+    "educational_presenter": {
+        "label": "Educational Presenter",
+        "base": "calm",
+        "delivery": "Clear, informative, articulate educational presenter with natural pauses.",
+        "gemini_male": "Orus",
+        "gemini_female": "Aoede",
+        "cf_male": "angus",
+        "cf_female": "athena",
+        "speed_delta": -0.01,
+    },
+}
+
 _PERSONALITY_ALIASES = {
     "corporate": "authoritative",
     "executive": "authoritative",
+    "corporate_executive": "authoritative",
     "trustworthy": "authoritative",
+    "business_consultant": "professional",
+    "consultant": "professional",
+    "technology_expert": "energetic",
+    "tech": "energetic",
+    "friendly_presenter": "friendly",
+    "storyteller": "inspiring",
+    "premium_brand_narrator": "premium",
+    "energetic_promoter": "energetic",
+    "educational_presenter": "calm",
+    "educational": "calm",
     "promotional": "energetic",
     "upbeat": "energetic",
     "luxury": "premium",
@@ -139,6 +234,9 @@ class VoiceCast:
     instructions: str
     source: str  # "presenter" | "content" | "user"
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    profile_id: str = "business_consultant"
+    gemini_voice: str = "Charon"
+    cloudflare_voice: str = "orion"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -146,6 +244,9 @@ class VoiceCast:
             "gender": self.gender,
             "age_group": self.age_group,
             "personality": self.personality,
+            "profile_id": self.profile_id,
+            "gemini_voice": self.gemini_voice,
+            "cloudflare_voice": self.cloudflare_voice,
             "speed": self.speed,
             "source": self.source,
             "reasons": list(self.reasons),
@@ -353,9 +454,21 @@ def cast_voice(
         if language == "ar"
         else "Speak natural, fluent English."
     )
+    profile_id = select_voice_personality_profile(
+        personality=p,
+        prompt=prompt,
+        company=company,
+        platform=platform,
+        has_presenter=has_presenter,
+        explicit_profile=personality,
+    )
+    prof = VOICE_PERSONALITY_PROFILES[profile_id]
+    gemini_voice = prof[f"gemini_{g}"]
+    cloudflare_voice = prof[f"cf_{g}"]
+    speed = round(max(0.8, min(1.15, speed + float(prof.get("speed_delta") or 0.0))), 2)
     who = f"{'man' if g == 'male' else 'woman'}"
     instructions = (
-        f"Voice of a {who}. {_AGE_DELIVERY[a]} {_PERSONALITY_DELIVERY.get(p, '')} {lang_hint} "
+        f"Voice of a {who}. {_AGE_DELIVERY[a]} {prof['delivery']} {lang_hint} "
         f"{'The speaker is on camera, so sound natural and conversational.' if has_presenter else 'This is a polished commercial voiceover narration.'}"
     )
 
@@ -371,4 +484,117 @@ def cast_voice(
         instructions=instructions,
         source=source,
         reasons=tuple(reasons),
+        profile_id=profile_id,
+        gemini_voice=gemini_voice,
+        cloudflare_voice=cloudflare_voice,
     )
+
+
+def select_voice_personality_profile(
+    *,
+    personality: str = "professional",
+    prompt: str = "",
+    company: dict[str, Any] | None = None,
+    platform: str = "",
+    has_presenter: bool = False,
+    explicit_profile: str | None = None,
+) -> str:
+    """Choose one of the 8 named Voice Personality Profiles based on topic, brand, mode, and platform."""
+    raw_exp = (explicit_profile or "").strip().lower()
+    if raw_exp in VOICE_PERSONALITY_PROFILES:
+        return raw_exp
+    combined = " ".join(
+        str(x or "")
+        for x in (
+            prompt,
+            (company or {}).get("what_they_do"),
+            (company or {}).get("offer"),
+            (company or {}).get("audience"),
+            (company or {}).get("voice"),
+        )
+    ).lower()
+    if re.search(r"\b(ai|artificial intelligence|software|tech|technology|cloud|automation|saas|digital)\b", combined):
+        if not re.search(r"\b(audit|tax|zatca|cpa|accounting|compliance)\b", combined):
+            return "technology_expert"
+        return "business_consultant" if "consult" in combined else "corporate_executive"
+    if re.search(r"\b(audit|tax|zatca|cpa|finance|financial|bank|legal|compliance|executive|board)\b", combined):
+        return "corporate_executive"
+    if re.search(r"\b(consult|advisory|strategy|solutions|b2b)\b", combined):
+        return "business_consultant"
+    if re.search(r"\b(learn|course|tutorial|explain|guide|education|training|lesson)\b", combined):
+        return "educational_presenter"
+    if re.search(r"\b(story|journey|founder|heritage|vision|mission)\b", combined):
+        return "storyteller"
+    if re.search(r"\b(luxury|premium|exclusive|couture|villa|resort)\b", combined):
+        return "premium_brand_narrator"
+    if re.search(r"\b(sale|offer|discount|launch|promo|limited|hurry)\b", combined) or platform in ("tiktok", "instagram_reels"):
+        return "energetic_promoter"
+    mapping = {
+        "authoritative": "corporate_executive",
+        "professional": "business_consultant",
+        "energetic": "technology_expert" if "tech" in combined else "energetic_promoter",
+        "friendly": "friendly_presenter",
+        "warm": "friendly_presenter",
+        "inspiring": "storyteller",
+        "premium": "premium_brand_narrator",
+        "calm": "educational_presenter",
+    }
+    return mapping.get(personality, "friendly_presenter" if has_presenter else "business_consultant")
+
+
+def cast_character_voices(
+    characters: list[str] | tuple[str, ...],
+    *,
+    prompt: str = "",
+    company: dict[str, Any] | None = None,
+    platform: str = "",
+    language: str = "en",
+) -> dict[str, VoiceCast]:
+    """Assign each character a consistent, distinguishable VoiceCast across the entire video."""
+    ordered_profiles = (
+        "corporate_executive",
+        "technology_expert",
+        "friendly_presenter",
+        "business_consultant",
+        "storyteller",
+        "educational_presenter",
+        "premium_brand_narrator",
+        "energetic_promoter",
+    )
+    assignments: dict[str, VoiceCast] = {}
+    used_gemini: set[str] = set()
+    for idx, raw_name in enumerate(characters):
+        name = str(raw_name or "").strip()
+        if not name or name in assignments:
+            continue
+        low = name.lower()
+        gender = (
+            "female"
+            if any(tok in low for tok in ("female", "woman", "sara", "sarah", "layla", "noura", "amira", "fatima", "hana", "lena", "maya", "alice", "laura"))
+            else ("male" if any(tok in low for tok in ("male", "man", "alex", "omar", "khalid", "tariq", "ahmad", "ahmed", "david", "james", "liam")) else ("female" if idx % 2 == 1 else "male"))
+        )
+        age = "senior" if any(tok in low for tok in ("senior", "chairman", "ceo", "director", "elder")) else (
+            "young" if any(tok in low for tok in ("young", "junior", "student", "intern")) else "middle"
+        )
+        # Pick a profile that yields a distinct Gemini voice from already-cast characters
+        chosen_profile = ordered_profiles[idx % len(ordered_profiles)]
+        for offset in range(len(ordered_profiles)):
+            cand_prof = ordered_profiles[(idx + offset) % len(ordered_profiles)]
+            cand_gem = VOICE_PERSONALITY_PROFILES[cand_prof][f"gemini_{gender}"]
+            if cand_gem not in used_gemini:
+                chosen_profile = cand_prof
+                break
+        vc = cast_voice(
+            gender=gender,
+            age_group=age,
+            personality=chosen_profile,
+            has_presenter=True,
+            prompt=prompt,
+            company=company,
+            platform=platform,
+            language=language,
+            seed=f"{name}-{idx}",
+        )
+        used_gemini.add(vc.gemini_voice)
+        assignments[name] = vc
+    return assignments

@@ -8,8 +8,8 @@ const PLATFORM_STYLE = {
   linkedin_organization: "bg-[#0a66c2]",
   facebook_page: "bg-[#1877f2]",
   instagram_reels: "bg-[linear-gradient(135deg,#f58529_0%,#dd2a7b_55%,#8134af_100%)]",
-  tiktok: "bg-[#111]",
-  twitter_x: "bg-[#0f1419]",
+  tiktok: "bg-[#111] mono-edge",
+  twitter_x: "bg-[#0f1419] mono-edge",
 };
 
 export function PlatformIcon({ platform, compact = false, size = "md" }) {
@@ -19,7 +19,7 @@ export function PlatformIcon({ platform, compact = false, size = "md" }) {
   const sizeCls =
     effectiveSize === "xs" ? "w-5 h-5 rounded-[5px]" : effectiveSize === "sm" ? "w-8 h-8 rounded-[8px]" : "w-9 h-9 rounded-[8px]";
   const iconPx = effectiveSize === "xs" ? 13 : platform === "twitter_x" ? 18 : 20;
-  const boxCls = `${sizeCls} grid place-items-center shrink-0 text-white ${bg}`;
+  const boxCls = `${sizeCls} platform-chip grid place-items-center shrink-0 text-white ${bg}`;
 
   if (platform === "linkedin" || platform === "linkedin_personal" || platform === "linkedin_organization") {
     return (
@@ -126,45 +126,59 @@ export function UiIcon({ name, size = 18, className = "" }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
       {name === "dashboard" && (
         <>
-          <rect x="3" y="3" width="7.5" height="9" rx="1.5" />
-          <rect x="13.5" y="3" width="7.5" height="5" rx="1.5" />
-          <rect x="13.5" y="11" width="7.5" height="10" rx="1.5" />
-          <rect x="3" y="15" width="7.5" height="6" rx="1.5" />
+          <rect width="7" height="9" x="3" y="3" rx="1" />
+          <rect width="7" height="5" x="14" y="3" rx="1" />
+          <rect width="7" height="9" x="14" y="12" rx="1" />
+          <rect width="7" height="5" x="3" y="16" rx="1" />
         </>
       )}
       {name === "create" && (
         <>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 8v8M8 12h8" />
+          <circle cx="12" cy="12" r="10" />
+          <path d="M8 12h8" />
+          <path d="M12 8v8" />
         </>
       )}
       {name === "history" && (
         <>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7v5l3.2 2" />
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l4 2" />
         </>
       )}
       {name === "accounts" && (
         <>
-          <circle cx="6" cy="12" r="2.6" />
-          <circle cx="18" cy="6" r="2.6" />
-          <circle cx="18" cy="18" r="2.6" />
-          <path d="m8.4 10.8 7.2-3.6M8.4 13.2l7.2 3.6" />
+          <circle cx="18" cy="5" r="3" />
+          <circle cx="6" cy="12" r="3" />
+          <circle cx="18" cy="19" r="3" />
+          <line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+          <line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+        </>
+      )}
+      {name === "sliders" && (
+        <>
+          <line x1="21" x2="14" y1="4" y2="4" />
+          <line x1="10" x2="3" y1="4" y2="4" />
+          <line x1="21" x2="12" y1="12" y2="12" />
+          <line x1="8" x2="3" y1="12" y2="12" />
+          <line x1="21" x2="16" y1="20" y2="20" />
+          <line x1="12" x2="3" y1="20" y2="20" />
+          <line x1="14" x2="14" y1="2" y2="6" />
+          <line x1="8" x2="8" y1="10" y2="14" />
+          <line x1="16" x2="16" y1="18" y2="22" />
         </>
       )}
       {name === "settings" && (
         <>
-          <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />
-          <circle cx="15" cy="6" r="2" />
-          <circle cx="9" cy="12" r="2" />
-          <circle cx="17" cy="18" r="2" />
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+          <circle cx="12" cy="12" r="3" />
         </>
       )}
       {name === "logout" && (
@@ -214,6 +228,19 @@ export function UiIcon({ name, size = 18, className = "" }) {
           <path d="M10 11v6M14 11v6" />
         </>
       )}
+      {name === "shield" && (
+        <>
+          <path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z" />
+          <path d="m9 12 2.2 2.2L15.5 10" />
+        </>
+      )}
+      {name === "sun" && (
+        <>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" />
+        </>
+      )}
+      {name === "moon" && <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />}
     </svg>
   );
 }
@@ -239,7 +266,7 @@ export function BrandSwatches({ text, inline = false }) {
         tokens.map((c, idx) => (
           <span
             key={`${c}-${idx}`}
-            className="w-7 h-7 rounded-[8px] shadow-[inset_0_0_0_1px_rgba(23,32,51,0.15),0_1px_2px_rgba(23,32,51,0.12)]"
+            className="w-7 h-7 rounded-[8px] shadow-[inset_0_0_0_1px_rgba(31,19,13,0.18),0_0_0_1px_rgba(201,160,74,0.35)]"
             style={{ background: c }}
             title={c}
           />

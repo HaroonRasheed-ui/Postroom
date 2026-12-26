@@ -51,6 +51,134 @@ def public_base_url() -> str | None:
     return None
 
 
+_NGROK_CACHE: dict[str, Any] = {"url": None, "fetched_at": 0.0}
+
+
+def detect_ngrok_https_url(*, force: bool = False) -> str | None:
+    """Poll http://127.0.0.1:4040/api/tunnels (cached 60s) when NGROK_AUTODETECT=1."""
+    import os
+    import time
+
+    if os.getenv("NGROK_AUTODETECT", "").strip().lower() not in ("1", "true", "yes"):
+        return None
+    now = time.monotonic()
+    if not force and (now - float(_NGROK_CACHE.get("fetched_at") or 0.0)) < 60.0:
+        return _NGROK_CACHE.get("url")
+    found: str | None = None
+    try:
+        resp = httpx.get("http://127.0.0.1:4040/api/tunnels", timeout=2.0)
+        if resp.status_code == 200:
+            for t in (resp.json() or {}).get("tunnels") or []:
+                pub = str(t.get("public_url") or "").strip().rstrip("/")
+                if pub.startswith("https://"):
+                    found = pub
+                    break
+    except Exception:
+        found = None
+    _NGROK_CACHE["url"] = found
+    _NGROK_CACHE["fetched_at"] = now
+    return found
+
+
+def active_media_url_source() -> dict[str, str | None]:
+    """Report which public media URL source is active (without touching PUBLIC_BASE_URL)."""
+    import os
+
+    backend = os.getenv("STORAGE_BACKEND", "local").strip().lower()
+    s3_base = os.getenv("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if backend == "s3" and s3_base.startswith("https://"):
+        return {"source": "s3", "base_url": s3_base}
+
+    media_base = os.getenv("PUBLIC_MEDIA_BASE_URL", "").strip().rstrip("/")
+    if media_base.startswith("https://"):
+        return {"source": "public_media_base_url", "base_url": media_base}
+
+    ngrok_url = detect_ngrok_https_url()
+    if ngrok_url:
+        return {"source": "ngrok", "base_url": ngrok_url}
+
+    pub_base = public_base_url()
+    if pub_base:
+        return {"source": "public_base_url", "base_url": pub_base}
+
+    return {"source": "none", "base_url": None}
+
+
+def _sign_media_token(media_key: str, exp: int) -> tuple[str, str]:
+    import base64
+    import hashlib
+    import hmac
+
+    payload = f"{media_key}|{exp}".encode("utf-8")
+    tok = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    key = _public_link_key() or b"dev-media-signing-key"
+    sig = hmac.new(key, tok.encode("ascii"), hashlib.sha256).hexdigest()
+    return tok, sig
+
+
+def verify_media_token(token: str, sig: str) -> str | None:
+    """Verify HMAC token for /api/media/public/{token}?sig=... and return media_key if valid."""
+    import base64
+    import hashlib
+    import hmac
+    import time
+
+    if not token or not sig:
+        return None
+    key = _public_link_key() or b"dev-media-signing-key"
+    expected = hmac.new(key, token.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, str(sig)):
+        return None
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        media_key, exp_s = decoded.rsplit("|", 1)
+        if int(exp_s) < int(time.time()):
+            return None
+        return media_key
+    except Exception:
+        return None
+
+
+def signed_public_media_key_url(media_key: str, *, ttl_seconds: int = 3600) -> str | None:
+    """Return a signed /api/media/public/{token} URL if a public base URL is active, else None."""
+    import time
+
+    src = active_media_url_source()
+    base = src.get("base_url")
+    if not base or src.get("source") == "none":
+        return None
+    if src.get("source") == "s3":
+        return f"{base}/{media_key.lstrip('/')}"
+    exp = int(time.time()) + max(300, int(ttl_seconds))
+    tok, sig = _sign_media_token(media_key, exp)
+    return f"{base}/api/media/public/{tok}?sig={sig}"
+
+
+def get_public_media_url(media_key: str, *, ttl_seconds: int = 24 * 3600) -> str:
+    """Resolve a publicly reachable HTTPS URL for ``media_key`` in strict priority order:
+    1. STORAGE_BACKEND=s3 + S3_PUBLIC_BASE_URL
+    2. PUBLIC_MEDIA_BASE_URL -> signed /api/media/public/{token}
+    3. NGROK_AUTODETECT=1 -> http://127.0.0.1:4040/api/tunnels -> signed /api/media/public/{token}
+    4. Fail fast with SocialPublishingError.
+    """
+    import time
+
+    src = active_media_url_source()
+    source = src["source"]
+    base = src["base_url"]
+    if source == "s3" and base:
+        clean_key = media_key.lstrip("/")
+        return f"{base}/{clean_key}"
+    if source in ("public_media_base_url", "ngrok", "public_base_url") and base:
+        exp = int(time.time()) + max(300, int(ttl_seconds))
+        tok, sig = _sign_media_token(media_key, exp)
+        return f"{base}/api/media/public/{tok}?sig={sig}"
+    raise SocialPublishingError(
+        "No public media URL source configured. Set S3_PUBLIC_BASE_URL, PUBLIC_MEDIA_BASE_URL, or NGROK_AUTODETECT=1."
+    )
+
+
 def _public_sig(job_id: int, company_id: int, exp: int) -> str:
     import hashlib
     import hmac
@@ -77,6 +205,34 @@ def verify_public_video_signature(job_id: int, company_id: int, exp: int, sig: s
     if not _public_link_key() or int(exp) < int(time.time()):
         return False
     return hmac.compare_digest(_public_sig(int(job_id), int(company_id), int(exp)), str(sig or ""))
+
+
+def _public_image_sig(draft_id: int, company_id: int, exp: int) -> str:
+    import hashlib
+    import hmac
+
+    key = _public_link_key() or b""
+    return hmac.new(key, f"pubimage:{draft_id}:{company_id}:{exp}".encode(), hashlib.sha256).hexdigest()
+
+
+def signed_public_image_url(draft_id: int, company_id: int, *, ttl_seconds: int = 3 * 3600) -> str | None:
+    """Short-lived, unguessable link to a draft's image. None if no public base URL or signing key is set."""
+    import time
+
+    base = public_base_url()
+    if not base or not _public_link_key():
+        return None
+    exp = int(time.time()) + max(300, int(ttl_seconds))
+    return f"{base}/api/media/public/{int(draft_id)}?exp={exp}&sig={_public_image_sig(int(draft_id), int(company_id), exp)}"
+
+
+def verify_public_image_signature(draft_id: int, company_id: int, exp: int, sig: str) -> bool:
+    import hmac
+    import time
+
+    if not _public_link_key() or int(exp) < int(time.time()):
+        return False
+    return hmac.compare_digest(_public_image_sig(int(draft_id), int(company_id), int(exp)), str(sig or ""))
 
 
 def resolve_public_job_video(job_id: int) -> Path | None:
@@ -112,39 +268,30 @@ def save_social_connection(
     acc_enc = encrypt_token(access_token.strip())
     ref_enc = encrypt_token(refresh_token.strip()) if refresh_token and refresh_token.strip() else None
 
+    acct_id = account_id.strip()
+    acct_name = account_name.strip()
+    scope_str = scopes.strip()
     with db.session() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO social_connections (
-                company_id, platform, account_id, account_name,
-                access_token_enc, refresh_token_enc, scopes, expires_at, refresh_expires_at,
-                status, status_message, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
-            ON CONFLICT(company_id, platform, account_id) DO UPDATE SET
-                account_name = excluded.account_name,
-                access_token_enc = excluded.access_token_enc,
-                refresh_token_enc = excluded.refresh_token_enc,
-                scopes = excluded.scopes,
-                expires_at = excluded.expires_at,
-                refresh_expires_at = excluded.refresh_expires_at,
-                status = 'connected',
-                status_message = NULL,
-                updated_at = excluded.updated_at
+            UPDATE social_connections
+            SET account_name = ?, access_token_enc = ?, refresh_token_enc = ?, scopes = ?,
+                expires_at = ?, refresh_expires_at = ?, status = 'connected', status_message = NULL, updated_at = ?
+            WHERE company_id = ? AND platform = ? AND account_id = ?
             """,
-            (
-                company_id,
-                platform,
-                account_id.strip(),
-                account_name.strip(),
-                acc_enc,
-                ref_enc,
-                scopes.strip(),
-                expires_at,
-                refresh_expires_at,
-                now,
-                now,
-            ),
+            (acct_name, acc_enc, ref_enc, scope_str, expires_at, refresh_expires_at, now, company_id, platform, acct_id),
         )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO social_connections (
+                    company_id, platform, account_id, account_name,
+                    access_token_enc, refresh_token_enc, scopes, expires_at, refresh_expires_at,
+                    status, status_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)
+                """,
+                (company_id, platform, acct_id, acct_name, acc_enc, ref_enc, scope_str, expires_at, refresh_expires_at, now, now),
+            )
     return {
         "company_id": company_id,
         "platform": platform,
@@ -188,6 +335,25 @@ def _get_platform_credentials(company_id: int, platform: str) -> tuple[str, str]
                 (encrypt_token(plaintext), _now_iso(), int(row["id"])),
             )
     return str(row["account_id"]), oauth.fresh_social_token(dict(row), plaintext)
+
+
+def get_tiktok_creator_info(company_id: int) -> dict[str, Any]:
+    """Fetch creator_info for the company's connected TikTok account (refreshing token if needed)."""
+    from video.social import apps as social_apps
+    from video.social.publishers import query_tiktok_creator_info
+
+    creds = _get_platform_credentials(company_id, "tiktok")
+    if creds is None:
+        raise SocialAuthError("TikTok is not connected. Open Social Accounts and click Connect.")
+    _, access_token = creds
+    creator = query_tiktok_creator_info(access_token)
+    cfg = social_apps.tiktok_settings()
+    return {
+        "ok": True,
+        "creator": creator,
+        "audited": bool(cfg["audited"]),
+        "env": str(cfg["env"]),
+    }
 
 
 def list_company_platforms(company_id: int) -> list[dict[str, Any]]:
@@ -326,6 +492,7 @@ def publish_video_to_platforms(
     title: str = "",
     public_video_url: str | None = None,
     idempotency_key: str | None = None,
+    platform_options: dict[str, Any] | None = None,
     publisher_factory: Callable[[str], Any] | None = None,
     probe_fn: Callable[[Path], ProbeResult] | None = None,
 ) -> list[dict[str, Any]]:
@@ -437,6 +604,55 @@ def publish_video_to_platforms(
                 )
                 continue
 
+            from video.social.x_router import publish_x_via_router, select_x_engine
+
+            if plat == "twitter_x" and select_x_engine(company_id) == "selenium":
+                r = publish_x_via_router(
+                    company_id=company_id,
+                    user_id=0,
+                    caption=caption,
+                    video_path=video_path,
+                    requested_engine="selenium",
+                    idempotency_key=clean_idem,
+                )
+                if r.get("ok"):
+                    with db.session() as conn:
+                        conn.execute(
+                            """
+                            UPDATE video_publications
+                            SET status = 'PUBLISHED', platform_post_id = ?, platform_post_url = ?,
+                                published_at = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (r.get("platform_post_id"), r.get("platform_post_url"), _now_iso(), _now_iso(), pub_id),
+                        )
+                    results.append(
+                        {
+                            "id": pub_id,
+                            "platform": plat,
+                            "engine": "selenium",
+                            "status": "PUBLISHED",
+                            "platform_post_id": r.get("platform_post_id"),
+                            "platform_post_url": r.get("platform_post_url"),
+                        }
+                    )
+                else:
+                    with db.session() as conn:
+                        conn.execute(
+                            "UPDATE video_publications SET status = 'FAILED', error_message = ?, updated_at = ? WHERE id = ?",
+                            (r.get("error_message"), _now_iso(), pub_id),
+                        )
+                    results.append(
+                        {
+                            "id": pub_id,
+                            "platform": plat,
+                            "engine": "selenium",
+                            "status": "FAILED",
+                            "error_message": r.get("error_message"),
+                        }
+                    )
+                continue
+
             cap = PLATFORM_CAPABILITIES[plat]
             creds_error = ""
             try:
@@ -473,11 +689,13 @@ def publish_video_to_platforms(
                     SocialPublishRequest(
                         platform=plat,
                         account_id=account_id,
+                        account_name=_account_name_for(company_id, plat),
                         access_token=access_token,
                         video_path=video_path,
                         caption=caption,
                         title=title,
                         public_video_url=public_video_url,
+                        extra=dict((platform_options or {}).get(plat) or {}),
                     )
                 )
                 all_warnings = list(compat.warnings) + list(pub_res.warnings)
@@ -514,8 +732,8 @@ def publish_video_to_platforms(
                 )
             except SocialPublishingError as exc:
                 final_status = "UNCONFIRMED" if exc.code == "unconfirmed" else "FAILED"
-                if isinstance(exc, SocialAuthError) and "(401)" in str(exc):
-                    # The platform says the token is no longer valid (revoked / password change).
+                if isinstance(exc, SocialAuthError):
+                    # The platform says the token is no longer valid (e.g. Meta error 190, 401, or 403).
                     from video.social.oauth import mark_platform_needs_reconnect
 
                     mark_platform_needs_reconnect(company_id, plat, str(exc))
@@ -575,4 +793,244 @@ def publish_video_to_platforms(
                 (restore_to, asset["id"], lock_until),
             )
 
+    for res in results:
+        _record_publication_safe(
+            company_id,
+            platform=str(res.get("platform") or ""),
+            status=str(res.get("status") or "FAILED").lower(),
+            video_job_id=job_id,
+            external_post_id=res.get("platform_post_id"),
+            external_url=res.get("platform_post_url"),
+            error_message=res.get("message") if str(res.get("status") or "").upper() != "PUBLISHED" else None,
+        )
+
     return results
+
+
+def _record_publication_safe(
+    company_id: int,
+    *,
+    platform: str,
+    status: str,
+    video_job_id: int | None = None,
+    draft_id: int | None = None,
+    caption: str = "",
+    external_post_id: str | None = None,
+    external_url: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    try:
+        ci = db.find_content_item_by_ref(company_id, video_job_id=video_job_id, draft_id=draft_id)
+        if not ci:
+            ci_id = db.create_content_item(
+                company_id,
+                kind="video" if video_job_id else "image",
+                title=(caption or f"Post ({platform})")[:500],
+                caption=caption,
+                settings_json=json.dumps(
+                    {k: v for k, v in (("video_job_id", video_job_id), ("draft_id", draft_id)) if v is not None}
+                )
+                or None,
+                status="published" if status == "published" else "failed",
+            )
+        else:
+            ci_id = int(ci["id"])
+            if status == "published":
+                db.update_content_item(ci_id, company_id, status="published")
+        pub_at = _now_iso() if status == "published" else None
+        db.record_publication(
+            company_id,
+            ci_id,
+            platform=platform,
+            status=status,
+            external_post_id=external_post_id,
+            external_url=external_url,
+            error_message=error_message,
+            published_at=pub_at,
+        )
+    except Exception:
+        logger.debug("Could not record publication row for %s", platform, exc_info=True)
+
+
+def publish_post_to_meta(
+    *,
+    company_id: int,
+    platform: str,
+    caption: str = "",
+    image_bytes: bytes | None = None,
+    public_image_url: str | None = None,
+) -> dict[str, Any]:
+    """Publish a text or image post to Facebook Page or Instagram via Meta Graph API.
+
+    Marks the connection as ``needs_reconnect`` if Meta rejects the token (e.g. error code 190).
+    """
+    from video.social.publishers import FacebookPageVideoPublisher, InstagramReelsPublisher
+
+    if platform not in ("facebook_page", "instagram_reels"):
+        raise SocialPublishingError(f"Unsupported Meta post platform: {platform}")
+    creds = _get_platform_credentials(company_id, platform)
+    if creds is None:
+        raise SocialAuthError(f"{platform} is not connected for this company.")
+    account_id, access_token = creds
+    try:
+        if platform == "facebook_page":
+            pub = FacebookPageVideoPublisher()
+            if image_bytes or public_image_url:
+                res = pub.publish_image(
+                    account_id,
+                    access_token,
+                    image_url=public_image_url,
+                    image_bytes=image_bytes,
+                    caption=caption,
+                )
+            else:
+                res = pub.publish_text(account_id, access_token, caption)
+        else:
+            pub_ig = InstagramReelsPublisher()
+            if not public_image_url:
+                raise SocialPublishingError(
+                    "Instagram requires a publicly accessible HTTPS image URL (set PUBLIC_BASE_URL)."
+                )
+            res = pub_ig.publish_image(
+                account_id,
+                access_token,
+                image_url=public_image_url,
+                caption=caption,
+            )
+    except SocialAuthError as exc:
+        from video.social.oauth import mark_platform_needs_reconnect
+
+        mark_platform_needs_reconnect(company_id, platform, str(exc))
+        raise
+    return {
+        "ok": True,
+        "platform": platform,
+        "status": res.status,
+        "platform_post_id": res.platform_post_id,
+        "platform_post_url": res.platform_post_url,
+    }
+
+
+def _account_name_for(company_id: int, platform: str) -> str:
+    with db.session() as conn:
+        row = conn.execute(
+            "SELECT account_name FROM social_connections WHERE company_id = ? AND platform = ?",
+            (int(company_id), platform),
+        ).fetchone()
+    return str(row["account_name"] or "") if row else ""
+
+
+def publish_post_to_x(
+    *,
+    company_id: int,
+    caption: str = "",
+    image_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Publish a text or image post to X (Twitter) via API v2, logging usage and mapping 401/402/429."""
+    from video.social.publishers import TwitterXVideoPublisher
+
+    creds = _get_platform_credentials(company_id, "twitter_x")
+    if creds is None:
+        raise SocialAuthError("X (Twitter) is not connected for this company.")
+    _account_id, access_token = creds
+    username = _account_name_for(company_id, "twitter_x")
+    pub = TwitterXVideoPublisher()
+    call_type = "x_image_post" if image_bytes else "x_text_post"
+    try:
+        if image_bytes:
+            res = pub.publish_image(access_token, image_bytes=image_bytes, text=caption, username=username)
+        else:
+            res = pub.publish_text(access_token, caption, username=username)
+    except SocialAuthError as exc:
+        from video.social.oauth import mark_platform_needs_reconnect
+
+        mark_platform_needs_reconnect(company_id, "twitter_x", str(exc))
+        raise
+    logger.info("X API call completed company_id=%s type=%s tweet_id=%s", company_id, call_type, res.platform_post_id)
+    return {
+        "ok": True,
+        "platform": "twitter_x",
+        "status": res.status,
+        "platform_post_id": res.platform_post_id,
+        "platform_post_url": res.platform_post_url,
+    }
+
+
+def _normalize_social_platform(name: str) -> str:
+    n = (name or "").strip().lower()
+    return {
+        "facebook": "facebook_page",
+        "facebook_page": "facebook_page",
+        "instagram": "instagram_reels",
+        "instagram_reels": "instagram_reels",
+        "x": "twitter_x",
+        "twitter": "twitter_x",
+        "twitter_x": "twitter_x",
+    }.get(n, n)
+
+
+def publish_post_to_platforms(
+    *,
+    company_id: int,
+    platforms: list[str],
+    caption: str = "",
+    image_bytes: bytes | None = None,
+    public_image_url: str | None = None,
+) -> dict[str, Any]:
+    """Publish a post to one or more platforms independently so one failure does not block others."""
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_plat in platforms:
+        plat = _normalize_social_platform(raw_plat)
+        if not plat or plat in seen:
+            continue
+        seen.add(plat)
+        try:
+            if plat in ("facebook_page", "instagram_reels"):
+                res = publish_post_to_meta(
+                    company_id=company_id,
+                    platform=plat,
+                    caption=caption,
+                    image_bytes=image_bytes,
+                    public_image_url=public_image_url,
+                )
+            elif plat == "twitter_x":
+                res = publish_post_to_x(
+                    company_id=company_id,
+                    caption=caption,
+                    image_bytes=image_bytes,
+                )
+            else:
+                res = {"ok": False, "platform": plat, "status": "FAILED", "message": f"Unsupported platform: {plat}"}
+            results.append(res)
+        except SocialAuthError as exc:
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            results.append(
+                {"ok": False, "platform": plat, "status": "FAILED", "needs_reconnect": True, "message": str(exc)}
+            )
+        except SocialPublishingError as exc:
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            results.append(
+                {
+                    "ok": False,
+                    "platform": plat,
+                    "status": "FAILED",
+                    "code": exc.code,
+                    "retryable": exc.retryable,
+                    "message": str(exc),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            results.append({"ok": False, "platform": plat, "status": "FAILED", "message": str(exc)})
+    for r in results:
+        if r.get("ok"):
+            _record_publication_safe(
+                company_id,
+                platform=str(r.get("platform") or ""),
+                status="published",
+                caption=caption,
+                external_post_id=r.get("platform_post_id"),
+                external_url=r.get("platform_post_url"),
+            )
+    return {"ok": any(r.get("ok") for r in results), "results": results}

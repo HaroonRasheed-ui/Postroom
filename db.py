@@ -199,7 +199,31 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def connect() -> sqlite3.Connection:
+_mssql_engines: dict[str, Any] = {}
+
+
+def is_mssql() -> bool:
+    from db_engine import is_mssql_url, resolve_database_url
+
+    return is_mssql_url(resolve_database_url())
+
+
+def _get_mssql_engine():
+    from db_engine import create_postroom_engine, resolve_database_url
+
+    url = resolve_database_url()
+    eng = _mssql_engines.get(url)
+    if eng is None:
+        eng = create_postroom_engine(url)
+        _mssql_engines[url] = eng
+    return eng
+
+
+def connect() -> Any:
+    if is_mssql():
+        from db_engine import MssqlCompatConnection
+
+        return MssqlCompatConnection(_get_mssql_engine())
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
@@ -257,11 +281,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(sql)
     _migrate_social(conn)
     _migrate_tenant_foundation(conn)
+    _migrate_v3_governance(conn)
+    _migrate_brand_kits(conn)
+    _migrate_phase1_3_tables(conn)
 
 
 def _add_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> set[str]:
     """Add missing columns; returns the names that were added."""
     existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if not existing:
+        return set()
     added: set[str] = set()
     for col, decl in columns.items():
         if col not in existing:
@@ -275,6 +304,7 @@ def _migrate_social(conn: sqlite3.Connection) -> None:
     # (lowest id) becomes the admin; on a new database the first company to register does (create_company).
     if "is_admin" in _add_columns(conn, "companies", {"is_admin": "INTEGER NOT NULL DEFAULT 0"}):
         conn.execute("UPDATE companies SET is_admin = 1 WHERE id = (SELECT MIN(id) FROM companies)")
+    _add_columns(conn, "companies", {"is_super_admin": "INTEGER NOT NULL DEFAULT 0"})
     # OAuth state now remembers which platform it belongs to, the PKCE verifier (encrypted), and where
     # to send the user afterwards.
     _add_columns(
@@ -302,7 +332,7 @@ def _migrate_social(conn: sqlite3.Connection) -> None:
     )
 
 
-def _company_from_row(row: sqlite3.Row | None, *, include_secret: bool = False) -> dict[str, Any] | None:
+def _company_from_row(row: Any, *, include_secret: bool = False) -> dict[str, Any] | None:
     if row is None:
         return None
     data = dict(row)
@@ -316,24 +346,42 @@ def create_company(
     email: str,
     password_hash: str,
     company_name: str,
-    what_they_do: str,
-    audience: str,
-    offer: str,
-    proof: str,
-    voice: str,
-    brand_colors: str,
-    website: str,
+    what_they_do: str = "",
+    audience: str = "",
+    offer: str = "",
+    proof: str = "",
+    voice: str = "",
+    brand_colors: str = "",
+    website: str = "",
+    username: str | None = None,
+    contact_number: str = "",
+    account_type: str = "company",
+    otp_verified: bool = True,
+    approval_status: str = "approved",
+    free_generation_enabled: bool = True,
+    created_by_admin_id: int | None = None,
+    is_admin: bool = False,
 ) -> dict[str, Any]:
+    now = _now()
+    uname = (username or "").strip().lower() or None
+    acct_type = (account_type or "company").strip().lower()
+    if acct_type not in ("individual", "company"):
+        acct_type = "company"
     with session() as conn:
         cur = conn.execute(
             """
             INSERT INTO companies (
-                email, password_hash, company_name, what_they_do, audience,
-                offer, proof, voice, brand_colors, website, created_at, is_admin
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                email, username, contact_number, account_type, password_hash, company_name,
+                what_they_do, audience, offer, proof, voice, brand_colors, website, created_at,
+                is_admin, otp_verified, otp_verified_at, approval_status, approved_at,
+                suspension_reason, free_generation_enabled, created_by_admin_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
             """,
             (
                 email,
+                uname,
+                (contact_number or "").strip(),
+                acct_type,
                 password_hash,
                 company_name,
                 what_they_do,
@@ -343,7 +391,14 @@ def create_company(
                 voice,
                 brand_colors,
                 website,
-                _now(),
+                now,
+                1 if is_admin else 0,
+                1 if otp_verified else 0,
+                now if otp_verified else None,
+                approval_status,
+                now if approval_status == "approved" else None,
+                1 if free_generation_enabled else 0,
+                created_by_admin_id,
             ),
         )
         company_id = int(cur.lastrowid)
@@ -409,8 +464,25 @@ def is_admin(company_id: int | None) -> bool:
     if not company_id:
         return False
     with session() as conn:
-        row = conn.execute("SELECT is_admin FROM companies WHERE id = ?", (int(company_id),)).fetchone()
-    return bool(row and row["is_admin"])
+        row = conn.execute("SELECT is_admin, is_super_admin FROM companies WHERE id = ?", (int(company_id),)).fetchone()
+    return bool(row and (row["is_admin"] or row["is_super_admin"]))
+
+
+def is_super_admin(company_id: int | None) -> bool:
+    if not company_id:
+        return False
+    with session() as conn:
+        row = conn.execute("SELECT is_super_admin FROM companies WHERE id = ?", (int(company_id),)).fetchone()
+    return bool(row and row["is_super_admin"])
+
+
+def set_company_admin_role(company_id: int, *, is_admin_flag: bool) -> dict[str, Any] | None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE companies SET is_admin = ? WHERE id = ?",
+            (1 if is_admin_flag else 0, int(company_id)),
+        )
+    return get_company(int(company_id))
 
 
 def update_company_password(company_id: int, password_hash: str) -> None:
@@ -592,38 +664,56 @@ def save_linkedin(
     refresh_expires_at: str | None = None,
     scopes: str | None = None,
 ) -> None:
+    enc_access = _encrypt_secret(access_token)
+    enc_refresh = _encrypt_secret(refresh_token) if refresh_token else None
     with session() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO linkedin_connections (
-                company_id, access_token, member_sub, display_name, email,
-                refresh_token, expires_at, refresh_expires_at, scopes, status, status_message
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL)
-            ON CONFLICT(company_id) DO UPDATE SET
-                access_token = excluded.access_token,
-                member_sub = excluded.member_sub,
-                display_name = excluded.display_name,
-                email = excluded.email,
-                refresh_token = excluded.refresh_token,
-                expires_at = excluded.expires_at,
-                refresh_expires_at = excluded.refresh_expires_at,
-                scopes = excluded.scopes,
+            UPDATE linkedin_connections
+            SET access_token = ?,
+                member_sub = ?,
+                display_name = ?,
+                email = ?,
+                refresh_token = ?,
+                expires_at = ?,
+                refresh_expires_at = ?,
+                scopes = ?,
                 status = 'connected',
                 status_message = NULL
+            WHERE company_id = ?
             """,
-            # Encrypted at rest (AES-256-GCM): a leaked app.db/backup no longer exposes live LinkedIn tokens.
             (
-                company_id,
-                _encrypt_secret(access_token),
+                enc_access,
                 member_sub,
                 display_name,
                 email,
-                _encrypt_secret(refresh_token) if refresh_token else None,
+                enc_refresh,
                 expires_at,
                 refresh_expires_at,
                 scopes,
+                company_id,
             ),
         )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO linkedin_connections (
+                    company_id, access_token, member_sub, display_name, email,
+                    refresh_token, expires_at, refresh_expires_at, scopes, status, status_message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL)
+                """,
+                (
+                    company_id,
+                    enc_access,
+                    member_sub,
+                    display_name,
+                    email,
+                    enc_refresh,
+                    expires_at,
+                    refresh_expires_at,
+                    scopes,
+                ),
+            )
 
 
 def update_linkedin_tokens(
@@ -705,35 +795,63 @@ def latest_draft(company_id: int) -> dict[str, Any] | None:
     return _draft_from_row(row)
 
 
-def list_drafts(company_id: int, limit: int = 25) -> list[dict[str, Any]]:
+def list_drafts(
+    company_id: int,
+    limit: int = 25,
+    *,
+    created_by: int | None = None,
+    since_iso: str | None = None,
+    include_deleted: bool = False,
+) -> list[dict[str, Any]]:
+    where = ["company_id = ?"]
+    if not include_deleted:
+        where.append("deleted_at IS NULL")
+    params: list[Any] = [company_id]
+    if created_by is not None:
+        where.append("created_by = ?")
+        params.append(int(created_by))
+    if since_iso:
+        where.append("created_at >= ?")
+        params.append(str(since_iso))
+    params.append(max(1, min(100, int(limit))))
     with session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM drafts
-            WHERE company_id = ?
+            WHERE {' AND '.join(where)}
             ORDER BY id DESC
             LIMIT ?
             """,
-            (company_id, max(1, min(100, int(limit)))),
+            params,
         ).fetchall()
     return [d for r in rows if (d := _draft_from_row(r)) is not None]
 
 
-def get_draft(draft_id: int, company_id: int) -> dict[str, Any] | None:
+def get_draft(
+    draft_id: int,
+    company_id: int,
+    *,
+    created_by: int | None = None,
+    include_deleted: bool = False,
+) -> dict[str, Any] | None:
+    sql = "SELECT * FROM drafts WHERE id = ? AND company_id = ?"
+    if not include_deleted:
+        sql += " AND deleted_at IS NULL"
+    params: list[Any] = [draft_id, company_id]
+    if created_by is not None:
+        sql += " AND created_by = ?"
+        params.append(int(created_by))
     with session() as conn:
-        row = conn.execute(
-            "SELECT * FROM drafts WHERE id = ? AND company_id = ?",
-            (draft_id, company_id),
-        ).fetchone()
+        row = conn.execute(sql, params).fetchone()
     return _draft_from_row(row)
 
 
 def delete_draft(draft_id: int, company_id: int) -> bool:
-    """Permanently delete a draft owned by the given company."""
+    """Soft-delete a draft for the user while keeping it visible to Super Admin."""
     with session() as conn:
         cur = conn.execute(
-            "DELETE FROM drafts WHERE id = ? AND company_id = ?",
-            (draft_id, company_id),
+            "UPDATE drafts SET deleted_at = ?, image_status = 'DELETED' WHERE id = ? AND company_id = ? AND deleted_at IS NULL",
+            (_now(), draft_id, company_id),
         )
     return cur.rowcount == 1
 
@@ -741,6 +859,7 @@ def delete_draft(draft_id: int, company_id: int) -> bool:
 def create_draft(
     *,
     company_id: int,
+    created_by: int | None = None,
     angle: str,
     provider: str,
     model: str,
@@ -755,13 +874,14 @@ def create_draft(
         cur = conn.execute(
             """
             INSERT INTO drafts (
-                company_id, angle, provider, model, captions_json, caption,
+                company_id, created_by, angle, provider, model, captions_json, caption,
                 alt_text, image_path, linkedin_post_id, created_at,
                 image_prompt, image_format, visual_style
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
             """,
             (
                 company_id,
+                created_by,
                 angle,
                 provider,
                 model,
@@ -1575,3 +1695,1441 @@ def resolve_effective_memory(
     for key, val in (generation_overrides or {}).items():
         merged[key] = val
     return merged
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Governance: Onboarding, OTP, Packages, Subscriptions, Audit & Usage
+# ---------------------------------------------------------------------------
+
+def _migrate_v3_governance(conn: sqlite3.Connection) -> None:
+    """Idempotent additive migration for SQLite test/legacy mode (PostroomDB uses Alembic)."""
+    added = _add_columns(
+        conn,
+        "companies",
+        {
+            "username": "TEXT",
+            "contact_number": "TEXT NOT NULL DEFAULT ''",
+            "account_type": "TEXT NOT NULL DEFAULT 'company'",
+            "otp_verified": "INTEGER NOT NULL DEFAULT 1",
+            "otp_verified_at": "TEXT",
+            "approval_status": "TEXT NOT NULL DEFAULT 'approved'",
+            "approved_by": "INTEGER",
+            "approved_at": "TEXT",
+            "suspension_reason": "TEXT NOT NULL DEFAULT ''",
+            "free_generation_enabled": "INTEGER NOT NULL DEFAULT 1",
+            "created_by_admin_id": "INTEGER",
+        },
+    )
+    if added:
+        # Grandfather existing accounts safely
+        conn.execute(
+            "UPDATE companies SET account_type = 'company', otp_verified = 1, "
+            "approval_status = 'approved', free_generation_enabled = 1 WHERE approval_status IS NULL OR approval_status = ''"
+        )
+    conn.executescript(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_username ON companies(username) WHERE username IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_companies_approval ON companies(approval_status, created_at);
+
+        CREATE TABLE IF NOT EXISTS otp_challenges (
+            id INTEGER PRIMARY KEY,
+            target TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            purpose TEXT NOT NULL DEFAULT 'signup',
+            code_hash TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            expires_at TEXT NOT NULL,
+            verified_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_otp_target_created ON otp_challenges(target, channel, created_at);
+
+        CREATE TABLE IF NOT EXISTS packages (
+            id INTEGER PRIMARY KEY,
+            code TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            max_platforms INTEGER NOT NULL DEFAULT 1,
+            duration_days INTEGER NOT NULL DEFAULT 30,
+            allow_free_generation INTEGER NOT NULL DEFAULT 1,
+            allow_paid_ai INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            package_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            starts_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            assigned_by INTEGER,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(id),
+            FOREIGN KEY (package_id) REFERENCES packages(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_subscriptions_company_status ON subscriptions(company_id, status, expires_at);
+
+        CREATE TABLE IF NOT EXISTS subscription_events (
+            id INTEGER PRIMARY KEY,
+            subscription_id INTEGER NOT NULL,
+            company_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            previous_expires_at TEXT,
+            new_expires_at TEXT,
+            actor_admin_id INTEGER,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (subscription_id) REFERENCES subscriptions(id),
+            FOREIGN KEY (company_id) REFERENCES companies(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_sub_events_company ON subscription_events(company_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS admin_notifications (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            message TEXT NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            resolved_by INTEGER,
+            resolved_at TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_admin_notif_unread ON admin_notifications(is_read, created_at);
+
+        CREATE TABLE IF NOT EXISTS admin_audit_logs (
+            id INTEGER PRIMARY KEY,
+            actor_admin_id INTEGER NOT NULL,
+            target_company_id INTEGER,
+            action TEXT NOT NULL,
+            before_json TEXT NOT NULL DEFAULT '{}',
+            after_json TEXT NOT NULL DEFAULT '{}',
+            ip_address TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (actor_admin_id) REFERENCES companies(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_actor_time ON admin_audit_logs(actor_admin_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_audit_target_time ON admin_audit_logs(target_company_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id INTEGER PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            resource_type TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            ref_id INTEGER,
+            estimated_cost_usd REAL NOT NULL DEFAULT 0,
+            actual_cost_usd REAL,
+            status TEXT NOT NULL DEFAULT 'completed',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_company_time ON usage_events(company_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS worker_control (
+            id INTEGER PRIMARY KEY,
+            video_worker_paused INTEGER NOT NULL DEFAULT 0,
+            paused_by TEXT NOT NULL DEFAULT '',
+            paused_at TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS video_job_submissions (
+            id INTEGER PRIMARY KEY,
+            job_id INTEGER NOT NULL,
+            scene_index INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            provider_request_id TEXT,
+            status TEXT NOT NULL,
+            local_asset_path TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (job_id) REFERENCES video_jobs(id)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_vjs_job_scene ON video_job_submissions(job_id, scene_index);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_vjs_idempotency ON video_job_submissions(idempotency_key);
+        """
+    )
+    now = _now()
+    if not conn.execute("SELECT 1 FROM worker_control WHERE id = 1").fetchone():
+        conn.execute(
+            "INSERT INTO worker_control (id, video_worker_paused, paused_by, paused_at, updated_at) VALUES (1, 0, '', NULL, ?)",
+            (now,),
+        )
+    for code, name, max_p, days, allow_free, allow_paid in (
+        ("starter", "Starter", 1, 30, 1, 0),
+        ("growth", "Growth", 3, 30, 1, 0),
+        ("enterprise", "Enterprise", 6, 365, 1, 1),
+    ):
+        if not conn.execute("SELECT 1 FROM packages WHERE code = ?", (code,)).fetchone():
+            conn.execute(
+                "INSERT INTO packages (code, name, max_platforms, duration_days, allow_free_generation, allow_paid_ai, is_active, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                (code, name, max_p, days, allow_free, allow_paid, now, now),
+            )
+
+
+def get_company_by_login(identifier: str) -> dict[str, Any] | None:
+    ident = (identifier or "").strip()
+    if not ident:
+        return None
+    with session() as conn:
+        row = conn.execute(
+            "SELECT * FROM companies WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)",
+            (ident, ident),
+        ).fetchone()
+    return _company_from_row(row, include_secret=True)
+
+
+def get_company_by_username(username: str) -> dict[str, Any] | None:
+    uname = (username or "").strip().lower()
+    if not uname:
+        return None
+    with session() as conn:
+        row = conn.execute("SELECT * FROM companies WHERE LOWER(username) = ?", (uname,)).fetchone()
+    return _company_from_row(row)
+
+
+def list_all_companies() -> list[dict[str, Any]]:
+    with session() as conn:
+        rows = conn.execute("SELECT * FROM companies ORDER BY id DESC").fetchall()
+    return [_company_from_row(r) for r in rows if r is not None]  # type: ignore[misc]
+
+
+def set_company_approval(
+    company_id: int,
+    *,
+    approval_status: str,
+    admin_id: int,
+    reason: str = "",
+) -> dict[str, Any] | None:
+    now = _now()
+    with session() as conn:
+        conn.execute(
+            "UPDATE companies SET approval_status = ?, approved_by = ?, approved_at = ?, suspension_reason = ? WHERE id = ?",
+            (approval_status, admin_id, now if approval_status == "approved" else None, reason, int(company_id)),
+        )
+    return get_company(company_id)
+
+
+def set_company_free_generation(company_id: int, enabled: bool) -> dict[str, Any] | None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE companies SET free_generation_enabled = ? WHERE id = ?",
+            (1 if enabled else 0, int(company_id)),
+        )
+    return get_company(company_id)
+
+
+def admin_update_company_fields(company_id: int, updates: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {
+        "company_name", "username", "contact_number", "account_type", "what_they_do",
+        "audience", "offer", "proof", "voice", "brand_colors", "website",
+        "approval_status", "suspension_reason", "free_generation_enabled", "is_admin",
+    }
+    cols = [(k, v) for k, v in updates.items() if k in allowed]
+    if not cols:
+        return get_company(company_id)
+    set_clause = ", ".join(f"{k} = ?" for k, _ in cols)
+    vals = [v for _, v in cols] + [int(company_id)]
+    with session() as conn:
+        conn.execute(f"UPDATE companies SET {set_clause} WHERE id = ?", vals)
+    return get_company(company_id)
+
+
+def list_packages(*, include_inactive: bool = False) -> list[dict[str, Any]]:
+    with session() as conn:
+        sql = "SELECT * FROM packages ORDER BY max_platforms ASC, id ASC" if include_inactive else "SELECT * FROM packages WHERE is_active = 1 ORDER BY max_platforms ASC, id ASC"
+        rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_package(package_id: int | None = None, *, code: str | None = None) -> dict[str, Any] | None:
+    with session() as conn:
+        if package_id is not None:
+            row = conn.execute("SELECT * FROM packages WHERE id = ?", (int(package_id),)).fetchone()
+        elif code:
+            row = conn.execute("SELECT * FROM packages WHERE code = ?", (code.strip().lower(),)).fetchone()
+        else:
+            return None
+    return dict(row) if row else None
+
+
+def create_or_update_package(
+    *,
+    code: str,
+    name: str,
+    max_platforms: int,
+    duration_days: int,
+    allow_free_generation: bool = True,
+    allow_paid_ai: bool = False,
+    is_active: bool = True,
+    package_id: int | None = None,
+) -> dict[str, Any]:
+    now = _now()
+    clean_code = code.strip().lower()
+    with session() as conn:
+        if package_id is not None:
+            conn.execute(
+                "UPDATE packages SET code=?, name=?, max_platforms=?, duration_days=?, allow_free_generation=?, allow_paid_ai=?, is_active=?, updated_at=? WHERE id=?",
+                (clean_code, name.strip(), int(max_platforms), int(duration_days), 1 if allow_free_generation else 0, 1 if allow_paid_ai else 0, 1 if is_active else 0, now, int(package_id)),
+            )
+            pid = int(package_id)
+        else:
+            cur = conn.execute(
+                "INSERT INTO packages (code, name, max_platforms, duration_days, allow_free_generation, allow_paid_ai, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean_code, name.strip(), int(max_platforms), int(duration_days), 1 if allow_free_generation else 0, 1 if allow_paid_ai else 0, 1 if is_active else 0, now, now),
+            )
+            pid = int(cur.lastrowid)
+    pkg = get_package(pid)
+    if not pkg:
+        raise RuntimeError("Package save failed")
+    return pkg
+
+
+def get_latest_subscription(company_id: int) -> dict[str, Any] | None:
+    top_sql = "SELECT TOP (1) s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC" if is_mssql() else "SELECT s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC LIMIT 1"
+    with session() as conn:
+        row = conn.execute(top_sql, (int(company_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def assign_or_renew_subscription(
+    *,
+    company_id: int,
+    package_id: int,
+    admin_id: int,
+    duration_days: int | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    """Assign a new subscription or renew an existing one atomically with subscription_events."""
+    from datetime import timedelta
+
+    pkg = get_package(package_id)
+    if not pkg:
+        raise ValueError("Package not found")
+    days = int(duration_days if duration_days is not None else pkg["duration_days"])
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    latest = get_latest_subscription(company_id)
+
+    with session() as conn:
+        if latest and int(latest["package_id"]) == int(package_id) and str(latest["status"]) in ("active", "expired", "suspended"):
+            prev_exp_raw = str(latest["expires_at"] or "")
+            try:
+                prev_dt = datetime.fromisoformat(prev_exp_raw.replace("Z", "+00:00"))
+                if prev_dt.tzinfo is None:
+                    prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                prev_dt = now_dt
+            base_dt = prev_dt if (str(latest["status"]) == "active" and prev_dt > now_dt) else now_dt
+            new_exp_iso = (base_dt + timedelta(days=days)).isoformat()
+            sub_id = int(latest["id"])
+            conn.execute(
+                "UPDATE subscriptions SET status = 'active', expires_at = ?, assigned_by = ?, notes = ?, updated_at = ? WHERE id = ?",
+                (new_exp_iso, admin_id, note, now_iso, sub_id),
+            )
+            conn.execute(
+                "INSERT INTO subscription_events (subscription_id, company_id, event_type, previous_expires_at, new_expires_at, actor_admin_id, note, created_at) VALUES (?, ?, 'renewed', ?, ?, ?, ?, ?)",
+                (sub_id, int(company_id), prev_exp_raw or None, new_exp_iso, admin_id, note, now_iso),
+            )
+        else:
+            # Supersede any prior active subscription cleanly
+            conn.execute(
+                "UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE company_id = ? AND status = 'active'",
+                (now_iso, int(company_id)),
+            )
+            new_exp_iso = (now_dt + timedelta(days=days)).isoformat()
+            cur = conn.execute(
+                "INSERT INTO subscriptions (company_id, package_id, status, starts_at, expires_at, assigned_by, notes, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)",
+                (int(company_id), int(package_id), now_iso, new_exp_iso, admin_id, note, now_iso, now_iso),
+            )
+            sub_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO subscription_events (subscription_id, company_id, event_type, previous_expires_at, new_expires_at, actor_admin_id, note, created_at) VALUES (?, ?, 'assigned', NULL, ?, ?, ?, ?)",
+                (sub_id, int(company_id), new_exp_iso, admin_id, note, now_iso),
+            )
+    sub = get_latest_subscription(company_id)
+    if not sub:
+        raise RuntimeError("Subscription save failed")
+    return sub
+
+
+def list_subscription_events(company_id: int | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
+    with session() as conn:
+        if company_id is not None:
+            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events WHERE company_id = ? ORDER BY id DESC" if is_mssql() else f"SELECT * FROM subscription_events WHERE company_id = ? ORDER BY id DESC LIMIT {int(limit)}"
+            rows = conn.execute(sql, (int(company_id),)).fetchall()
+        else:
+            sql = f"SELECT TOP ({int(limit)}) * FROM subscription_events ORDER BY id DESC" if is_mssql() else f"SELECT * FROM subscription_events ORDER BY id DESC LIMIT {int(limit)}"
+            rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_otp_challenge(*, target: str, channel: str, purpose: str, code_hash: str, expires_at: str, max_attempts: int = 5) -> int:
+    with session() as conn:
+        cur = conn.execute(
+            "INSERT INTO otp_challenges (target, channel, purpose, code_hash, attempts, max_attempts, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+            (target.strip().lower(), channel.strip().lower(), purpose.strip().lower(), code_hash, int(max_attempts), expires_at, _now()),
+        )
+        return int(cur.lastrowid)
+
+
+def count_recent_otp_sends(target: str, channel: str, since_iso: str) -> int:
+    with session() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM otp_challenges WHERE target = ? AND channel = ? AND created_at >= ?",
+            (target.strip().lower(), channel.strip().lower(), since_iso),
+        ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def get_latest_otp_challenge(target: str, channel: str, purpose: str = "signup") -> dict[str, Any] | None:
+    sql = (
+        "SELECT TOP (1) * FROM otp_challenges WHERE target = ? AND channel = ? AND purpose = ? AND verified_at IS NULL ORDER BY id DESC"
+        if is_mssql()
+        else "SELECT * FROM otp_challenges WHERE target = ? AND channel = ? AND purpose = ? AND verified_at IS NULL ORDER BY id DESC LIMIT 1"
+    )
+    with session() as conn:
+        row = conn.execute(sql, (target.strip().lower(), channel.strip().lower(), purpose.strip().lower())).fetchone()
+    return dict(row) if row else None
+
+
+def increment_otp_attempts(challenge_id: int) -> None:
+    with session() as conn:
+        conn.execute("UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?", (int(challenge_id),))
+
+
+def mark_otp_verified(challenge_id: int) -> None:
+    with session() as conn:
+        conn.execute("UPDATE otp_challenges SET verified_at = ? WHERE id = ?", (_now(), int(challenge_id)))
+
+
+def create_admin_notification(company_id: int, event_type: str, message: str) -> int:
+    with session() as conn:
+        cur = conn.execute(
+            "INSERT INTO admin_notifications (company_id, event_type, message, is_read, created_at) VALUES (?, ?, ?, 0, ?)",
+            (int(company_id), event_type, message, _now()),
+        )
+        return int(cur.lastrowid)
+
+
+def list_admin_notifications(*, unread_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+    where = "WHERE n.is_read = 0" if unread_only else ""
+    sql = (
+        f"SELECT TOP ({int(limit)}) n.*, c.email, c.company_name FROM admin_notifications n JOIN companies c ON n.company_id = c.id {where} ORDER BY n.id DESC"
+        if is_mssql()
+        else f"SELECT n.*, c.email, c.company_name FROM admin_notifications n JOIN companies c ON n.company_id = c.id {where} ORDER BY n.id DESC LIMIT {int(limit)}"
+    )
+    with session() as conn:
+        rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def mark_admin_notification_read(notif_id: int, admin_id: int) -> None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE admin_notifications SET is_read = 1, resolved_by = ?, resolved_at = ? WHERE id = ?",
+            (int(admin_id), _now(), int(notif_id)),
+        )
+
+
+def insert_admin_audit_log(
+    *,
+    actor_admin_id: int,
+    action: str,
+    target_company_id: int | None = None,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+    ip_address: str = "",
+) -> int:
+    """Append-only audit log writer (no update/delete helpers exist)."""
+    with session() as conn:
+        cur = conn.execute(
+            "INSERT INTO admin_audit_logs (actor_admin_id, target_company_id, action, before_json, after_json, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(actor_admin_id),
+                int(target_company_id) if target_company_id is not None else None,
+                action,
+                json.dumps(before or {}, ensure_ascii=False, default=str),
+                json.dumps(after or {}, ensure_ascii=False, default=str),
+                ip_address[:64],
+                _now(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def list_admin_audit_logs(*, limit: int = 100) -> list[dict[str, Any]]:
+    sql = (
+        f"SELECT TOP ({int(limit)}) l.*, a.email AS actor_email FROM admin_audit_logs l LEFT JOIN companies a ON l.actor_admin_id = a.id ORDER BY l.id DESC"
+        if is_mssql()
+        else f"SELECT l.*, a.email AS actor_email FROM admin_audit_logs l LEFT JOIN companies a ON l.actor_admin_id = a.id ORDER BY l.id DESC LIMIT {int(limit)}"
+    )
+    with session() as conn:
+        rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_usage_event(
+    *,
+    company_id: int,
+    resource_type: str,
+    provider: str,
+    model: str = "",
+    ref_id: int | None = None,
+    estimated_cost_usd: float = 0.0,
+    actual_cost_usd: float | None = None,
+    status: str = "completed",
+) -> int:
+    """Append-only usage event writer (no update/delete helpers exist)."""
+    with session() as conn:
+        cur = conn.execute(
+            "INSERT INTO usage_events (company_id, resource_type, provider, model, ref_id, estimated_cost_usd, actual_cost_usd, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (int(company_id), resource_type, provider, model, ref_id, float(estimated_cost_usd), actual_cost_usd, status, _now()),
+        )
+        return int(cur.lastrowid)
+
+
+def count_usage_events_since(company_id: int, *, resource_type: str | None = None, since_iso: str) -> int:
+    with session() as conn:
+        if resource_type:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM usage_events WHERE company_id = ? AND resource_type = ? AND created_at >= ?",
+                (int(company_id), resource_type, since_iso),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM usage_events WHERE company_id = ? AND created_at >= ?",
+                (int(company_id), since_iso),
+            ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def list_usage_events(*, company_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    with session() as conn:
+        if company_id is not None:
+            sql = f"SELECT TOP ({int(limit)}) * FROM usage_events WHERE company_id = ? ORDER BY id DESC" if is_mssql() else f"SELECT * FROM usage_events WHERE company_id = ? ORDER BY id DESC LIMIT {int(limit)}"
+            rows = conn.execute(sql, (int(company_id),)).fetchall()
+        else:
+            sql = f"SELECT TOP ({int(limit)}) u.*, c.email, c.company_name FROM usage_events u JOIN companies c ON u.company_id = c.id ORDER BY u.id DESC" if is_mssql() else f"SELECT u.*, c.email, c.company_name FROM usage_events u JOIN companies c ON u.company_id = c.id ORDER BY u.id DESC LIMIT {int(limit)}"
+            rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_distinct_connected_platforms(company_id: int) -> list[str]:
+    """Return sorted list of distinct connected social platform keys for ``company_id``."""
+    platforms: set[str] = set()
+    with session() as conn:
+        li = conn.execute(
+            "SELECT status FROM linkedin_connections WHERE company_id = ?",
+            (int(company_id),),
+        ).fetchone()
+        if li and (li["status"] or "connected") == "connected":
+            platforms.add("linkedin")
+        rows = conn.execute(
+            "SELECT DISTINCT LOWER(platform) AS p FROM social_connections WHERE company_id = ? AND COALESCE(status, 'connected') = 'connected'",
+            (int(company_id),),
+        ).fetchall()
+        for r in rows:
+            if r["p"]:
+                platforms.add(str(r["p"]))
+    return sorted(platforms)
+
+
+def _migrate_brand_kits(conn: sqlite3.Connection) -> None:
+    if is_mssql():
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brand_kits (
+            company_id INTEGER PRIMARY KEY,
+            display_name TEXT NOT NULL DEFAULT '',
+            logo_path TEXT,
+            logo_light_path TEXT,
+            logo_dark_path TEXT,
+            primary_colour TEXT NOT NULL DEFAULT '#16325C',
+            secondary_colour TEXT NOT NULL DEFAULT '#0F8B8D',
+            website TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            cta_text TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def get_brand_kit(company_id: int) -> dict[str, Any]:
+    """Return the tenant's brand kit, falling back to safe defaults from its company profile."""
+    with session() as conn:
+        try:
+            row = conn.execute(
+                "SELECT * FROM brand_kits WHERE company_id = ?",
+                (int(company_id),),
+            ).fetchone()
+        except Exception:  # noqa: BLE001 — table might not exist yet on fresh MSSQL before Alembic
+            row = None
+        if row is not None:
+            return dict(row)
+        comp = conn.execute(
+            "SELECT company_name, website, email, contact_number FROM companies WHERE id = ?",
+            (int(company_id),),
+        ).fetchone()
+        c = dict(comp) if comp else {}
+    return {
+        "company_id": int(company_id),
+        "display_name": str(c.get("company_name") or ""),
+        "logo_path": None,
+        "logo_light_path": None,
+        "logo_dark_path": None,
+        "primary_colour": "#16325C",
+        "secondary_colour": "#0F8B8D",
+        "website": str(c.get("website") or ""),
+        "email": str(c.get("email") or ""),
+        "phone": str(c.get("contact_number") or ""),
+        "cta_text": "",
+        "updated_at": "",
+    }
+
+
+def upsert_brand_kit(
+    company_id: int,
+    *,
+    display_name: str,
+    primary_colour: str,
+    secondary_colour: str,
+    website: str,
+    email: str,
+    phone: str,
+    cta_text: str,
+) -> dict[str, Any]:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with session() as conn:
+        cur = conn.execute(
+            """
+            UPDATE brand_kits
+            SET display_name = ?, primary_colour = ?, secondary_colour = ?,
+                website = ?, email = ?, phone = ?, cta_text = ?, updated_at = ?
+            WHERE company_id = ?
+            """,
+            (
+                display_name.strip(),
+                primary_colour.strip() or "#16325C",
+                secondary_colour.strip() or "#0F8B8D",
+                website.strip(),
+                email.strip(),
+                phone.strip(),
+                cta_text.strip(),
+                now,
+                int(company_id),
+            ),
+        )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO brand_kits (
+                    company_id, display_name, primary_colour, secondary_colour,
+                    website, email, phone, cta_text, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(company_id),
+                    display_name.strip(),
+                    primary_colour.strip() or "#16325C",
+                    secondary_colour.strip() or "#0F8B8D",
+                    website.strip(),
+                    email.strip(),
+                    phone.strip(),
+                    cta_text.strip(),
+                    now,
+                ),
+            )
+    return get_brand_kit(company_id)
+
+
+def update_brand_kit_logos(
+    company_id: int,
+    *,
+    logo_path: str,
+    logo_light_path: str,
+    logo_dark_path: str,
+) -> dict[str, Any]:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    existing = get_brand_kit(company_id)
+    with session() as conn:
+        cur = conn.execute(
+            """
+            UPDATE brand_kits
+            SET logo_path = ?, logo_light_path = ?, logo_dark_path = ?, updated_at = ?
+            WHERE company_id = ?
+            """,
+            (logo_path, logo_light_path, logo_dark_path, now, int(company_id)),
+        )
+        if cur.rowcount == 0:
+            conn.execute(
+                """
+                INSERT INTO brand_kits (
+                    company_id, display_name, logo_path, logo_light_path, logo_dark_path,
+                    primary_colour, secondary_colour, website, email, phone, cta_text, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(company_id),
+                    existing.get("display_name") or "",
+                    logo_path,
+                    logo_light_path,
+                    logo_dark_path,
+                    existing.get("primary_colour") or "#16325C",
+                    existing.get("secondary_colour") or "#0F8B8D",
+                    existing.get("website") or "",
+                    existing.get("email") or "",
+                    existing.get("phone") or "",
+                    existing.get("cta_text") or "",
+                    now,
+                ),
+            )
+    return get_brand_kit(company_id)
+
+
+def _migrate_phase1_3_tables(conn: sqlite3.Connection) -> None:
+    if is_mssql():
+        return
+    # Alembic is the source of truth: if alembic_version has already run, skip legacy SQLite DDL.
+    has_alembic = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+    ).fetchone()
+    if has_alembic:
+        ver = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+        if ver is not None:
+            return
+    _add_columns(
+        conn,
+        "companies",
+        {
+            "x_mode": "TEXT NOT NULL DEFAULT 'share'",
+            "allow_x_links": "INTEGER NOT NULL DEFAULT 1",
+            "retention_days": "INTEGER NOT NULL DEFAULT 0",
+            "is_internal": "INTEGER NOT NULL DEFAULT 0",
+        },
+    )
+    for tbl in ("drafts", "video_jobs", "video_publications"):
+        _add_columns(conn, tbl, {"created_by": "INTEGER"})
+    for tbl in ("drafts", "video_jobs"):
+        _add_columns(conn, tbl, {"deleted_at": "TEXT"})
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER,
+            name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            must_change_password INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            failed_logins INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            deleted_at TEXT,
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE SET NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_company ON users(company_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS content_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            created_by INTEGER,
+            deleted_at TEXT,
+            kind TEXT NOT NULL DEFAULT 'video',
+            title TEXT NOT NULL DEFAULT '',
+            caption TEXT NOT NULL DEFAULT '',
+            caption_variants_json TEXT,
+            scene_plan_json TEXT,
+            settings_json TEXT,
+            media_key TEXT,
+            thumbnail_key TEXT,
+            content_type TEXT,
+            size_bytes INTEGER,
+            duration_seconds REAL,
+            width INTEGER,
+            height INTEGER,
+            sha256 TEXT,
+            status TEXT NOT NULL DEFAULT 'draft',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ci_company_created ON content_items(company_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ci_status ON content_items(status)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS publications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            content_item_id INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            account_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'queued',
+            external_post_id TEXT,
+            external_url TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            scheduled_at TEXT,
+            published_at TEXT,
+            created_at TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+            FOREIGN KEY (content_item_id) REFERENCES content_items(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pub_company_created ON publications(company_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pub_platform_status ON publications(platform, status)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS background_jobs (
+            id TEXT PRIMARY KEY,
+            company_id INTEGER NOT NULL,
+            job_type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            progress_pct INTEGER NOT NULL DEFAULT 0,
+            current_step TEXT NOT NULL DEFAULT '',
+            payload_json TEXT,
+            result_json TEXT,
+            logs_json TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bgj_company_status ON background_jobs(company_id, status)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_id INTEGER,
+            actor_email TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            target_type TEXT NOT NULL DEFAULT '',
+            target_id TEXT NOT NULL DEFAULT '',
+            company_id INTEGER,
+            ip_address TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            details_json TEXT,
+            created_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_company_created ON audit_logs(company_id, created_at)")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def create_content_item(
+    company_id: int,
+    *,
+    created_by: int | None = None,
+    kind: str = "video",
+    title: str = "",
+    caption: str = "",
+    caption_variants_json: str | None = None,
+    scene_plan_json: str | None = None,
+    settings_json: str | None = None,
+    media_key: str | None = None,
+    thumbnail_key: str | None = None,
+    content_type: str | None = None,
+    size_bytes: int | None = None,
+    duration_seconds: float | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    sha256: str | None = None,
+    status: str = "draft",
+) -> int:
+    now = _now_iso()
+    with session() as conn:
+        if is_mssql():
+            row = conn.execute(
+                """
+                INSERT INTO content_items (
+                    company_id, created_by, kind, title, caption, caption_variants_json,
+                    scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
+                    size_bytes, duration_seconds, width, height, sha256, status, created_at, updated_at
+                )
+                OUTPUT INSERTED.id
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(company_id), created_by, kind, title, caption, caption_variants_json,
+                    scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
+                    size_bytes, duration_seconds, width, height, sha256, status, now, now,
+                ),
+            ).fetchone()
+            return int(row[0])
+        cur = conn.execute(
+            """
+            INSERT INTO content_items (
+                company_id, created_by, kind, title, caption, caption_variants_json,
+                scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
+                size_bytes, duration_seconds, width, height, sha256, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(company_id), created_by, kind, title, caption, caption_variants_json,
+                scene_plan_json, settings_json, media_key, thumbnail_key, content_type,
+                size_bytes, duration_seconds, width, height, sha256, status, now, now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def update_content_item(item_id: int, company_id: int, **fields: Any) -> None:
+    if not fields:
+        return
+    allowed = {
+        "title", "caption", "caption_variants_json", "scene_plan_json", "settings_json",
+        "media_key", "thumbnail_key", "content_type", "size_bytes", "duration_seconds",
+        "width", "height", "sha256", "status",
+    }
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return
+    updates["updated_at"] = _now_iso()
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [int(item_id), int(company_id)]
+    with session() as conn:
+        conn.execute(f"UPDATE content_items SET {cols} WHERE id = ? AND company_id = ?", vals)
+
+
+def get_content_item(item_id: int, company_id: int | None = None) -> dict[str, Any] | None:
+    with session() as conn:
+        if company_id is not None:
+            row = conn.execute(
+                "SELECT * FROM content_items WHERE id = ? AND company_id = ?",
+                (int(item_id), int(company_id)),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM content_items WHERE id = ?", (int(item_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def record_publication(
+    company_id: int,
+    content_item_id: int,
+    *,
+    platform: str,
+    account_id: str = "",
+    status: str = "queued",
+    external_post_id: str | None = None,
+    external_url: str | None = None,
+    error_code: str | None = None,
+    error_message: str | None = None,
+    scheduled_at: str | None = None,
+    published_at: str | None = None,
+) -> int:
+    now = _now_iso()
+    with session() as conn:
+        if is_mssql():
+            row = conn.execute(
+                """
+                INSERT INTO publications (
+                    company_id, content_item_id, platform, account_id, status,
+                    external_post_id, external_url, error_code, error_message,
+                    scheduled_at, published_at, created_at
+                )
+                OUTPUT INSERTED.id
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(company_id), int(content_item_id), platform, account_id, status,
+                    external_post_id, external_url, error_code, error_message,
+                    scheduled_at, published_at, now,
+                ),
+            ).fetchone()
+            return int(row[0])
+        cur = conn.execute(
+            """
+            INSERT INTO publications (
+                company_id, content_item_id, platform, account_id, status,
+                external_post_id, external_url, error_code, error_message,
+                scheduled_at, published_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(company_id), int(content_item_id), platform, account_id, status,
+                external_post_id, external_url, error_code, error_message,
+                scheduled_at, published_at, now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def update_publication(pub_id: int, company_id: int, **fields: Any) -> None:
+    allowed = {
+        "status", "external_post_id", "external_url", "error_code",
+        "error_message", "scheduled_at", "published_at",
+    }
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [int(pub_id), int(company_id)]
+    with session() as conn:
+        conn.execute(f"UPDATE publications SET {cols} WHERE id = ? AND company_id = ?", vals)
+
+
+def list_publications_for_item(content_item_id: int, company_id: int | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        if company_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM publications WHERE content_item_id = ? AND company_id = ? ORDER BY id DESC",
+                (int(content_item_id), int(company_id)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM publications WHERE content_item_id = ? ORDER BY id DESC",
+                (int(content_item_id),),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_content_history(
+    company_id: int | None,
+    *,
+    page: int = 1,
+    per_page: int = 25,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    days: int | None = None,
+    platform: str | None = None,
+    status: str | None = None,
+    created_by: int | None = None,
+    q: str | None = None,
+    include_deleted: bool = False,
+) -> dict[str, Any]:
+    from datetime import timedelta
+
+    page = max(1, int(page))
+    per_page = max(1, min(100, int(per_page)))
+    where = ["1=1"]
+    if not include_deleted:
+        where.append("ci.deleted_at IS NULL")
+    params: list[Any] = []
+    if company_id is not None:
+        where.append("ci.company_id = ?")
+        params.append(int(company_id))
+    if days is not None and int(days) > 0 and not date_from:
+        date_from = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat(timespec="seconds")
+    if date_from:
+        where.append("ci.created_at >= ?")
+        params.append(str(date_from))
+    if date_to:
+        where.append("ci.created_at <= ?")
+        params.append(str(date_to))
+    if status:
+        where.append("ci.status = ?")
+        params.append(str(status))
+    if created_by is not None:
+        where.append("ci.created_by = ?")
+        params.append(int(created_by))
+    if platform and platform != "all":
+        where.append(
+            "EXISTS (SELECT 1 FROM publications p WHERE p.content_item_id = ci.id AND LOWER(p.platform) = LOWER(?))"
+        )
+        params.append(str(platform))
+    if q:
+        where.append("(LOWER(ci.title) LIKE ? OR LOWER(ci.caption) LIKE ?)")
+        like = f"%{q.strip().lower()}%"
+        params.extend([like, like])
+
+    where_sql = " AND ".join(where)
+    offset = (page - 1) * per_page
+
+    with session() as conn:
+        total_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM content_items ci WHERE {where_sql}", params).fetchone()
+        total = int(total_row["cnt"]) if total_row else 0
+        if is_mssql():
+            sql = (
+                f"SELECT ci.* FROM content_items ci WHERE {where_sql} "
+                f"ORDER BY ci.created_at DESC, ci.id DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+            )
+            rows = conn.execute(sql, params + [offset, per_page]).fetchall()
+        else:
+            sql = (
+                f"SELECT ci.* FROM content_items ci WHERE {where_sql} "
+                f"ORDER BY ci.created_at DESC, ci.id DESC LIMIT ? OFFSET ?"
+            )
+            rows = conn.execute(sql, params + [per_page, offset]).fetchall()
+        items = [dict(r) for r in rows]
+        for item in items:
+            pubs = conn.execute(
+                "SELECT * FROM publications WHERE content_item_id = ? ORDER BY id DESC",
+                (int(item["id"]),),
+            ).fetchall()
+            item["publications"] = [dict(p) for p in pubs]
+
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+    }
+
+
+def create_or_update_bg_job(
+    job_id: str,
+    company_id: int,
+    *,
+    job_type: str = "generic",
+    status: str = "queued",
+    progress_pct: int = 0,
+    current_step: str = "",
+    payload_json: str | None = None,
+    result_json: str | None = None,
+    logs_json: str | None = None,
+    error_message: str | None = None,
+) -> dict[str, Any]:
+    now = _now_iso()
+    with session() as conn:
+        existing = conn.execute("SELECT id FROM background_jobs WHERE id = ?", (str(job_id),)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = ?, progress_pct = ?, current_step = ?,
+                    result_json = COALESCE(?, result_json),
+                    logs_json = COALESCE(?, logs_json),
+                    error_message = ?, updated_at = ?
+                WHERE id = ? AND company_id = ?
+                """,
+                (
+                    status, int(progress_pct), current_step, result_json, logs_json,
+                    error_message, now, str(job_id), int(company_id),
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO background_jobs (
+                    id, company_id, job_type, status, progress_pct, current_step,
+                    payload_json, result_json, logs_json, error_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(job_id), int(company_id), job_type, status, int(progress_pct), current_step,
+                    payload_json, result_json, logs_json, error_message, now, now,
+                ),
+            )
+    return get_bg_job(job_id, company_id=company_id) or {}
+
+
+def get_bg_job(job_id: str, company_id: int | None = None) -> dict[str, Any] | None:
+    with session() as conn:
+        if company_id is not None:
+            row = conn.execute(
+                "SELECT * FROM background_jobs WHERE id = ? AND company_id = ?",
+                (str(job_id), int(company_id)),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM background_jobs WHERE id = ?", (str(job_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def record_audit_log(
+    *,
+    actor_id: int | None = None,
+    actor_email: str = "",
+    action: str,
+    target_type: str = "",
+    target_id: str = "",
+    company_id: int | None = None,
+    ip_address: str = "",
+    user_agent: str = "",
+    details_json: str | None = None,
+) -> int:
+    now = _now_iso()
+    with session() as conn:
+        if is_mssql():
+            row = conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    actor_id, actor_email, action, target_type, target_id,
+                    company_id, ip_address, user_agent, details_json, created_at
+                )
+                OUTPUT INSERTED.id
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    actor_id, actor_email, action, target_type, str(target_id),
+                    company_id, ip_address, user_agent[:500], details_json, now,
+                ),
+            ).fetchone()
+            return int(row[0])
+        cur = conn.execute(
+            """
+            INSERT INTO audit_logs (
+                actor_id, actor_email, action, target_type, target_id,
+                company_id, ip_address, user_agent, details_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                actor_id, actor_email, action, target_type, str(target_id),
+                company_id, ip_address, user_agent[:500], details_json, now,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def list_audit_logs(
+    *,
+    company_id: int | None = None,
+    action: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    where = ["1=1"]
+    params: list[Any] = []
+    if company_id is not None:
+        where.append("company_id = ?")
+        params.append(int(company_id))
+    if action:
+        where.append("action = ?")
+        params.append(str(action))
+    where_sql = " AND ".join(where)
+    with session() as conn:
+        if is_mssql():
+            sql = f"SELECT TOP ({int(limit)}) * FROM audit_logs WHERE {where_sql} ORDER BY id DESC"
+        else:
+            sql = f"SELECT * FROM audit_logs WHERE {where_sql} ORDER BY id DESC LIMIT {int(limit)}"
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    norm = (email or "").strip().lower()
+    if not norm:
+        return None
+    with session() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE LOWER(email) = ? AND deleted_at IS NULL",
+            (norm,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_id(user_id: int) -> dict[str, Any] | None:
+    with session() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE id = ? AND deleted_at IS NULL",
+            (int(user_id),),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_user(
+    *,
+    company_id: int | None,
+    name: str,
+    email: str,
+    password_hash: str,
+    role: str = "member",
+    must_change_password: bool = False,
+) -> dict[str, Any]:
+    now = _now_iso()
+    norm_email = (email or "").strip().lower()
+    with session() as conn:
+        if is_mssql():
+            row = conn.execute(
+                """
+                INSERT INTO users (
+                    company_id, name, email, password_hash, role,
+                    must_change_password, is_active, failed_logins, created_at, updated_at
+                )
+                OUTPUT INSERTED.id
+                VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+                """,
+                (company_id, name, norm_email, password_hash, role, 1 if must_change_password else 0, now, now),
+            ).fetchone()
+            uid = int(row[0])
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO users (
+                    company_id, name, email, password_hash, role,
+                    must_change_password, is_active, failed_logins, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+                """,
+                (company_id, name, norm_email, password_hash, role, 1 if must_change_password else 0, now, now),
+            )
+            uid = int(cur.lastrowid)
+    return get_user_by_id(uid) or {}
+
+
+def update_user_login_state(user_id: int, *, failed_logins: int | None = None, locked_until: str | None = None, clear_lock: bool = False) -> None:
+    now = _now_iso()
+    with session() as conn:
+        if clear_lock:
+            conn.execute(
+                "UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
+                (now, int(user_id)),
+            )
+        elif failed_logins is not None:
+            conn.execute(
+                "UPDATE users SET failed_logins = ?, locked_until = ?, updated_at = ? WHERE id = ?",
+                (int(failed_logins), locked_until, now, int(user_id)),
+            )
+
+
+def list_users_for_company(company_id: int | None = None) -> list[dict[str, Any]]:
+    with session() as conn:
+        if company_id is not None:
+            rows = conn.execute(
+                "SELECT id, company_id, name, email, role, must_change_password, is_active, failed_logins, locked_until, created_at, updated_at FROM users WHERE company_id = ? AND deleted_at IS NULL ORDER BY id DESC",
+                (int(company_id),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, company_id, name, email, role, must_change_password, is_active, failed_logins, locked_until, created_at, updated_at FROM users WHERE deleted_at IS NULL ORDER BY id DESC"
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def soft_delete_user(user_id: int) -> None:
+    now = _now_iso()
+    with session() as conn:
+        conn.execute(
+            "UPDATE users SET deleted_at = ?, is_active = 0, updated_at = ? WHERE id = ?",
+            (now, now, int(user_id)),
+        )
+
+
+def get_company_x_mode(company_id: int) -> dict[str, Any]:
+    with session() as conn:
+        row = conn.execute(
+            "SELECT x_mode, allow_x_links FROM companies WHERE id = ?",
+            (int(company_id),),
+        ).fetchone()
+    if not row:
+        return {"x_mode": "share", "allow_x_links": True}
+    return {
+        "x_mode": (row["x_mode"] or "share"),
+        "allow_x_links": bool(row["allow_x_links"]) if row["allow_x_links"] is not None else True,
+    }
+
+
+def set_company_x_mode(company_id: int, x_mode: str, allow_x_links: bool | None = None) -> dict[str, Any]:
+    raw = str(x_mode or "").strip().lower()
+    mode = raw if raw in ("share", "api", "selenium") else "share"
+    with session() as conn:
+        if allow_x_links is not None:
+            conn.execute(
+                "UPDATE companies SET x_mode = ?, allow_x_links = ? WHERE id = ?",
+                (mode, 1 if allow_x_links else 0, int(company_id)),
+            )
+        else:
+            conn.execute(
+                "UPDATE companies SET x_mode = ? WHERE id = ?",
+                (mode, int(company_id)),
+            )
+    return get_company_x_mode(company_id)
+
+
+def find_content_item_by_ref(
+    company_id: int,
+    *,
+    video_job_id: int | None = None,
+    draft_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Find a content_items row linked via settings_json to a video_job_id or draft_id."""
+    if video_job_id is None and draft_id is None:
+        return None
+    with session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM content_items WHERE company_id = ? ORDER BY id DESC",
+            (int(company_id),),
+        ).fetchall()
+    for r in rows:
+        d = dict(r)
+        raw = d.get("settings_json") or ""
+        if not raw:
+            continue
+        try:
+            meta = json.loads(raw)
+        except Exception:
+            continue
+        if video_job_id is not None and meta.get("video_job_id") == int(video_job_id):
+            return d
+        if draft_id is not None and meta.get("draft_id") == int(draft_id):
+            return d
+    return None
+
+
+def update_user_password(user_id: int, password_hash: str, *, clear_must_change: bool = True) -> None:
+    now = _now_iso()
+    with session() as conn:
+        if clear_must_change:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
+                (password_hash, now, int(user_id)),
+            )
+        else:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (password_hash, now, int(user_id)),
+            )
+
+
+def update_user_fields(
+    user_id: int,
+    *,
+    name: str | None = None,
+    role: str | None = None,
+    is_active: bool | None = None,
+    company_id: int | None = None,
+    must_change_password: bool | None = None,
+) -> dict[str, Any] | None:
+    updates: dict[str, Any] = {}
+    if name is not None:
+        updates["name"] = name.strip()
+    if role is not None:
+        updates["role"] = role.strip().lower()
+    if is_active is not None:
+        updates["is_active"] = 1 if is_active else 0
+    if company_id is not None:
+        updates["company_id"] = int(company_id)
+    if must_change_password is not None:
+        updates["must_change_password"] = 1 if must_change_password else 0
+    if not updates:
+        return get_user_by_id(user_id)
+    updates["updated_at"] = _now_iso()
+    cols = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [int(user_id)]
+    with session() as conn:
+        conn.execute(f"UPDATE users SET {cols} WHERE id = ?", vals)
+    return get_user_by_id(user_id)
+
+

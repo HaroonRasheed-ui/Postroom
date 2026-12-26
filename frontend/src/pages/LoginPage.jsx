@@ -17,10 +17,13 @@ import {
 export default function LoginPage() {
   useDocumentTitle("Log in");
   const navigate = useNavigate();
-  const { flash, showFlash, clearFlash, applyServerPayload } = useAuth();
+  const { flash, showFlash, clearFlash, applyServerPayload, refreshMe, lastLogoUrl, themeMode, toggleThemeMode } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [mustChangePw, setMustChangePw] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -31,6 +34,11 @@ export default function LoginPage() {
       const { resp, data, ok } = await apiPost("/api/auth/login", { email, password });
       if (!ok) {
         showFlash(apiError(resp, data, "That email and password do not match."), "error");
+        return;
+      }
+      if (data.must_change_password) {
+        setMustChangePw(true);
+        showFlash("You must change your temporary password before continuing.", "info");
         return;
       }
       applyServerPayload(data);
@@ -50,6 +58,9 @@ export default function LoginPage() {
   return (
     <main className={AUTH_LAYOUT_CLS}>
       <AuthBrand
+        compact
+        showLogo={false}
+        customLogoUrl={lastLogoUrl}
         label="About Postroom"
         title="On-brand posts and videos, ready when your team is."
         description="Postroom writes the caption, designs the image or produces the video in your company's voice and colours, then publishes once you approve it."
@@ -66,18 +77,82 @@ export default function LoginPage() {
         </AuthPoint>
       </AuthBrand>
 
-      <section className={AUTH_MAIN_CLS}>
+      <section className={`${AUTH_MAIN_CLS} relative`}>
+        <button
+          type="button"
+          onClick={toggleThemeMode}
+          className="absolute right-4 top-4 z-10 rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold text-ink shadow-sm hover:bg-surface-2"
+        >
+          {themeMode === "dark" ? "☀️ Light" : "🌙 Dark"}
+        </button>
         <div className={AUTH_CARD_CLS}>
-          <h2 className="text-[1.875rem] font-semibold tracking-tight mb-1 text-brand-text">
+          <h2 className="text-3xl font-semibold tracking-tight mb-1 text-brand-text">
             Log in
           </h2>
-          <p className={`${HINT_CLS} mb-6 text-[0.9375rem]`}>Sign in to your company workspace.</p>
+          <p className={`${HINT_CLS} mb-6 text-[0.9375rem]`}>Sign in to your workspace.</p>
           <FlashBanner flash={flash} />
+          {mustChangePw ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (submitting) return;
+                clearFlash();
+                setSubmitting(true);
+                try {
+                  const { resp, data, ok } = await apiPost("/api/auth/force-change-password", {
+                    current_password: password,
+                    new_password: newPassword,
+                    confirm_password: confirmPassword,
+                  });
+                  if (!ok) {
+                    showFlash(apiError(resp, data, "Could not update password."), "error");
+                    return;
+                  }
+                  setMustChangePw(false);
+                  await refreshMe();
+                  navigate(data.redirect_to || "/admin", { replace: true });
+                } catch {
+                  showFlash("Can't reach the server.", "error");
+                } finally {
+                  setSubmitting(false);
+                }
+              }}
+              className="gap-4"
+            >
+              <label>
+                New password (min 8 characters)
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </label>
+              <label>
+                Confirm new password
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+              </label>
+              <button
+                type="submit"
+                className={`${BTN_PRIMARY} w-full min-h-[2.875rem] mt-1`}
+                disabled={submitting}
+              >
+                {submitting ? "Updating…" : "Update password & continue"}
+              </button>
+            </form>
+          ) : (
           <form onSubmit={handleSubmit} className="gap-4">
             <label>
-              Work email
+              Email or username
               <input
-                type="email"
+                type="text"
                 name="email"
                 autoComplete="username"
                 required
@@ -107,8 +182,9 @@ export default function LoginPage() {
               {submitting ? "Logging in…" : "Log in"}
             </button>
           </form>
+          )}
           <p className="text-muted leading-normal mt-5 mb-0 text-[0.9375rem]">
-            New to Postroom? <Link to="/register">Register your company</Link>
+            New to Postroom? <Link to="/register">Sign up</Link>
           </p>
         </div>
       </section>

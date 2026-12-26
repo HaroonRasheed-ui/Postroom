@@ -98,6 +98,12 @@ export default function HistoryPage() {
   const [mediaTab, setMediaTab] = useState("all");
   const [confirmKey, setConfirmKey] = useState("");
   const [deletingKey, setDeletingKey] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [page, setPage] = useState(1);
+  const perPage = 25;
 
   useEffect(() => {
     let active = true;
@@ -167,9 +173,35 @@ export default function HistoryPage() {
   }, [allItems, selectedPlatform]);
 
   const visibleItems = useMemo(() => {
-    if (mediaTab === "all") return platformItems;
-    return platformItems.filter((item) => item.kind === mediaTab);
-  }, [platformItems, mediaTab]);
+    let list = mediaTab === "all" ? platformItems : platformItems.filter((item) => item.kind === mediaTab);
+    if (statusFilter !== "all") {
+      list = list.filter((item) => {
+        const s = String(item.data.status || item.data.image_status || "").toLowerCase();
+        return s === statusFilter.toLowerCase();
+      });
+    }
+    if (dateFrom) {
+      list = list.filter((item) => String(item.createdAt || "").slice(0, 10) >= dateFrom);
+    }
+    if (dateTo) {
+      list = list.filter((item) => String(item.createdAt || "").slice(0, 10) <= dateTo);
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      list = list.filter((item) => {
+        const txt = `${item.data.caption || ""} ${item.data.title || ""} ${item.data.prompt || ""}`.toLowerCase();
+        return txt.includes(q);
+      });
+    }
+    return list;
+  }, [platformItems, mediaTab, statusFilter, dateFrom, dateTo, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleItems.length / perPage));
+  const safePage = Math.min(page, totalPages);
+  const pagedItems = useMemo(() => {
+    const start = (safePage - 1) * perPage;
+    return visibleItems.slice(start, start + perPage);
+  }, [visibleItems, safePage]);
 
   const currentPlatformMeta =
     SOCIAL_PLATFORMS.find((p) => p.key === selectedPlatform) || SOCIAL_PLATFORMS[0];
@@ -179,6 +211,7 @@ export default function HistoryPage() {
     setSelectedPlatform(platformKey);
     setMediaTab("all");
     setConfirmKey("");
+    setPage(1);
     setSearchParams(platformKey === "all" ? {} : { platform: platformKey }, { replace: true });
   }
 
@@ -230,13 +263,60 @@ export default function HistoryPage() {
     <>
       <header className={PAGE_HEAD_CLS}>
         <div className="col-start-1 relative">
-          <h1 className="mb-0 text-white">Content History</h1>
+          <h1 className="mb-0 text-side-ink">Content History</h1>
         </div>
-        <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
+        <div className="col-start-2 row-start-1 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
           <Link to={createHref} className={PAGE_HEAD_PRIMARY}>
             <UiIcon name="create" size={14} />
             Create content
           </Link>
+        </div>
+        <div className="col-span-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr] gap-2.5 pt-2.5 mt-1 border-t border-side-line/60 relative">
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search caption or title..."
+            className="w-full rounded-[8px] border border-side-line bg-black/25 px-3 py-1.5 text-[0.8125rem] text-side-ink placeholder:text-side-muted"
+          />
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by status"
+            className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
+          >
+            <option value="all" className="bg-[#1a100a] text-[#faf3e6]">All statuses</option>
+            <option value="completed" className="bg-[#1a100a] text-[#faf3e6]">Completed</option>
+            <option value="published" className="bg-[#1a100a] text-[#faf3e6]">Published</option>
+            <option value="failed" className="bg-[#1a100a] text-[#faf3e6]">Failed</option>
+            <option value="queued" className="bg-[#1a100a] text-[#faf3e6]">Queued</option>
+          </select>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setPage(1);
+            }}
+            aria-label="From date"
+            className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
+          />
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setPage(1);
+            }}
+            aria-label="To date"
+            className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
+          />
         </div>
       </header>
 
@@ -263,7 +343,7 @@ export default function HistoryPage() {
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
                     {p.key === "all" ? (
-                      <span className="w-8 h-8 rounded-[8px] grid place-items-center bg-brand text-white shrink-0">
+                      <span className="w-8 h-8 rounded-[8px] grid place-items-center bg-brand text-brand-ink shrink-0">
                         <UiIcon name="history" size={17} />
                       </span>
                     ) : (
@@ -272,7 +352,7 @@ export default function HistoryPage() {
                     <span
                       className={`text-[0.75rem] font-bold tabular-nums px-2 py-0.5 rounded-full ${
                         active
-                          ? "bg-brand text-white"
+                          ? "bg-brand text-brand-ink"
                           : "bg-surface-2 text-ink-2 border border-line"
                       }`}
                     >
@@ -302,7 +382,7 @@ export default function HistoryPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-3 border-b border-line">
             <div className="flex items-center gap-2.5 min-w-0">
               {currentPlatformMeta.key === "all" ? (
-                <span className="w-8 h-8 rounded-[8px] grid place-items-center bg-brand text-white shrink-0">
+                <span className="w-8 h-8 rounded-[8px] grid place-items-center bg-brand text-brand-ink shrink-0">
                   <UiIcon name="history" size={17} />
                 </span>
               ) : (
@@ -312,13 +392,6 @@ export default function HistoryPage() {
                 <h2 className={`${SECTION_TITLE_CLS} m-0`} id="platformPanelTitle">
                   {currentPlatformMeta.label} Content
                 </h2>
-                <p className={`${HINT_CLS} m-0 mt-0.5`}>
-                  {currentPlatformMeta.key === "all"
-                    ? "All generated photos and videos across every social platform"
-                    : currentPlatformMeta.supportsImages
-                      ? `Browse and manage ${currentPlatformMeta.label} photos and videos`
-                      : `Browse and manage ${currentPlatformMeta.label} videos`}
-                </p>
               </div>
             </div>
 
@@ -350,14 +423,14 @@ export default function HistoryPage() {
                       }}
                       className={`inline-flex items-center gap-1.5 min-h-7 py-1 px-2.5 rounded-[7px] text-[0.75rem] transition-colors cursor-pointer ${
                         active
-                          ? "bg-brand text-white font-semibold shadow-sm"
+                          ? "bg-brand text-brand-ink font-semibold shadow-sm"
                           : "bg-transparent text-ink-2 font-medium hover:text-brand-text hover:bg-surface"
                       }`}
                     >
                       <span>{t.label}</span>
                       <span
                         className={`text-[0.6875rem] tabular-nums px-1.5 rounded-full ${
-                          active ? "bg-white/20 text-white" : "bg-surface text-muted border border-line"
+                          active ? "bg-black/10 text-brand-ink" : "bg-surface text-muted border border-line"
                         }`}
                       >
                         {tabCount}
@@ -407,7 +480,7 @@ export default function HistoryPage() {
             </div>
           ) : (
             <div className="grid grid-cols-3 max-[980px]:grid-cols-2 max-[620px]:grid-cols-1 gap-3.5" id="historyList">
-              {visibleItems.map((item) => {
+              {pagedItems.map((item) => {
                 const isConfirming = confirmKey === item.uid;
                 const isDeleting = deletingKey === item.uid;
 
@@ -464,6 +537,14 @@ export default function HistoryPage() {
 
                         <div className="mt-auto pt-2.5 border-t border-line flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap gap-1.5 items-center">
+                            {!d.linkedin_post_id && (
+                              <Link
+                                to={`/create?platform=${item.platform === "all" ? "linkedin" : item.platform}&format=image&draft_id=${d.id}`}
+                                className={CARD_BTN_PRIMARY}
+                              >
+                                Edit &amp; Publish
+                              </Link>
+                            )}
                             {d.image_url && (
                               <>
                                 <a
@@ -474,7 +555,7 @@ export default function HistoryPage() {
                                 >
                                   Open
                                 </a>
-                                <a href={`${d.image_url}?download=1`} className={CARD_BTN_PRIMARY}>
+                                <a href={`${d.image_url}?download=1`} className={CARD_BTN_GHOST}>
                                   Download
                                 </a>
                               </>
@@ -557,6 +638,18 @@ export default function HistoryPage() {
                         <div className="flex flex-wrap gap-1.5 items-center">
                           {completedWithMedia && (
                             <>
+                              <Link
+                                to={`/create?platform=${v.target_platform || item.platform}&format=video&job_id=${v.id}`}
+                                className={
+                                  String(v.publish_summary || "").toLowerCase().includes("published")
+                                    ? CARD_BTN_GHOST
+                                    : CARD_BTN_PRIMARY
+                                }
+                              >
+                                {String(v.publish_summary || "").toLowerCase().includes("published")
+                                  ? "Open in Studio"
+                                  : "Edit & Publish"}
+                              </Link>
                               <a
                                 href={v.media_url}
                                 target="_blank"
@@ -565,7 +658,7 @@ export default function HistoryPage() {
                               >
                                 Watch
                               </a>
-                              <a href={`${v.media_url}?download=1`} className={CARD_BTN_PRIMARY}>
+                              <a href={`${v.media_url}?download=1`} className={CARD_BTN_GHOST}>
                                 Download MP4
                               </a>
                             </>
@@ -587,6 +680,31 @@ export default function HistoryPage() {
                   </article>
                 );
               })}
+            </div>
+          )}
+          {visibleItems.length > perPage && (
+            <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-line text-[0.8125rem]">
+              <span className="text-muted">
+                Page {safePage} of {totalPages} ({visibleItems.length} items)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className={CARD_BTN_GHOST}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className={CARD_BTN_GHOST}
+                >
+                  Next
+                </button>
+              </div>
             </div>
           )}
         </section>

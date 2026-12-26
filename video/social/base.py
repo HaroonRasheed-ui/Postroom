@@ -130,6 +130,7 @@ class SocialPublishRequest:
     video_path: Path
     caption: str
     title: str = ""
+    account_name: str = ""
     public_video_url: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

@@ -64,7 +64,7 @@ const STEP_RAIL_CARD =
   "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-7.5 before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-linear-to-b before:from-brand-line before:to-accent-line last:before:hidden max-[720px]:before:hidden";
 
 const STEP_NUM_CLS =
-  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-7.5 h-7.5 rounded-full text-white font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums bg-linear-135 from-[#1769aa] to-[#0f8b8d] shadow-[0_4px_12px_-4px_rgba(23,105,170,0.55)]";
+  "absolute -left-11 top-4 max-[720px]:static inline-grid place-items-center w-7.5 h-7.5 rounded-full gold-fill border font-sans text-[0.8125rem] font-bold shrink-0 tabular-nums";
 
 const STEP_TITLE_CLS =
   "flex items-center gap-2.5 m-0 mb-4 pt-0.5 font-display font-semibold text-[1.0625rem] text-brand-text";
@@ -186,8 +186,27 @@ export default function VideoWorkspace({
   const [cancelling, setCancelling] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishResults, setPublishResults] = useState("");
+  const [showManualConfirm, setShowManualConfirm] = useState(false);
+  const [manualPostUrl, setManualPostUrl] = useState("");
+  const [xEngine, setXEngine] = useState("selenium");
+  const [xAuthStatus, setXAuthStatus] = useState(null);
+  const [xReview, setXReview] = useState(null);
+  const [xBusy, setXBusy] = useState(false);
+  const [tiktokCreatorInfo, setTiktokCreatorInfo] = useState(null);
+  const [tiktokCreatorError, setTiktokCreatorError] = useState("");
+  const [tiktokPrivacy, setTiktokPrivacy] = useState("");
+  const [tiktokAllowComment, setTiktokAllowComment] = useState(true);
+  const [tiktokAllowDuet, setTiktokAllowDuet] = useState(true);
+  const [tiktokAllowStitch, setTiktokAllowStitch] = useState(true);
   const [linkedinAs, setLinkedinAs] = useState("linkedin_personal");
   const [platformsCache, setPlatformsCache] = useState([]);
+  const [followScriptExactly, setFollowScriptExactly] = useState(true);
+  const [addHighlightChips, setAddHighlightChips] = useState(false);
+  const [brandChoice, setBrandChoice] = useState("use_company");
+  const [captionVariants, setCaptionVariants] = useState([]);
+  const [loadingCaptions, setLoadingCaptions] = useState(false);
+  const [qaReport, setQaReport] = useState(null);
+  const [loadingQa, setLoadingQa] = useState(false);
 
   const pollRef = useRef({
     id: null,
@@ -477,6 +496,9 @@ export default function VideoWorkspace({
           duration: applyDuration || isCustomDurationInvalid() ? null : resolvedDurationValue(),
           aspect_ratio: aspectRatio,
           language,
+          follow_script_exactly: followScriptExactly,
+          brand_choice: brandChoice,
+          add_highlight_chips: addHighlightChips,
         });
         resp = res.resp;
         data = res.data;
@@ -757,9 +779,28 @@ export default function VideoWorkspace({
     async function resumeActiveJob() {
       if (pollRef.current.id) return;
       try {
+        const reqJobId = new URLSearchParams(window.location.search).get("job_id");
+        if (reqJobId) {
+          const { resp: jResp, data: jData } = await apiGet(`/api/video/jobs/${reqJobId}`, { cache: "no-store" });
+          if (!cancelled && jResp.ok && jData?.job) {
+            const j = jData.job;
+            setActiveJob(j);
+            if (j.prompt) setPrompt(j.prompt);
+            const cap = j.settings?.caption || j.caption || j.prompt || "";
+            if (cap) setPublishCaption(cap);
+            if (!TERMINAL_STATUSES.includes(j.status)) {
+              startPolling(j.id);
+            }
+            return;
+          }
+        }
         const { resp, data } = await apiGet("/api/video/jobs", { cache: "no-store" });
         if (!cancelled && resp.ok) {
-          const active = (data.jobs || []).find((j) => !TERMINAL_STATUSES.includes(j.status));
+          const active = (data.jobs || []).find(
+            (j) =>
+              !TERMINAL_STATUSES.includes(j.status) &&
+              (j.settings?.target_platform || j.target_platform || "facebook_page") === selectedPlatformRef.current
+          );
           if (!active || pollRef.current.id) return;
           setProgressStage(0);
           setPublishResults("");
@@ -1128,7 +1169,7 @@ export default function VideoWorkspace({
         cost_approved: needsApproval ? costApproved : true,
         animation_style: isAnim ? animationStyle || "anim_3d" : "",
         cartoon_character: cartoonCharacter || "auto",
-        voiceover_language: voiceover,
+        voiceover_language: voReady ? voiceover : "none",
         voiceover_provider: "auto",
         voice_gender: voiceGender || "auto",
         presenter_age: presenterAge || "auto",
@@ -1208,21 +1249,59 @@ export default function VideoWorkspace({
     if (!activeJob || publishing) return;
     const target = publishTarget();
     setPublishing(true);
+    if (target === "twitter_x") {
+      try {
+        const modeRes = await apiGet("/api/settings/x-mode");
+        const xMode = modeRes?.data?.x_mode || "share";
+        if (xMode === "share") {
+          const shareRes = await apiPost("/api/social/share-intent", {
+            platform: "twitter_x",
+            caption: publishCaption || "",
+          });
+          if (shareRes.ok && shareRes.data?.share_url) {
+            window.open(shareRes.data.share_url, "_blank", "noopener,noreferrer");
+            setShowManualConfirm(true);
+            setPublishResults(
+              shareRes.data.manual_tip ||
+                "Opened X in your browser. Download the MP4 and attach it to your post, then confirm below."
+            );
+            setPublishing(false);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to standard publish if share-intent lookup fails
+      }
+    }
     setPublishResults(
-      "Publishing. This can take a minute or two for LinkedIn while it processes the video."
+      target === "tiktok"
+        ? "Processing on TikTok..."
+        : "Publishing. This can take a minute or two for LinkedIn while it processes the video."
     );
     try {
-      const { resp, data } = await apiPost(`/api/video/jobs/${activeJob.id}/publish`, {
+      const payload = {
         platforms: [target],
         caption: publishCaption,
         confirmed: true,
         idempotency_key: `pub-${activeJob.id}-${target}-${Math.floor(Date.now() / 60000)}`,
-      });
+      };
+      if (target === "tiktok") {
+        payload.tiktok_options = {
+          privacy_level: tiktokCreatorInfo?.audited ? tiktokPrivacy : "SELF_ONLY",
+          disable_comment: !tiktokAllowComment,
+          disable_duet: !tiktokAllowDuet,
+          disable_stitch: !tiktokAllowStitch,
+        };
+      }
+      const { resp, data } = await apiPost(`/api/video/jobs/${activeJob.id}/publish`, payload);
       const results = Array.isArray(data.results) ? data.results : [];
       let msg = data.message || "";
       if (!msg && results.length) {
         msg = results
           .map((x) => {
+            if (x.platform === "tiktok" && x.status === "PUBLISHED") {
+              return "TikTok: Posted. It can take a few minutes to appear on your profile.";
+            }
             const label =
               x.status === "PUBLISHED"
                 ? "Published"
@@ -1287,6 +1366,38 @@ export default function VideoWorkspace({
       : "Generate video";
 
   const platformSocial = platformsCache.find((x) => x.content_platform === selectedPlatform);
+
+  useEffect(() => {
+    if (selectedPlatform !== "tiktok" || !platformSocial?.connected) {
+      setTiktokCreatorInfo(null);
+      setTiktokCreatorError("");
+      setTiktokPrivacy("");
+      return;
+    }
+    let cancelled = false;
+    setTiktokCreatorError("");
+    apiGet("/api/social/tiktok/creator-info", { cache: "no-store" })
+      .then(({ resp, data, ok }) => {
+        if (cancelled) return;
+        if (!ok) {
+          setTiktokCreatorError(apiError(resp, data, "Could not load TikTok creator info."));
+          setTiktokCreatorInfo(null);
+          return;
+        }
+        setTiktokCreatorInfo(data);
+        const creator = data.creator || {};
+        setTiktokPrivacy(data.audited ? "" : "SELF_ONLY");
+        setTiktokAllowComment(!creator.comment_disabled);
+        setTiktokAllowDuet(!creator.duet_disabled);
+        setTiktokAllowStitch(!creator.stitch_disabled);
+      })
+      .catch(() => {
+        if (!cancelled) setTiktokCreatorError("Could not reach server for TikTok creator info.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPlatform, platformSocial?.connected]);
 
   const jobSettings = activeJob?.settings || {};
   const jobMeta =
@@ -1368,7 +1479,7 @@ export default function VideoWorkspace({
 
   const styleIconBox = (selected) =>
     `mb-1 p-1.5 w-8.5 h-8.5 rounded-lg box-border ${
-      selected ? "text-white bg-accent-strong" : "text-brand-text bg-brand-soft"
+      selected ? "text-accent-ink bg-accent-strong" : "text-brand-text bg-brand-soft"
     }`;
 
   return (
@@ -1438,16 +1549,19 @@ export default function VideoWorkspace({
                   try {
                     const resp = await fetch("/api/video/plan", {
                       method: "POST",
+                      credentials: "same-origin",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({
-                        description: prompt,
-                        platform,
+                        prompt,
+                        target_platform: selectedPlatformRef.current,
                         video_mode: selectedStyle,
                         animation_style: selectedStyle === "animated" ? animationStyle : "",
                         duration: Number(durationSelect === "custom" ? customDuration : durationSelect) || 40,
-                        aspect_ratio: aspectRatio || "16:9",
+                        aspect_ratio: aspectRatio || "9:16",
                         language: language || "en",
-                        subtitles: subtitles !== "none",
+                        follow_script_exactly: followScriptExactly,
+                        brand_choice: brandChoice,
+                        add_highlight_chips: addHighlightChips,
                       }),
                     });
                     const data = await resp.json();
@@ -1462,23 +1576,96 @@ export default function VideoWorkspace({
                 {validatingPlan ? "Validating…" : "Validate plan"}
               </button>
             </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-ink">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={followScriptExactly}
+                  onChange={(e) => setFollowScriptExactly(e.target.checked)}
+                />
+                <span>Follow my script exactly (Strict mode when script detected)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={addHighlightChips}
+                  onChange={(e) => setAddHighlightChips(e.target.checked)}
+                />
+                <span>Add highlight chips</span>
+              </label>
+            </div>
             {validatedPlan && (
               <div
                 id="planValidationBox"
                 className="mt-3 py-3 px-4 rounded-[10px] bg-surface-2 border border-line text-[0.8125rem] space-y-2"
               >
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={statusPillClass(validatedPlan.mode === "strict" ? "ok" : "")}>
+                    Mode: {validatedPlan.mode === "strict" ? "Strict" : "Creative"}
+                  </span>
                   <strong>
-                    Plan Validation: {validatedPlan.validation_status}
-                  </strong>{" "}
-                  · {validatedPlan.scenes?.length || 0} scenes · {validatedPlan.total_planned_duration}s planned
+                    {validatedPlan.validation?.scenes_found ?? validatedPlan.scenes?.length ?? 0} scenes
+                  </strong>
+                  <span>· {validatedPlan.validation?.duration_seconds ?? validatedPlan.total_seconds ?? 0}s</span>
+                  {validatedPlan.validation?.total_voiceover_words > 0 && (
+                    <span>
+                      · {validatedPlan.validation.total_voiceover_words} words ({validatedPlan.validation.words_per_second} w/s)
+                    </span>
+                  )}
                 </div>
-                {validatedPlan.warnings?.length > 0 && (
+                {validatedPlan.validation?.brand_conflict && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-950 space-y-2">
+                    <div className="font-semibold">{validatedPlan.validation.brand_conflict.message}</div>
+                    <div className="flex flex-wrap gap-2">
+                      {(validatedPlan.validation.brand_conflict.choices || []).map((ch) => (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            if (ch.id === "cancel") {
+                              setValidatedPlan(null);
+                              return;
+                            }
+                            setBrandChoice(ch.id);
+                          }}
+                          className={`rounded-md border px-2.5 py-1 font-semibold ${
+                            brandChoice === ch.id
+                              ? "border-amber-700 bg-amber-700 text-white"
+                              : "border-amber-300 bg-white text-amber-950"
+                          }`}
+                        >
+                          {ch.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {(validatedPlan.validation?.missing_fields?.length > 0 ||
+                  validatedPlan.validation?.warnings?.length > 0 ||
+                  validatedPlan.warnings?.length > 0) && (
                   <ul className="list-disc pl-5 text-amber-700">
-                    {validatedPlan.warnings.map((w, i) => (
-                      <li key={i}>{w}</li>
+                    {(validatedPlan.validation?.missing_fields || []).map((m, i) => (
+                      <li key={`mf-${i}`}>{m}</li>
+                    ))}
+                    {(validatedPlan.validation?.warnings || validatedPlan.warnings || []).map((w, i) => (
+                      <li key={`w-${i}`}>{w}</li>
                     ))}
                   </ul>
+                )}
+                {validatedPlan.scenes?.length > 0 && (
+                  <div className="grid gap-1 pt-1">
+                    {validatedPlan.scenes.map((sc, i) => (
+                      <div key={i} className="text-xs text-muted flex flex-wrap gap-2">
+                        <strong className="text-ink">Scene {sc.index || i + 1}</strong>
+                        <span>({sc.start ?? 0}s–{sc.end ?? 5}s)</span>
+                        {sc.placement && (
+                          <span className="rounded bg-surface px-1.5 py-0.5 border border-line">
+                            Subtitles: {sc.placement.subtitle} · Title: {sc.placement.title}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
                 {validatedPlan.validation_checks?.length > 0 && (
                   <div className="flex flex-wrap gap-1.5" id="planChecksList">
@@ -1830,7 +2017,7 @@ export default function VideoWorkspace({
               </label>
               <label>
                 Voiceover
-                <select value={voiceover} onChange={(e) => setVoiceover(e.target.value)}>
+                <select value={voReady ? voiceover : "none"} onChange={(e) => setVoiceover(e.target.value)}>
                   <option value="none">No voiceover</option>
                   <option value="en" disabled={!voReady}>
                     English voiceover
@@ -2130,9 +2317,9 @@ export default function VideoWorkspace({
                         aria-hidden="true"
                         className={`relative z-1 w-4.5 h-4.5 rounded-full shrink-0 border-2 grid place-items-center ${
                           isDone
-                            ? "border-accent-strong bg-accent-strong text-white"
+                            ? "border-accent-strong bg-accent-strong text-accent-ink"
                             : isActive
-                              ? "border-accent-strong bg-surface animate-pulse shadow-[inset_0_0_0_3px_var(--surface),inset_0_0_0_9px_var(--accent-strong),0_0_0_4px_var(--accent-soft)]"
+                              ? "border-accent-strong bg-surface progress-active shadow-[inset_0_0_0_3px_var(--surface),inset_0_0_0_9px_var(--accent-strong),0_0_0_4px_var(--accent-soft)]"
                               : "border-line-strong bg-surface"
                         }`}
                       >
@@ -2194,6 +2381,48 @@ export default function VideoWorkspace({
                   />
                 </label>
                 <div className="flex flex-wrap gap-2 items-center mt-1.5">
+                  <button
+                    type="button"
+                    className={BTN_GHOST}
+                    disabled={loadingCaptions}
+                    onClick={async () => {
+                      setLoadingCaptions(true);
+                      try {
+                        const { ok, data } = await apiPost("/api/video/captions", {
+                          prompt,
+                          platform: selectedPlatformRef.current || "facebook_page",
+                          language,
+                          script_plan: lastPlanRef.current?.script_plan || null,
+                        });
+                        if (ok && data?.variants?.length) {
+                          setCaptionVariants(data.variants);
+                          setPublishCaption(data.variants[0].caption);
+                        }
+                      } finally {
+                        setLoadingCaptions(false);
+                      }
+                    }}
+                  >
+                    {loadingCaptions ? "Writing captions…" : "Generate 3 caption variants"}
+                  </button>
+                  {activeJob?.id && (
+                    <button
+                      type="button"
+                      className={BTN_GHOST}
+                      disabled={loadingQa}
+                      onClick={async () => {
+                        setLoadingQa(true);
+                        try {
+                          const { ok, data } = await apiPost(`/api/video/jobs/${activeJob.id}/qa`, {});
+                          if (ok && data?.qa) setQaReport(data.qa);
+                        } finally {
+                          setLoadingQa(false);
+                        }
+                      }}
+                    >
+                      {loadingQa ? "Checking QA…" : "Run quality check"}
+                    </button>
+                  )}
                   {captionOptions.length >= 2 && (
                     <button type="button" className={BTN_GHOST} onClick={handleNextCaption}>
                       Try another caption
@@ -2201,6 +2430,57 @@ export default function VideoWorkspace({
                   )}
                   {captionSourceHint && <span className={HINT_CLS}>{captionSourceHint}</span>}
                 </div>
+
+                {captionVariants.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    {captionVariants.map((v, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setPublishCaption(v.caption)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                          publishCaption === v.caption
+                            ? "border-brand bg-brand text-brand-ink"
+                            : "border-line bg-surface text-ink hover:bg-surface-2"
+                        }`}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {qaReport && (
+                  <div className="mt-3 rounded-xl border border-line bg-surface-2 p-3 text-xs space-y-2">
+                    <div className="font-bold text-ink">
+                      Quality Check: {qaReport.passed ? "Passed" : "Action Needed"}
+                    </div>
+                    <ul className="m-0 pl-4 space-y-1">
+                      {(qaReport.checks || []).map((c) => (
+                        <li key={c.id} className={c.passed ? "text-emerald-700" : "text-amber-700"}>
+                          <strong>{c.label}:</strong> {c.detail}
+                          {!c.passed && c.scene_index && activeJob?.id && (
+                            <button
+                              type="button"
+                              className="ml-2 underline font-semibold"
+                              onClick={async () => {
+                                await apiPost(`/api/video/jobs/${activeJob.id}/regenerate-scene`, {
+                                  scene_index: c.scene_index,
+                                });
+                                setBanner({
+                                  message: `Scene ${c.scene_index} queued for regeneration.`,
+                                  kind: "ok",
+                                });
+                              }}
+                            >
+                              Regenerate scene {c.scene_index}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className={HINT_CLS}>
                   {!platformSocial
@@ -2228,15 +2508,205 @@ export default function VideoWorkspace({
                   </label>
                 )}
 
+                {selectedPlatform === "tiktok" && platformSocial?.connected && (
+                  <div className="mt-1 p-3 rounded-[10px] border border-line bg-surface-2 grid gap-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {tiktokCreatorInfo?.creator?.creator_avatar_url && (
+                          <img
+                            src={tiktokCreatorInfo.creator.creator_avatar_url}
+                            alt=""
+                            className="w-7 h-7 rounded-full object-cover border border-line"
+                          />
+                        )}
+                        <div className="font-semibold text-ink truncate">
+                          Posting to{" "}
+                          {tiktokCreatorInfo?.creator?.creator_username
+                            ? `@${tiktokCreatorInfo.creator.creator_username}`
+                            : tiktokCreatorInfo?.creator?.creator_nickname ||
+                              platformSocial.account_name ||
+                              "TikTok"}
+                        </div>
+                      </div>
+                      <span className="text-[11px] text-muted">
+                        {(publishCaption || "").length} / 2,200 chars
+                      </span>
+                    </div>
+
+                    {!tiktokCreatorInfo?.audited && (
+                      <div className="p-2 rounded-[8px] border border-amber-500/30 bg-amber-500/10 text-ink">
+                        Test mode: TikTok posts are visible only to you (Only me), and the TikTok account must be set to Private.
+                      </div>
+                    )}
+
+                    {tiktokCreatorError && (
+                      <div className="p-2 rounded-[8px] border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300">
+                        {tiktokCreatorError}
+                      </div>
+                    )}
+
+                    <label className="grid gap-1">
+                      <span className="font-semibold text-ink">Who can watch this video</span>
+                      {!tiktokCreatorInfo?.audited ? (
+                        <select value="SELF_ONLY" disabled className="opacity-80">
+                          <option value="SELF_ONLY">Only me (SELF_ONLY)</option>
+                        </select>
+                      ) : (
+                        <select
+                          value={tiktokPrivacy}
+                          onChange={(e) => setTiktokPrivacy(e.target.value)}
+                        >
+                          <option value="">Select privacy…</option>
+                          {(tiktokCreatorInfo?.creator?.privacy_level_options || []).map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt.replace(/_/g, " ")}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </label>
+
+                    <div className="flex flex-wrap gap-4">
+                      <label className={CHECKLINE_CLS}>
+                        <input
+                          type="checkbox"
+                          disabled={Boolean(tiktokCreatorInfo?.creator?.comment_disabled)}
+                          checked={!tiktokCreatorInfo?.creator?.comment_disabled && tiktokAllowComment}
+                          onChange={(e) => setTiktokAllowComment(e.target.checked)}
+                        />
+                        <span>Allow comments</span>
+                      </label>
+                      <label className={CHECKLINE_CLS}>
+                        <input
+                          type="checkbox"
+                          disabled={Boolean(tiktokCreatorInfo?.creator?.duet_disabled)}
+                          checked={!tiktokCreatorInfo?.creator?.duet_disabled && tiktokAllowDuet}
+                          onChange={(e) => setTiktokAllowDuet(e.target.checked)}
+                        />
+                        <span>Allow Duet</span>
+                      </label>
+                      <label className={CHECKLINE_CLS}>
+                        <input
+                          type="checkbox"
+                          disabled={Boolean(tiktokCreatorInfo?.creator?.stitch_disabled)}
+                          checked={!tiktokCreatorInfo?.creator?.stitch_disabled && tiktokAllowStitch}
+                          onChange={(e) => setTiktokAllowStitch(e.target.checked)}
+                        />
+                        <span>Allow Stitch</span>
+                      </label>
+                    </div>
+
+                    <p className="m-0 text-[11px] text-muted">
+                      By posting, you agree to TikTok&apos;s{" "}
+                      <a
+                        href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Music Usage Confirmation
+                      </a>
+                      .
+                    </p>
+                  </div>
+                )}
+
+                {selectedPlatform === "twitter_x" && (
+                  <div className="mt-1 p-2.5 rounded-[10px] border border-line bg-surface-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-ink">Engine</span>
+                      <div className="inline-flex rounded-[8px] p-0.5 bg-surface border border-line">
+                        {[
+                          { key: "selenium", label: "Selenium Browser" },
+                          { key: "api", label: "Official X API" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={async () => {
+                              setXEngine(opt.key);
+                              await apiPost("/api/settings/x-mode", { x_mode: opt.key });
+                            }}
+                            className={`rounded-[6px] px-2.5 py-1 text-xs transition-colors cursor-pointer border-0 ${
+                              xEngine === opt.key
+                                ? "bg-brand text-brand-ink font-semibold shadow-sm"
+                                : "bg-transparent text-muted hover:text-ink"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {xEngine === "selenium" ? (
+                      <button
+                        type="button"
+                        className={`${BTN_GHOST} py-1 px-2.5 text-xs`}
+                        disabled={xBusy}
+                        onClick={async () => {
+                          setXBusy(true);
+                          try {
+                            const { resp, data } = await apiPost("/api/social/x-selenium/auth", {});
+                            setXAuthStatus(data);
+                            setPublishResults(apiError(resp, data, data?.message || "Checked X browser session."));
+                          } finally {
+                            setXBusy(false);
+                          }
+                        }}
+                      >
+                        {xBusy ? "Checking..." : xAuthStatus?.authenticated ? `Ready: ${xAuthStatus.account_handle}` : "Check X Browser"}
+                      </button>
+                    ) : (
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${platformSocial?.connected ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300"}`}>
+                        {platformSocial?.connected ? "API Connected" : "API Not Connected"}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-2 items-center">
-                  <button
-                    type="button"
-                    className={BTN_PRIMARY}
-                    disabled={publishing || !platformSocial?.connected}
-                    onClick={handlePublishVideo}
-                  >
-                    {publishing ? "Publishing…" : `Publish to ${meta.display_name}`}
-                  </button>
+                  {selectedPlatform === "twitter_x" && xEngine === "selenium" ? (
+                    <button
+                      type="button"
+                      className={BTN_PRIMARY}
+                      disabled={xBusy || publishing}
+                      onClick={async () => {
+                        setXBusy(true);
+                        setPublishResults("Preparing post in X composer...");
+                        try {
+                          const { resp, data } = await apiPost("/api/social/x-selenium/prepare", {
+                            caption: publishCaption || "",
+                            job_id: activeJob?.id,
+                          });
+                          if (resp.ok && data?.status === "ready_for_review") {
+                            setXReview(data);
+                            setPublishResults("Prepared in X composer. Confirm below to publish.");
+                          } else {
+                            setPublishResults(apiError(resp, data, "Could not prepare X post."));
+                          }
+                        } finally {
+                          setXBusy(false);
+                        }
+                      }}
+                    >
+                      {xBusy ? "Preparing..." : "Publish to X (Selenium)"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={BTN_PRIMARY}
+                      disabled={
+                        publishing ||
+                        !platformSocial?.connected ||
+                        (selectedPlatform === "tiktok" &&
+                          ((!tiktokCreatorInfo?.audited ? false : !tiktokPrivacy) ||
+                            (publishCaption || "").length > 2200 ||
+                            Boolean(tiktokCreatorError)))
+                      }
+                      onClick={handlePublishVideo}
+                    >
+                      {publishing ? "Publishing…" : `Publish to ${meta.display_name}`}
+                    </button>
+                  )}
                   {platformSocial &&
                     !platformSocial.connected &&
                     (selectedPlatform === "linkedin" ? (
@@ -2248,7 +2718,115 @@ export default function VideoWorkspace({
                         Connect account
                       </Link>
                     ))}
+                  {!platformSocial?.connected &&
+                    (selectedPlatform === "facebook_page" || selectedPlatform === "linkedin") && (
+                      <button
+                        type="button"
+                        className={BTN_GHOST}
+                        onClick={async () => {
+                          const { data } = await apiPost("/api/social/share-intent", {
+                            platform: selectedPlatform,
+                            caption: publishCaption || "",
+                          });
+                          if (data?.share_url) {
+                            window.open(data.share_url, "_blank", "noopener,noreferrer");
+                            setShowManualConfirm(true);
+                          }
+                        }}
+                      >
+                        Share manually
+                      </button>
+                    )}
                 </div>
+                {xReview && (
+                  <div className="mt-2 p-3 rounded-[10px] border border-brand-line bg-surface-2 grid gap-2 text-xs">
+                    <div className="font-semibold text-ink">
+                      Review X Post ({xReview.account_handle || "Authenticated X Account"})
+                    </div>
+                    <div className="p-2 rounded bg-surface border border-line whitespace-pre-wrap text-ink">
+                      {xReview.caption}
+                    </div>
+                    <div className="text-muted">
+                      MP4 attached: {xReview.media_attached ? "Yes" : "No"} | Upload complete: {xReview.upload_complete ? "Yes" : "Pending"}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className={BTN_PRIMARY}
+                        disabled={xBusy}
+                        onClick={async () => {
+                          setXBusy(true);
+                          setPublishResults("Submitting and verifying on X...");
+                          try {
+                            const { resp, data } = await apiPost("/api/social/x-selenium/confirm", {
+                              session_id: xReview.session_id,
+                              confirmed: true,
+                            });
+                            if (resp.ok && data?.ok) {
+                              setXReview(null);
+                              setPublishResults(
+                                data.platform_post_url
+                                  ? `Published via Selenium: ${data.platform_post_url}`
+                                  : "Published to X and verified."
+                              );
+                            } else {
+                              setPublishResults(apiError(resp, data, "X Selenium publish failed."));
+                            }
+                          } finally {
+                            setXBusy(false);
+                          }
+                        }}
+                      >
+                        {xBusy ? "Publishing..." : "Confirm & Publish"}
+                      </button>
+                      <button type="button" className={BTN_GHOST} onClick={() => setXReview(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {showManualConfirm && (
+                  <div className="mt-2 p-2.5 rounded-[10px] border border-line bg-surface-2 grid gap-2 text-xs">
+                    <div className="font-semibold text-ink">
+                      Did you post it? Tip: download your media first, then attach it in the post composer.
+                    </div>
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <input
+                        type="url"
+                        value={manualPostUrl}
+                        onChange={(e) => setManualPostUrl(e.target.value)}
+                        placeholder="Optional: paste post URL"
+                        className="flex-1 min-w-[200px] rounded-[8px] border border-line bg-surface px-2.5 py-1 text-xs text-ink"
+                      />
+                      <button
+                        type="button"
+                        className={BTN_PRIMARY}
+                        onClick={async () => {
+                          const res = await apiPost("/api/social/mark-published-manually", {
+                            platform: selectedPlatform,
+                            caption: publishCaption || "",
+                            external_url: manualPostUrl.trim(),
+                            kind: "video",
+                          });
+                          if (res.ok) {
+                            setShowManualConfirm(false);
+                            setManualPostUrl("");
+                            setPublishResults("Marked as published manually.");
+                          }
+                        }}
+                      >
+                        Yes, mark published
+                      </button>
+                      <button
+                        type="button"
+                        className={BTN_GHOST}
+                        onClick={() => setShowManualConfirm(false)}
+                      >
+                        Not yet
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {publishResults && (
                   <div className={`${HINT_CLS} whitespace-pre-line`} role="status">
                     {publishResults}

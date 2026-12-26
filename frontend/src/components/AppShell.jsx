@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import { apiError, apiPost } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, SPINNER_CLS } from "../ui/classes";
+import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
+import { UiIcon } from "./Icons";
 import Sidebar from "./Sidebar";
 
 function AdminDeniedRedirect() {
@@ -13,7 +15,12 @@ function AdminDeniedRedirect() {
 }
 
 export function ProtectedRoute({ children, requireAdmin = false }) {
-  const { loading, authenticated, isAdmin } = useAuth();
+  const { loading, authenticated, isAdmin, company, subscription, mustChangePassword, refreshMe, themeMode, toggleThemeMode } = useAuth();
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confPw, setConfPw] = useState("");
+  const [pwErr, setPwErr] = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -40,7 +47,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
       <main className="mx-auto max-w-[1200px] pt-8 pb-16 px-[clamp(1rem,3.2vw,2.5rem)]">
         <div className="flex items-center gap-2.5 py-6 text-sm text-muted">
           <span className={SPINNER_CLS} aria-hidden="true" />
-          <span>Loading workspace…</span>
+          <span className="text-shimmer">Loading workspace…</span>
         </div>
       </main>
     );
@@ -56,15 +63,104 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
 
   return (
     <div
-      className={`min-h-screen transition-[padding] duration-200 max-[900px]:pl-0 max-[900px]:bg-none ${
+      className={`relative min-h-screen transition-[padding] duration-200 max-[900px]:pl-0 max-[900px]:bg-none ${
         collapsed
-          ? "pl-[64px] bg-[linear-gradient(90deg,var(--brand-deep-3)_64px,var(--canvas)_0)]"
-          : "pl-[216px] bg-[linear-gradient(90deg,var(--brand-deep-3)_216px,var(--canvas)_0)]"
+          ? "pl-[64px]"
+          : "pl-[216px]"
       }`}
     >
       <Sidebar collapsed={collapsed} onToggleCollapse={toggleSidebar} />
-      <main className="mx-auto max-w-[1200px] pt-4 pb-10 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 animate-fade-up">
+      <main className="relative z-[1] mx-auto max-w-[1200px] pt-4 pb-10 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 page-enter">
+        <div className="flex justify-end items-center mb-2.5">
+          <button
+            type="button"
+            onClick={toggleThemeMode}
+            title={themeMode === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
+            aria-label={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            className="inline-flex items-center gap-2 rounded-full border border-line bg-surface backdrop-blur-md px-3 py-1.5 text-xs font-semibold text-ink shadow-sm hover:border-brand hover:bg-surface-2 transition-all cursor-pointer"
+          >
+            <UiIcon name={themeMode === "dark" ? "sun" : "moon"} size={14} />
+            <span>{themeMode === "dark" ? "Light mode" : "Dark mode"}</span>
+          </button>
+        </div>
+        {mustChangePassword ? (
+          <section className={`${CARD_CLS} max-w-md mx-auto mt-8 p-6 grid gap-4`}>
+            <div>
+              <h2 className="m-0 text-xl font-bold text-ink">Change temporary password</h2>
+              <p className={`${HINT_CLS} mt-1`}>
+                You must set a new password before accessing your workspace or Admin Console.
+              </p>
+            </div>
+            {pwErr && (
+              <div className="p-2.5 rounded-[8px] border border-red-500/30 bg-red-500/10 text-xs text-red-700 dark:text-red-300">
+                {pwErr}
+              </div>
+            )}
+            <form
+              className="grid gap-3"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (pwSaving) return;
+                setPwErr("");
+                setPwSaving(true);
+                try {
+                  const { resp, data, ok } = await apiPost("/api/auth/force-change-password", {
+                    current_password: curPw,
+                    new_password: newPw,
+                    confirm_password: confPw,
+                  });
+                  if (!ok) {
+                    setPwErr(apiError(resp, data, "Could not update password."));
+                    return;
+                  }
+                  await refreshMe();
+                } catch {
+                  setPwErr("Can't reach the server.");
+                } finally {
+                  setPwSaving(false);
+                }
+              }}
+            >
+              <label>
+                Current temporary password
+                <input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
+              </label>
+              <label>
+                New password (min 8 characters)
+                <input type="password" required minLength={8} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+              </label>
+              <label>
+                Confirm new password
+                <input type="password" required minLength={8} value={confPw} onChange={(e) => setConfPw(e.target.value)} />
+              </label>
+              <button type="submit" className={BTN_PRIMARY} disabled={pwSaving}>
+                {pwSaving ? "Saving…" : "Update password"}
+              </button>
+            </form>
+          </section>
+        ) : (
+        <>
+        {company?.approval_status === "pending_approval" && (
+          <div className="mb-4 rounded-[10px] border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] bg-warn-soft px-4 py-3 text-sm text-warn backdrop-blur-sm">
+            <strong>Account Pending Approval:</strong> Your registration was received and is awaiting administrator approval. Content generation is locked until approved.
+          </div>
+        )}
+        {company?.approval_status === "approved" && !isAdmin && !company?.free_generation_enabled && subscription?.status !== "active" && (
+          <div className="mb-4 rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_40%,transparent)] bg-danger-soft px-4 py-3 text-sm text-danger backdrop-blur-sm">
+            <strong>{subscription?.has_subscription ? "Licence Expired:" : "Subscription Required:"}</strong>{" "}
+            {subscription?.has_subscription
+              ? "Your package licence has expired. Contact your administrator to renew."
+              : "Your account is approved, but you need an active package subscription to generate content."}
+          </div>
+        )}
+        {company?.approval_status === "approved" && !isAdmin && subscription?.status === "active" && subscription?.days_remaining <= 7 && (
+          <div className="mb-4 rounded-[10px] border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] bg-warn-soft px-4 py-3 text-sm text-warn backdrop-blur-sm">
+            <strong>Licence Expiring Soon:</strong> Your {subscription.package_name} licence expires in {subscription.days_remaining} day(s).
+          </div>
+        )}
         {children}
+        </>
+        )}
       </main>
     </div>
   );

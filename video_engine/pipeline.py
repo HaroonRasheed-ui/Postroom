@@ -262,7 +262,18 @@ def render_scene_video(
         voice_seconds = float(validate_wav_bytes(voice.read_bytes())[0])
         words, loudness, method = word_timings(voice, plan.script, language=language)
     else:
-        voice_seconds = synthesize_voice(plan.script, voice, language=language, gender=voice_gender)
+        from video_engine.caption_extractor import extract_content_package
+
+        pkg = extract_content_package(main_description=brief)
+        voice_seconds = synthesize_voice(
+            plan.script,
+            voice,
+            language=language,
+            gender=voice_gender,
+            company=company,
+            prompt=brief,
+            dialogue_segments=pkg.character_dialogue or None,
+        )
         words, loudness, method = word_timings(voice, plan.script, language=language)
     logger.info("Scene video: %d words timed via %s, %.1fs voice", len(words), method, voice_seconds)
     silent = work / "silent.mp4"

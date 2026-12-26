@@ -7,14 +7,14 @@ export default function FlashBanner({ flash }) {
     <p
       className={`relative m-0 mb-4 py-3 pr-4 pl-11 rounded-[10px] border text-[0.9375rem] leading-normal ${
         isOk
-          ? "bg-ok-soft text-[#145c3d] border-[#bfe2cf]"
-          : "bg-danger-soft text-danger border-[#f5c8c2]"
+          ? "bg-ok-soft text-ok border-[color-mix(in_srgb,var(--ok)_35%,transparent)]"
+          : "bg-danger-soft text-danger border-[color-mix(in_srgb,var(--danger)_35%,transparent)]"
       }`}
       role="status"
     >
       <span
         aria-hidden="true"
-        className={`absolute left-3.5 top-[0.8rem] w-5 h-5 rounded-full grid place-items-center text-white text-[0.75rem] font-bold leading-none ${
+        className={`absolute left-3.5 top-[0.8rem] w-5 h-5 rounded-full grid place-items-center text-canvas text-[0.75rem] font-bold leading-none ${
           isOk ? "bg-ok" : "bg-danger"
         }`}
       >

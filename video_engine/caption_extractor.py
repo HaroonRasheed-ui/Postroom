@@ -34,19 +34,26 @@ _CAPTION_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Section boundaries that terminate a multiline caption block (keeps hashtag lines & blank lines intact!)
+# Section boundaries that terminate a multiline caption block (keeps inline hashtag lines & blank lines intact,
+# while stopping before any explicit structural heading such as Hashtags:, Video Title:, Description:, Content:!)
 _NEXT_SECTION_RE = re.compile(
     r"^(?:"
     r"#{1,6}\s+\S|"
     r"---+|\*\*\*+|___+|"
     r"(?:\*\*)?\s*(?:"
-    r"image\s+(?:description|prompt|brief|generation|instructions?)|"
-    r"video\s+(?:description|prompt|brief|generation|instructions?|script)|"
+    r"video\s+title|title|"
+    r"hashtags?|tags|"
+    r"(?:post\s+|social\s+(?:media\s+)?|linkedin\s+)?caption(?:\s+text)?|"
+    r"(?:video\s+|image\s+|post\s+)?(?:description|content)|"
+    r"image\s+(?:prompt|brief|generation|instructions?)|"
+    r"video\s+(?:prompt|brief|generation|instructions?|script)|"
     r"visual(?:\s+(?:description|prompt|style|direction|brief))?|"
     r"scene\s+\d+|"
     r"storyboard|"
-    r"voiceover|narration|script|tagline|"
+    r"voiceover(?:\s+script)?|narration|script|tagline|"
     r"on[- ]screen\s+(?:copy|text)|"
+    r"character\s+dialogue|dialogue|"
+    r"brand(?:\s+info(?:rmation)?)?|"
     r"production\s+note|design\s+brief|developer\s+brief|"
     r"alt\s+text|color\s+palette|palette|camera|lighting|music|subtitles|"
     r"duration|aspect\s+ratio|resolution|style|format|notes?|avoid|requirements?"
@@ -54,6 +61,18 @@ _NEXT_SECTION_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+
+_STRUCTURAL_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:"
+    r"video\s+title|title|"
+    r"(?:post\s+|social\s+(?:media\s+)?|linkedin\s+)?caption(?:\s+text)?|"
+    r"hashtags?|tags|"
+    r"(?:video\s+|image\s+|post\s+)?(?:description|content)"
+    r")\s*(?:\*\*)?\s*:\s*(.*)$",
+    re.IGNORECASE,
+)
+
+_HASHTAG_TOKEN_RE = re.compile(r"#[A-Za-z0-9_\u0600-\u06FF]+")
 
 
 @dataclass(frozen=True)
@@ -63,6 +82,8 @@ class ExtractedCaption:
     label: str = ""
     matched_sources: tuple[str, ...] = field(default_factory=tuple)
     stripped_description: str = ""
+    video_title: str = ""
+    hashtags: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def is_explicit(self) -> bool:
@@ -75,6 +96,38 @@ class ExtractedCaption:
             "label": self.label,
             "is_explicit": self.is_explicit,
             "matched_sources": list(self.matched_sources),
+            "video_title": self.video_title,
+            "hashtags": list(self.hashtags),
+        }
+
+
+@dataclass(frozen=True)
+class ContentPackage:
+    """Eight independent content fields extracted without structural heading leakage or duplication."""
+
+    video_title: str = ""
+    caption: str = ""
+    hashtags: tuple[str, ...] = field(default_factory=tuple)
+    on_screen_text: tuple[str, ...] = field(default_factory=tuple)
+    voiceover_script: str = ""
+    subtitles: str = ""
+    character_dialogue: tuple[dict[str, str], ...] = field(default_factory=tuple)
+    brand_info: str = ""
+    source: str = SOURCE_AI_FALLBACK
+    stripped_description: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "video_title": self.video_title,
+            "caption": self.caption,
+            "hashtags": list(self.hashtags),
+            "on_screen_text": list(self.on_screen_text),
+            "voiceover_script": self.voiceover_script,
+            "subtitles": self.subtitles,
+            "character_dialogue": [dict(d) for d in self.character_dialogue],
+            "brand_info": self.brand_info,
+            "source": self.source,
+            "stripped_description": self.stripped_description,
         }
 
 
@@ -206,6 +259,179 @@ def _extract_from_text(raw: str) -> tuple[str, str, str]:
     return caption_text, matched_label, remaining
 
 
+def _dedupe_blocks(text: str) -> str:
+    """Remove duplicated paragraph blocks or verbatim half-repeats while preserving formatting."""
+    norm = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not norm.strip():
+        return ""
+    blocks = [b for b in re.split(r"\n{2,}", norm) if b.strip()]
+    seen: set[str] = set()
+    unique: list[str] = []
+    for b in blocks:
+        key = re.sub(r"\s+", " ", b.strip()).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(b.strip("\n"))
+    return "\n\n".join(unique)
+
+
+def _extract_named_section(raw: str, label_pattern: str) -> tuple[str, str]:
+    """Extract (section_body, remaining_text) for a heading matching ``label_pattern``."""
+    if not raw or not raw.strip():
+        return "", raw or ""
+    rx = re.compile(
+        rf"^(?:#{{1,6}}\s+)?(?:\*\*)?\s*(?:{label_pattern})\s*(?:\*\*)?\s*(?::\s*(?P<inline>.*)|(?:\s*[-–—]\s*(?P<dash>.*))|\s*)$",
+        re.IGNORECASE,
+    )
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start_idx = -1
+    inline_first = ""
+    for i, ln in enumerate(lines):
+        m = rx.match(ln.strip())
+        if m:
+            start_idx = i
+            inline_first = (m.group("inline") or m.group("dash") or "").strip()
+            break
+    if start_idx < 0:
+        return "", raw
+    body: list[str] = []
+    if inline_first:
+        body.append(inline_first)
+    end_idx = len(lines)
+    for j in range(start_idx + 1, len(lines)):
+        st = lines[j].strip()
+        if st and _NEXT_SECTION_RE.match(st):
+            end_idx = j
+            break
+        body.append(lines[j])
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    remaining = "\n".join(lines[:start_idx] + lines[end_idx:]).strip()
+    return "\n".join(body), remaining
+
+
+def _extract_hashtags_list(text: str) -> tuple[str, ...]:
+    seen: set[str] = set()
+    tags: list[str] = []
+    for tok in _HASHTAG_TOKEN_RE.findall(text or ""):
+        low = tok.lower()
+        if low not in seen:
+            seen.add(low)
+            tags.append(tok)
+    return tuple(tags)
+
+
+def _strip_structural_headings(text: str) -> str:
+    """Remove standalone structural heading lines (Video Title:, Caption:, Hashtags:, Description:, Content:)."""
+    if not text:
+        return ""
+    out_lines: list[str] = []
+    for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = _STRUCTURAL_HEADING_LINE_RE.match(ln)
+        if m:
+            val = (m.group(1) or "").strip()
+            if val:
+                out_lines.append(val)
+            continue
+        out_lines.append(ln)
+    return "\n".join(out_lines).strip()
+
+
+def extract_content_package(
+    *,
+    explicit_caption: str = "",
+    main_description: str = "",
+    image_description: str = "",
+    video_description: str = "",
+    brand_info: str = "",
+) -> ContentPackage:
+    """Extract all 8 independent content fields without structural heading leakage or duplication."""
+    raw = (explicit_caption or main_description or image_description or video_description or "").strip()
+    if not raw:
+        return ContentPackage(brand_info=brand_info)
+
+    working = (explicit_caption or "").strip() or (main_description or "").strip() or (image_description or "").strip() or (video_description or "").strip()
+
+    # 1. Video Title
+    video_title, working = _extract_named_section(working, r"video\s+title|title")
+    video_title = _dedupe_blocks(video_title).split("\n")[0].strip() if video_title else ""
+
+    # 2. Hashtags (explicit Hashtags:/Tags: section — may appear multiple times if duplicated!)
+    collected_tags: list[str] = []
+    while True:
+        tag_block, next_working = _extract_named_section(working, r"hashtags?|tags")
+        if not tag_block and next_working == working:
+            break
+        for t in _extract_hashtags_list(tag_block):
+            if t.lower() not in {x.lower() for x in collected_tags}:
+                collected_tags.append(t)
+        working = next_working
+
+    # 3. Voiceover / Script / Narration
+    voiceover_script, working = _extract_named_section(working, r"voiceover(?:\s+script)?|narration|script")
+    voiceover_script = _dedupe_blocks(_strip_structural_headings(voiceover_script))
+    # Never include hashtags inside spoken voiceover
+    voiceover_script = re.sub(r"(?:^|\s)#[A-Za-z0-9_\u0600-\u06FF]+", "", voiceover_script).strip()
+
+    # 4. On-screen text
+    ost_raw, working = _extract_named_section(working, r"on[- ]screen\s+(?:copy|text)")
+    on_screen_text = tuple(ln.strip("•-* \t") for ln in ost_raw.splitlines() if ln.strip()) if ost_raw else ()
+
+    # 5. Subtitles
+    subtitles_raw, working = _extract_named_section(working, r"subtitles?")
+
+    # 6. Brand info
+    extracted_brand, working = _extract_named_section(working, r"brand(?:\s+info(?:rmation)?)?")
+    final_brand = (brand_info or extracted_brand).strip()
+
+    # 7. Character dialogue (lines like "Alex: Hello..." when not a structural heading)
+    dialogue: list[dict[str, str]] = []
+    for ln in working.splitlines():
+        m_diag = re.match(r"^\s*([A-Z][A-Za-z0-9_ ]{1,24})\s*:\s+(.+)$", ln.strip())
+        if m_diag and not _STRUCTURAL_HEADING_LINE_RE.match(ln):
+            spk, line = m_diag.group(1).strip(), m_diag.group(2).strip()
+            if spk.lower() not in {"http", "https", "note", "scene", "visual", "music", "audio"}:
+                dialogue.append({"speaker": spk, "line": line})
+
+    # 8. Caption
+    cap_text, _lbl, remaining = _extract_from_text(working)
+    if not cap_text and explicit_caption.strip():
+        cap_text = _strip_structural_headings(working)
+    cap_text = _dedupe_blocks(cap_text)
+
+    # If hashtags weren't in a separate Hashtags: section, extract any from caption for metadata
+    if not collected_tags and cap_text:
+        collected_tags = list(_extract_hashtags_list(cap_text))
+
+    # Derive voiceover_script from clean caption prose (minus hashtags) if no explicit Voiceover: section
+    if not voiceover_script and cap_text:
+        prose_lines = [
+            ln for ln in cap_text.splitlines()
+            if ln.strip() and not _HASHTAG_LINE_RE.match(ln.strip())
+        ]
+        voiceover_script = re.sub(r"\s*#[A-Za-z0-9_\u0600-\u06FF]+", "", "\n".join(prose_lines)).strip()
+
+    source = SOURCE_EXPLICIT_FIELD if explicit_caption.strip() else (
+        SOURCE_MAIN_DESC if main_description.strip() else (
+            SOURCE_IMAGE_DESC if image_description.strip() else SOURCE_VIDEO_DESC
+        )
+    )
+    return ContentPackage(
+        video_title=video_title,
+        caption=cap_text,
+        hashtags=tuple(collected_tags),
+        on_screen_text=on_screen_text,
+        voiceover_script=voiceover_script,
+        subtitles=(subtitles_raw or voiceover_script).strip(),
+        character_dialogue=tuple(dialogue),
+        brand_info=final_brand,
+        source=source if cap_text else SOURCE_AI_FALLBACK,
+        stripped_description=_strip_structural_headings(remaining),
+    )
+
+
 def extract_explicit_caption(
     *,
     explicit_caption: str = "",
@@ -214,20 +440,39 @@ def extract_explicit_caption(
     video_description: str = "",
 ) -> ExtractedCaption:
     """Resolve explicit user caption by strict precedence without merging or rewriting."""
-    candidates: list[tuple[str, str, str, str]] = []
+    candidates: list[tuple[str, str, str, str, str, tuple[str, ...]]] = []
 
     exp = (explicit_caption or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if exp.strip():
-        candidates.append((SOURCE_EXPLICIT_FIELD, exp, "explicit_caption", main_description or ""))
+        # If the explicit_caption itself contains structural headings (Video Title:, Caption:, Hashtags:),
+        # extract cleanly without leaking headings or duplicating blocks; otherwise preserve byte-for-byte.
+        if re.search(r"^\s*(?:#{1,6}\s+)?(?:\*\*)?(?:video\s+title|caption|hashtags?)\s*(?:\*\*)?\s*:", exp, re.I | re.M):
+            pkg = extract_content_package(explicit_caption=exp)
+            candidates.append((SOURCE_EXPLICIT_FIELD, pkg.caption or _dedupe_blocks(_strip_structural_headings(exp)), "explicit_caption", main_description or "", pkg.video_title, pkg.hashtags))
+        else:
+            candidates.append((SOURCE_EXPLICIT_FIELD, _dedupe_blocks(exp) if exp.count("\n\n") >= 2 else exp, "explicit_caption", main_description or "", "", ()))
 
     for src_key, raw in (
         (SOURCE_MAIN_DESC, main_description),
         (SOURCE_IMAGE_DESC, image_description),
         (SOURCE_VIDEO_DESC, video_description),
     ):
-        text, label, remaining = _extract_from_text(raw or "")
+        raw_str = raw or ""
+        title, after_title = _extract_named_section(raw_str, r"video\s+title|title")
+        tags_list: list[str] = []
+        scan_str = after_title
+        while True:
+            tb, nxt = _extract_named_section(scan_str, r"hashtags?|tags")
+            if not tb and nxt == scan_str:
+                break
+            for t in _extract_hashtags_list(tb):
+                if t.lower() not in {x.lower() for x in tags_list}:
+                    tags_list.append(t)
+            scan_str = nxt
+        text, label, remaining = _extract_from_text(scan_str)
         if text.strip():
-            candidates.append((src_key, text, label, remaining))
+            deduped = _dedupe_blocks(text)
+            candidates.append((src_key, deduped, label, remaining, title.strip(), tuple(tags_list)))
 
     if not candidates:
         return ExtractedCaption(
@@ -238,14 +483,16 @@ def extract_explicit_caption(
             stripped_description=main_description or image_description or video_description or "",
         )
 
-    chosen_src, chosen_text, chosen_label, chosen_remaining = candidates[0]
-    matched_sources = tuple(src for src, _t, _l, _r in candidates)
+    chosen_src, chosen_text, chosen_label, chosen_remaining, chosen_title, chosen_tags = candidates[0]
+    matched_sources = tuple(src for src, *_rest in candidates)
     return ExtractedCaption(
         text=chosen_text,
         source=chosen_src,
         label=chosen_label,
         matched_sources=matched_sources,
         stripped_description=chosen_remaining,
+        video_title=chosen_title,
+        hashtags=chosen_tags,
     )
 
 
@@ -261,7 +508,9 @@ __all__ = [
     "SOURCE_IMAGE_DESC",
     "SOURCE_MAIN_DESC",
     "SOURCE_VIDEO_DESC",
+    "ContentPackage",
     "ExtractedCaption",
+    "extract_content_package",
     "extract_explicit_caption",
     "strip_caption_section",
 ]

@@ -39,3 +39,7 @@ samples/
 *.studio3d.tmp.*
 *.part
 *.pdf
+
+.env.dev
+.superadmin_temp_pw.txt
+data/

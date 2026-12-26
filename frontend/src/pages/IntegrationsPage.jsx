@@ -14,6 +14,8 @@ import {
   LEDE_CLS,
   PAGE_HEAD_CLS,
   PAGE_HEAD_GHOST,
+  PANEL_CLS,
+  SECTION_TITLE_CLS,
   statusPillClass,
 } from "../ui/classes";
 
@@ -126,10 +128,20 @@ function IntegrationAppCard({ app, onSaved, onRemoved, onError }) {
         ) : app.configured ? (
           <span className={statusPillClass("warn")}>Using server settings</span>
         ) : (
-          <span className={statusPillClass("")}>Not set up</span>
+          <span className={statusPillClass("")}>{app.key === "tiktok" ? "Not configured" : "Not set up"}</span>
+        )}
+        {app.key === "tiktok" && (
+          <span className={statusPillClass(extra.env === "production" ? "ok" : "warn")}>
+            {extra.env === "production" ? "Production" : "Sandbox"}
+          </span>
         )}
       </div>
       <p className={HINT_CLS}>Covers {spec.covers}.</p>
+      {app.key === "tiktok" && !extra.audited && (
+        <div className="py-2 px-3 rounded-[8px] border border-amber-500/30 bg-amber-500/10 text-xs text-ink">
+          Test mode: TikTok posts are visible only to you (Only me), and the TikTok account must be set to Private.
+        </div>
+      )}
       {app.source === "env" && (
         <p className={HINT_CLS}>
           This app currently comes from the server's {spec.env_id} / {spec.env_secret} settings.
@@ -234,7 +246,9 @@ function IntegrationAppCard({ app, onSaved, onRemoved, onError }) {
                 onChange={(e) => setRedirectUri(e.target.value)}
               />
               <span className={HINT_CLS}>
-                Must match the portal exactly. Suggested: {app.suggested_redirect_uri}
+                {app.key === "tiktok"
+                  ? "TikTok web redirects must be a public https address. localhost is not accepted."
+                  : `Must match the portal exactly. Suggested: ${app.suggested_redirect_uri}`}
               </span>
             </label>
             {(spec.extra_fields || []).map((f) =>
@@ -252,6 +266,20 @@ function IntegrationAppCard({ app, onSaved, onRemoved, onError }) {
                     <br />
                     <span className={HINT_CLS}>{f.help}</span>
                   </span>
+                </label>
+              ) : f.kind === "select" ? (
+                <label key={f.name}>
+                  {f.label}
+                  <select
+                    value={extra[f.name] || "sandbox"}
+                    onChange={(e) =>
+                      setExtra((prev) => ({ ...prev, [f.name]: e.target.value }))
+                    }
+                  >
+                    <option value="sandbox">Sandbox</option>
+                    <option value="production">Production</option>
+                  </select>
+                  <span className={HINT_CLS}>{f.help}</span>
                 </label>
               ) : (
                 <label key={f.name}>
@@ -293,12 +321,28 @@ export default function IntegrationsPage() {
   const { company } = useAuth();
   const { hash } = useLocation();
   const [apps, setApps] = useState([]);
+  const [metaCards, setMetaCards] = useState({ facebook: null, instagram: null, x: null });
+  const [xAccounts, setXAccounts] = useState([]);
+  const [selectedXAccount, setSelectedXAccount] = useState("");
+  const [checkingX, setCheckingX] = useState(false);
+  const [selectingX, setSelectingX] = useState(false);
+  const [disconnectingMeta, setDisconnectingMeta] = useState(false);
+  const [mediaSource, setMediaSource] = useState(null);
+  const [testingMediaLink, setTestingMediaLink] = useState(false);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState(null);
 
   const loadIntegrations = useCallback(async () => {
     try {
-      const { resp, data, ok } = await apiGet("/api/integrations", { cache: "no-store" });
+      const [intRes, accRes, mediaRes] = await Promise.all([
+        apiGet("/api/integrations", { cache: "no-store" }),
+        apiGet("/api/accounts", { cache: "no-store" }),
+        apiGet("/api/media/source", { cache: "no-store" }),
+      ]);
+      if (mediaRes.ok) {
+        setMediaSource(mediaRes.data);
+      }
+      const { resp, data, ok } = intRes;
       if (!ok) {
         setBanner({ message: apiError(resp, data, "Could not load integrations."), kind: "error" });
       } else {
@@ -306,6 +350,19 @@ export default function IntegrationsPage() {
         if (data.flash && data.flash.message) {
           setBanner(data.flash);
         }
+      }
+      if (accRes.ok && accRes.data?.cards) {
+        const cards = accRes.data.cards;
+        const xCard = cards.find((c) => c.platform === "twitter_x") || null;
+        setMetaCards({
+          facebook: cards.find((c) => c.platform === "facebook_page") || null,
+          instagram: cards.find((c) => c.platform === "instagram_reels") || null,
+          x: xCard,
+        });
+        const list = Array.isArray(accRes.data.x_accounts) ? accRes.data.x_accounts : [];
+        setXAccounts(list);
+        const active = list.find((a) => a.selected) || list[0];
+        setSelectedXAccount(active?.account_id || xCard?.account_id || "");
       }
     } catch {
       setBanner({ message: "Can't reach the server. Refresh to try again.", kind: "error" });
@@ -331,12 +388,7 @@ export default function IntegrationsPage() {
         <p className="col-start-1 relative m-0 mb-1 text-accent-on-dark text-[0.8125rem] font-semibold tracking-[0.02em]">
           Admin · {company?.company_name}
         </p>
-        <h1 className="col-start-1 relative mb-1 text-white">Platform setup</h1>
-        <p className={`${LEDE_CLS} col-start-1 relative text-side-ink opacity-100`}>
-          Register one developer app per platform, once. After that, every client company connects
-          its own accounts from Social Accounts with a single Connect button. Client companies never
-          see these details.
-        </p>
+        <h1 className="col-start-1 relative mb-0 text-side-ink">Platform setup</h1>
         <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
           <Link className={PAGE_HEAD_GHOST} to="/accounts">
             Back to Social Accounts
@@ -350,6 +402,238 @@ export default function IntegrationsPage() {
         <p className={HINT_CLS}>Loading platform setup…</p>
       ) : (
         <div className="grid gap-4">
+          <section className={`${CARD_CLS} py-4 px-5 flex flex-wrap items-center justify-between gap-4`}>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <h2 className="m-0 text-base font-bold text-ink">Facebook Page &amp; Instagram</h2>
+                {metaCards.facebook?.status === "connected" ? (
+                  <span className={statusPillClass("ok")}>Connected</span>
+                ) : metaCards.facebook?.status === "needs_reconnect" ? (
+                  <span className={statusPillClass("warn")}>Reconnect needed</span>
+                ) : (
+                  <span className={statusPillClass("")}>Not connected</span>
+                )}
+              </div>
+              <p className={`${HINT_CLS} m-0 mt-1`}>
+                {metaCards.facebook?.account_name
+                  ? `Page: ${metaCards.facebook.account_name}`
+                  : "Page: Not connected"}
+                {" · "}
+                {metaCards.instagram?.account_name
+                  ? `Instagram: ${metaCards.instagram.account_name}`
+                  : "Instagram: Not connected"}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a className={BTN_PRIMARY} href="/auth/meta/start">
+                {metaCards.facebook?.status === "needs_reconnect" ? "Reconnect Facebook" : "Connect Facebook"}
+              </a>
+              {(metaCards.facebook?.status === "connected" ||
+                metaCards.instagram?.status === "connected" ||
+                metaCards.facebook?.status === "needs_reconnect") && (
+                <button
+                  type="button"
+                  className={BTN_GHOST}
+                  disabled={disconnectingMeta}
+                  onClick={async () => {
+                    setDisconnectingMeta(true);
+                    try {
+                      await apiPost("/api/accounts/disconnect", { platform: "facebook_page" });
+                      await apiPost("/api/accounts/disconnect", { platform: "instagram_reels" });
+                      setBanner({ message: "Facebook & Instagram disconnected.", kind: "ok" });
+                      await loadIntegrations();
+                    } catch {
+                      setBanner({ message: "Could not disconnect Facebook & Instagram.", kind: "error" });
+                    } finally {
+                      setDisconnectingMeta(false);
+                    }
+                  }}
+                >
+                  {disconnectingMeta ? "Disconnecting…" : "Disconnect"}
+                </button>
+              )}
+            </div>
+          </section>
+
+          <section className={`${CARD_CLS} py-4 px-5 flex flex-col gap-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <h2 className="m-0 text-base font-bold text-ink">X (Twitter)</h2>
+                  {metaCards.x?.status === "connected" ? (
+                    <span className={statusPillClass("ok")}>Connected</span>
+                  ) : metaCards.x?.status === "needs_reconnect" ? (
+                    <span className={statusPillClass("warn")}>Reconnect needed</span>
+                  ) : metaCards.x?.status === "not_set_up" ? (
+                    <span className={statusPillClass("")}>Not configured</span>
+                  ) : (
+                    <span className={statusPillClass("")}>Not connected</span>
+                  )}
+                </div>
+                <div className={`${HINT_CLS} m-0 mt-1.5 flex flex-wrap gap-x-4 gap-y-1`}>
+                  <span>
+                    Username: <strong>{metaCards.x?.account_name || "Not connected"}</strong>
+                  </span>
+                  <span>
+                    Account ID: <strong>{metaCards.x?.account_id || "—"}</strong>
+                  </span>
+                  <span>
+                    Authorization:{" "}
+                    <strong>
+                      {metaCards.x?.authorization_status === "authorized"
+                        ? "Authorized (OAuth 2.0)"
+                        : metaCards.x?.authorization_status === "refreshable"
+                          ? "Authorized (Refresh ready)"
+                          : metaCards.x?.authorization_status === "reconnect_required"
+                            ? "Reconnect required"
+                            : metaCards.x?.authorization_status === "not_configured"
+                              ? "App not configured"
+                              : "Not authorized"}
+                    </strong>
+                  </span>
+                </div>
+                {metaCards.x?.status_message && (
+                  <p className="m-0 mt-1 text-xs font-medium text-amber-700">{metaCards.x.status_message}</p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {metaCards.x?.status === "connected" || metaCards.x?.status === "needs_reconnect" ? (
+                  <a className={BTN_PRIMARY} href="/auth/x/start?next=/integrations">
+                    Reconnect Account
+                  </a>
+                ) : (
+                  <a className={BTN_PRIMARY} href="/auth/x/start?next=/integrations">
+                    Connect X Account
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className={BTN_GHOST}
+                  disabled={checkingX}
+                  onClick={async () => {
+                    setCheckingX(true);
+                    try {
+                      const { resp, data } = await apiPost("/api/accounts/x/check", {});
+                      setBanner({
+                        message: data?.message || apiError(resp, data, "Could not verify X connection."),
+                        kind: data?.ok ? "ok" : "error",
+                      });
+                      await loadIntegrations();
+                    } catch {
+                      setBanner({ message: "Could not check X connection.", kind: "error" });
+                    } finally {
+                      setCheckingX(false);
+                    }
+                  }}
+                >
+                  {checkingX ? "Checking…" : "Check Connection"}
+                </button>
+                {(metaCards.x?.status === "connected" || metaCards.x?.status === "needs_reconnect") && (
+                  <button
+                    type="button"
+                    className={BTN_GHOST}
+                    disabled={disconnectingMeta}
+                    onClick={async () => {
+                      setDisconnectingMeta(true);
+                      try {
+                        await apiPost("/api/accounts/disconnect", { platform: "twitter_x" });
+                        setBanner({ message: "X (Twitter) disconnected.", kind: "ok" });
+                        await loadIntegrations();
+                      } catch {
+                        setBanner({ message: "Could not disconnect X (Twitter).", kind: "error" });
+                      } finally {
+                        setDisconnectingMeta(false);
+                      }
+                    }}
+                  >
+                    {disconnectingMeta ? "Disconnecting…" : "Disconnect Account"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {xAccounts.length > 0 && (
+              <div className="pt-3 border-t border-black/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                  <span className="text-xs font-semibold text-ink shrink-0">Connected X Account:</span>
+                  <select
+                    className="w-auto min-w-[240px] max-w-md rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-xs text-ink"
+                    value={selectedXAccount}
+                    onChange={(e) => setSelectedXAccount(e.target.value)}
+                  >
+                    {xAccounts.map((acc) => (
+                      <option key={acc.account_id} value={acc.account_id}>
+                        {acc.account_name || acc.account_id} (ID: {acc.account_id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className={`${BTN_GHOST} shrink-0`}
+                  disabled={selectingX || !selectedXAccount}
+                  onClick={async () => {
+                    setSelectingX(true);
+                    try {
+                      const { resp, data } = await apiPost("/api/accounts/x/select", {
+                        account_id: selectedXAccount,
+                      });
+                      setBanner({
+                        message: data?.message || apiError(resp, data, "Could not select X account."),
+                        kind: data?.ok ? "ok" : "error",
+                      });
+                      await loadIntegrations();
+                    } catch {
+                      setBanner({ message: "Could not select X account.", kind: "error" });
+                    } finally {
+                      setSelectingX(false);
+                    }
+                  }}
+                >
+                  {selectingX ? "Saving…" : "Use Selected Account"}
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className={`${PANEL_CLS} !p-4 flex flex-wrap items-center justify-between gap-3`}>
+            <div>
+              <h2 className={`${SECTION_TITLE_CLS} m-0`}>Instagram Public Media URL</h2>
+              <p className={`${HINT_CLS} m-0 mt-0.5`}>
+                Active source: <strong>{mediaSource?.source || "none"}</strong>
+                {mediaSource?.base_url ? ` (${mediaSource.base_url})` : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              className={BTN_GHOST}
+              disabled={testingMediaLink}
+              onClick={async () => {
+                setTestingMediaLink(true);
+                try {
+                  const res = await apiPost("/api/media/test-public-link", {});
+                  if (res.ok) {
+                    setBanner({
+                      message: `Public media link OK (${res.data.source}: HTTP ${res.data.preflight?.status_code || 200}).`,
+                      kind: "ok",
+                    });
+                  } else {
+                    setBanner({
+                      message: apiError(res.resp, res.data, "Public media link test failed."),
+                      kind: "error",
+                    });
+                  }
+                } catch {
+                  setBanner({ message: "Could not test public media link.", kind: "error" });
+                } finally {
+                  setTestingMediaLink(false);
+                }
+              }}
+            >
+              {testingMediaLink ? "Testing..." : "Test public link"}
+            </button>
+          </section>
+
           {apps.map((a) => (
             <IntegrationAppCard
               key={a.key}

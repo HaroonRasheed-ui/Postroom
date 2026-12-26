@@ -1,9 +1,10 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ProtectedRoute, PublicOnlyRoute } from "./components/AppShell";
+import MotionBackground from "./components/MotionBackground";
+import MotionRouteSync from "./components/MotionRouteSync";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import AccountsPage from "./pages/AccountsPage";
-import CreatePage from "./pages/CreatePage";
 import DashboardPage from "./pages/DashboardPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import HistoryPage from "./pages/HistoryPage";
@@ -13,6 +14,9 @@ import ProfilePage from "./pages/ProfilePage";
 import RegisterPage from "./pages/RegisterPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
 import { SPINNER_CLS } from "./ui/classes";
+
+const AdminDashboardPage = lazy(() => import("./pages/AdminDashboardPage"));
+const CreatePage = lazy(() => import("./pages/CreatePage"));
 
 function HomeRedirect() {
   const { loading, authenticated } = useAuth();
@@ -32,8 +36,21 @@ function HomeRedirect() {
 export default function App() {
   return (
     <AuthProvider>
+      <MotionBackground />
       <BrowserRouter>
-        <Routes>
+        <MotionRouteSync />
+        <div className="relative z-[1]">
+          <Suspense
+            fallback={
+              <main className="mx-auto max-w-[1200px] pt-8 pb-16 px-[clamp(1rem,3.2vw,2.5rem)]">
+                <div className="flex items-center gap-2.5 py-6 text-sm text-muted">
+                  <span className={SPINNER_CLS} aria-hidden="true" />
+                  <span>Loading page...</span>
+                </div>
+              </main>
+            }
+          >
+          <Routes>
           <Route path="/" element={<HomeRedirect />} />
           <Route
             path="/login"
@@ -100,6 +117,14 @@ export default function App() {
             }
           />
           <Route
+            path="/admin"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminDashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/integrations"
             element={
               <ProtectedRoute requireAdmin>
@@ -108,7 +133,9 @@ export default function App() {
             }
           />
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+          </Routes>
+          </Suspense>
+        </div>
       </BrowserRouter>
     </AuthProvider>
   );

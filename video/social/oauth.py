@@ -65,7 +65,23 @@ META_SCOPES = apps.SPECS["meta"].permissions
 TIKTOK_AUTHORIZE = "https://www.tiktok.com/v2/auth/authorize/"
 TIKTOK_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
 TIKTOK_USERINFO = "https://open.tiktokapis.com/v2/user/info/"
+TIKTOK_REVOKE = "https://open.tiktokapis.com/v2/oauth/revoke/"
 TIKTOK_SCOPES = ("user.info.basic", "video.publish")
+
+
+def tiktok_scopes() -> tuple[str, ...]:
+    raw = os.getenv("TIKTOK_SCOPES", "").strip()
+    if not raw:
+        return TIKTOK_SCOPES
+    parts = [p.strip() for p in raw.replace(" ", ",").split(",") if p.strip()]
+    return tuple(parts) or TIKTOK_SCOPES
+
+
+def tiktok_pkce_pair() -> tuple[str, str]:
+    """TikTok PKCE: verifier and hex-encoded SHA256(verifier)."""
+    verifier = secrets.token_urlsafe(48)[:64]
+    challenge = hashlib.sha256(verifier.encode("ascii")).hexdigest()
+    return verifier, challenge
 
 X_AUTHORIZE = "https://x.com/i/oauth2/authorize"
 X_TOKEN = "https://api.x.com/2/oauth2/token"
@@ -159,8 +175,34 @@ def linkedin_scopes(creds: apps.AppCredentials) -> tuple[str, ...]:
 
 
 def x_scopes() -> tuple[str, ...]:
-    raw = os.getenv("X_OAUTH_SCOPES", "").strip()
+    raw = (os.getenv("X_SCOPES", "") or os.getenv("X_OAUTH_SCOPES", "")).strip()
     return tuple(raw.split()) if raw else X_DEFAULT_SCOPES
+
+
+def revoke_x_token(company_id: int) -> None:
+    """Best-effort revoke X OAuth 2.0 token before deleting from DB."""
+    creds = apps.get_credentials("x")
+    if creds is None:
+        return
+    with db.session() as conn:
+        row = conn.execute(
+            "SELECT access_token_enc, refresh_token_enc FROM social_connections WHERE company_id = ? AND platform = 'twitter_x'",
+            (int(company_id),),
+        ).fetchone()
+    if not row:
+        return
+    token = decrypt_token(row["refresh_token_enc"]) or decrypt_token(row["access_token_enc"])
+    if not token:
+        return
+    try:
+        with _http() as client:
+            client.post(
+                "https://api.x.com/2/oauth2/revoke",
+                data={"token": token, "client_id": creds.client_id},
+                headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": _x_basic(creds)},
+            )
+    except Exception:  # noqa: BLE001
+        logger.debug("Best-effort X token revoke failed for company %s", company_id)
 
 
 def start(app: str, company_id: int, *, return_to: str = "/accounts", request_base: str | None = None) -> tuple[str, str]:
@@ -195,14 +237,17 @@ def start(app: str, company_id: int, *, return_to: str = "/accounts", request_ba
             params["scope"] = ",".join(META_SCOPES)
         url = f"https://www.facebook.com/{graph_version()}/dialog/oauth?" + urllib.parse.urlencode(params)
     elif app == "tiktok":
-        # Login Kit for Web: PKCE is only required for desktop/mobile apps.
         params = {
             "client_key": creds.client_id,
             "response_type": "code",
-            "scope": ",".join(TIKTOK_SCOPES),
+            "scope": ",".join(tiktok_scopes()),
             "redirect_uri": creds.redirect_uri,
             "state": state,
         }
+        if apps.tiktok_settings()["use_pkce"]:
+            verifier, challenge = tiktok_pkce_pair()
+            params["code_challenge"] = challenge
+            params["code_challenge_method"] = "S256"
         url = TIKTOK_AUTHORIZE + "?" + urllib.parse.urlencode(params)
     elif app == "x":
         verifier, challenge = pkce_pair()
@@ -312,15 +357,18 @@ def exchange_code(app: str, creds: apps.AppCredentials, code: str, verifier: str
                         raw=data,
                     )
         elif app == "tiktok":
+            token_data = {
+                "client_key": creds.client_id,
+                "client_secret": creds.client_secret,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": creds.redirect_uri,
+            }
+            if verifier:
+                token_data["code_verifier"] = verifier
             resp = client.post(
                 TIKTOK_TOKEN,
-                data={
-                    "client_key": creds.client_id,
-                    "client_secret": creds.client_secret,
-                    "code": code,
-                    "grant_type": "authorization_code",
-                    "redirect_uri": creds.redirect_uri,
-                },
+                data=token_data,
                 headers=form_headers,
             )
             if resp.status_code == 200:
@@ -473,17 +521,17 @@ def _meta_pages(client: httpx.Client, user_token: str) -> list[dict[str, Any]]:
     return pages
 
 
-def _tiktok_user(client: httpx.Client, token: str, fallback_open_id: str) -> tuple[str, str]:
+def _tiktok_user(client: httpx.Client, token: str, fallback_open_id: str) -> tuple[str, str, str]:
     resp = client.get(
         TIKTOK_USERINFO,
-        params={"fields": "open_id,display_name"},
+        params={"fields": "open_id,union_id,avatar_url,display_name"},
         headers={"Authorization": f"Bearer {token}"},
     )
     user = ((_json(resp).get("data") or {}).get("user") or {}) if resp.status_code == 200 else {}
     open_id = str(user.get("open_id") or fallback_open_id or "")
     if not open_id:
         raise OAuthFlowError("TikTok didn't return your account id. Please try Connect again.")
-    return open_id, str(user.get("display_name") or "TikTok account")
+    return open_id, str(user.get("display_name") or "TikTok account"), str(user.get("avatar_url") or "")
 
 
 def _x_user(client: httpx.Client, token: str) -> tuple[str, str]:
@@ -558,9 +606,12 @@ def finish(app: str, company_id: int, code: str, verifier: str = "", *, request_
         return "Facebook connected. Choose the Page to publish to below."
 
     if app == "tiktok":
+        granted = {s.strip() for s in tokens.scopes.replace(",", " ").split() if s.strip()}
+        if granted and "video.publish" not in granted:
+            raise OAuthFlowError("Please allow posting permission and connect again.")
         open_id_hint = str((tokens.raw or {}).get("open_id") or "")
         with _http() as client:
-            open_id, display = _tiktok_user(client, tokens.access_token, open_id_hint)
+            open_id, display, _avatar = _tiktok_user(client, tokens.access_token, open_id_hint)
         _replace_single(company_id, "tiktok")
         save_social_connection(
             company_id=company_id, platform="tiktok", account_id=open_id, account_name=display,
@@ -626,14 +677,18 @@ def save_meta_page(company_id: int, page: dict[str, Any], *, include_instagram: 
 # --- pending choices (page pickers) ----------------------------------------------------------
 
 def save_pending(company_id: int, app: str, candidates: list[dict[str, Any]]) -> None:
+    payload_enc = encrypt_token(json.dumps(candidates))
+    created_at = _now().isoformat(timespec="seconds")
     with db.session() as conn:
-        conn.execute(
-            """
-            INSERT INTO oauth_pending (company_id, app, payload_enc, created_at) VALUES (?, ?, ?, ?)
-            ON CONFLICT(company_id, app) DO UPDATE SET payload_enc = excluded.payload_enc, created_at = excluded.created_at
-            """,
-            (company_id, app, encrypt_token(json.dumps(candidates)), _now().isoformat(timespec="seconds")),
+        cur = conn.execute(
+            "UPDATE oauth_pending SET payload_enc = ?, created_at = ? WHERE company_id = ? AND app = ?",
+            (payload_enc, created_at, company_id, app),
         )
+        if cur.rowcount == 0:
+            conn.execute(
+                "INSERT INTO oauth_pending (company_id, app, payload_enc, created_at) VALUES (?, ?, ?, ?)",
+                (company_id, app, payload_enc, created_at),
+            )
 
 
 def _load_pending(company_id: int, app: str) -> list[dict[str, Any]]:
@@ -692,9 +747,9 @@ def choose_pending(company_id: int, app: str, choice_id: str, *, include_instagr
 
 # --- refresh before publishing ---------------------------------------------------------------
 
-def _needs_refresh(expires_at: Any) -> bool:
+def _needs_refresh(expires_at: Any, *, margin: timedelta = REFRESH_MARGIN) -> bool:
     exp = _parse_iso(expires_at)
-    return exp is not None and exp - REFRESH_MARGIN <= _now()
+    return exp is not None and exp - margin <= _now()
 
 
 def _mark_needs_reconnect(connection_id: int, message: str) -> None:
@@ -727,7 +782,8 @@ def fresh_social_token(row: dict[str, Any], access_token: str) -> str:
     reconnect = f"{display} needs to be reconnected. Open Social Accounts and click Connect."
     if str(row.get("status") or "connected") == "needs_reconnect":
         raise SocialAuthError(reconnect)
-    if not _needs_refresh(row.get("expires_at")):
+    margin = timedelta(minutes=10) if platform == "tiktok" else REFRESH_MARGIN
+    if not _needs_refresh(row.get("expires_at"), margin=margin):
         return access_token
     enc = str(row.get("refresh_token_enc") or "")
     app = apps.PLATFORM_APP.get(platform)
@@ -818,7 +874,7 @@ def account_cards(company_id: int) -> list[dict[str, Any]]:
     with db.session() as conn:
         rows = conn.execute(
             "SELECT platform, account_id, account_name, status, status_message, expires_at, refresh_token_enc "
-            "FROM social_connections WHERE company_id = ? ORDER BY id DESC",
+            "FROM social_connections WHERE company_id = ? ORDER BY updated_at DESC, id DESC",
             (company_id,),
         ).fetchall()
     by_platform: dict[str, dict[str, Any]] = {}
@@ -837,17 +893,26 @@ def account_cards(company_id: int) -> list[dict[str, Any]]:
         if platform == "linkedin_personal":
             rec = (
                 {"account_name": li.get("display_name") or "your LinkedIn profile", "status": li.get("status"),
+                 "account_id": li.get("member_sub") or "", "status_message": "",
                  "expires_at": li.get("expires_at"), "refresh_token_enc": li.get("refresh_token")}
                 if li and li.get("access_token") and li.get("member_sub") else None
             )
         else:
             rec = by_platform.get(platform)
         if rec is not None:
-            expired = _needs_refresh(rec.get("expires_at")) and not rec.get("refresh_token_enc")
+            has_refresh = bool(rec.get("refresh_token_enc"))
+            expired = _needs_refresh(rec.get("expires_at")) and not has_refresh
             # A token that expired with nothing to refresh it is effectively disconnected.
             status = "needs_reconnect" if (rec.get("status") == "needs_reconnect" or expired) else "connected"
+            if status == "needs_reconnect":
+                auth_status = "reconnect_required"
+            elif has_refresh and _needs_refresh(rec.get("expires_at")):
+                auth_status = "refreshable"
+            else:
+                auth_status = "authorized"
         else:
             status = "not_connected" if configured[app] else "not_set_up"
+            auth_status = "not_connected" if configured[app] else "not_configured"
         connect_url = "/auth/linkedin?next=/accounts" if app == "linkedin" else f"/auth/{app}/connect"
         cards.append(
             {
@@ -856,10 +921,170 @@ def account_cards(company_id: int) -> list[dict[str, Any]]:
                 "label": label,
                 "posts": posts,
                 "status": status,
+                "authorization_status": auth_status,
+                "account_id": str((rec or {}).get("account_id") or ""),
                 "account_name": (rec or {}).get("account_name") or "",
+                "status_message": str((rec or {}).get("status_message") or ""),
+                "expires_at": (rec or {}).get("expires_at"),
                 "connect_url": connect_url,
                 "app_configured": configured[app],
                 "manual_allowed": platform != "linkedin_personal",
             }
         )
     return cards
+
+
+def list_x_accounts(company_id: int) -> list[dict[str, Any]]:
+    """Return non-secret X (Twitter) OAuth connections owned by this company."""
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT account_id, account_name, status, status_message, expires_at, updated_at "
+            "FROM social_connections WHERE company_id = ? AND platform = 'twitter_x' "
+            "ORDER BY updated_at DESC, id DESC",
+            (company_id,),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        d = dict(r)
+        out.append(
+            {
+                "account_id": str(d.get("account_id") or ""),
+                "account_name": str(d.get("account_name") or ""),
+                "status": str(d.get("status") or "connected"),
+                "status_message": str(d.get("status_message") or ""),
+                "expires_at": d.get("expires_at"),
+                "selected": idx == 0,
+            }
+        )
+    return out
+
+
+def select_x_account(company_id: int, account_id: str) -> dict[str, Any]:
+    """Select an already-connected X account for this company without storing passwords."""
+    acct_id = (account_id or "").strip()
+    if not acct_id:
+        raise OAuthFlowError("Select a connected X account first.")
+    now = _now().isoformat(timespec="seconds")
+    with db.session() as conn:
+        row = conn.execute(
+            "SELECT id, account_id, account_name, status FROM social_connections "
+            "WHERE company_id = ? AND platform = 'twitter_x' AND account_id = ?",
+            (company_id, acct_id),
+        ).fetchone()
+        if row is None:
+            raise OAuthFlowError("Selected X account was not found for this company.")
+        conn.execute(
+            "UPDATE social_connections SET updated_at = ? WHERE id = ?",
+            (now, int(row["id"])),
+        )
+    return {
+        "ok": True,
+        "account_id": str(row["account_id"]),
+        "account_name": str(row["account_name"] or ""),
+        "status": str(row["status"] or "connected"),
+        "message": f"Active X account set to {row['account_name'] or row['account_id']}.",
+    }
+
+
+def check_x_connection(company_id: int) -> dict[str, Any]:
+    """Verify the stored encrypted X OAuth token against /2/users/me (refreshing if needed)."""
+    with db.session() as conn:
+        row = conn.execute(
+            "SELECT * FROM social_connections WHERE company_id = ? AND platform = 'twitter_x' "
+            "ORDER BY updated_at DESC, id DESC",
+            (company_id,),
+        ).fetchone()
+    if row is None:
+        return {
+            "ok": False,
+            "platform": "twitter_x",
+            "status": "not_connected",
+            "authorization_status": "not_connected",
+            "message": "No X account is connected yet. Click Connect X Account.",
+        }
+    rec = dict(row)
+    try:
+        access = decrypt_token(str(rec.get("access_token_enc") or ""))
+    except ValueError:
+        _mark_needs_reconnect(int(rec["id"]), "Stored X token could not be decrypted. Reconnect required.")
+        return {
+            "ok": False,
+            "platform": "twitter_x",
+            "account_id": str(rec.get("account_id") or ""),
+            "account_name": str(rec.get("account_name") or ""),
+            "status": "needs_reconnect",
+            "authorization_status": "reconnect_required",
+            "message": "X authorization needs to be reconnected.",
+        }
+    try:
+        token = fresh_social_token(rec, access)
+        with _http() as client:
+            uid, display = _x_user(client, token)
+    except (SocialAuthError, OAuthFlowError) as exc:
+        _mark_needs_reconnect(int(rec["id"]), str(exc))
+        return {
+            "ok": False,
+            "platform": "twitter_x",
+            "account_id": str(rec.get("account_id") or ""),
+            "account_name": str(rec.get("account_name") or ""),
+            "status": "needs_reconnect",
+            "authorization_status": "reconnect_required",
+            "message": str(exc),
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "platform": "twitter_x",
+            "account_id": str(rec.get("account_id") or ""),
+            "account_name": str(rec.get("account_name") or ""),
+            "status": str(rec.get("status") or "connected"),
+            "authorization_status": "error",
+            "message": f"Could not reach X to verify connection: {type(exc).__name__}",
+        }
+    now = _now().isoformat(timespec="seconds")
+    with db.session() as conn:
+        conn.execute(
+            "UPDATE social_connections SET account_id = ?, account_name = ?, status = 'connected', "
+            "status_message = NULL, updated_at = ? WHERE id = ?",
+            (uid, display, now, int(rec["id"])),
+        )
+    return {
+        "ok": True,
+        "platform": "twitter_x",
+        "account_id": uid,
+        "account_name": display,
+        "status": "connected",
+        "authorization_status": "authorized",
+        "message": f"X connection verified for {display} (ID: {uid}).",
+    }
+
+
+def revoke_tiktok_token(company_id: int) -> None:
+    """Best-effort revocation of the company's TikTok access token when disconnecting."""
+    creds = apps.get_credentials("tiktok")
+    if creds is None:
+        return
+    with db.session() as conn:
+        row = conn.execute(
+            "SELECT access_token_enc FROM social_connections WHERE company_id = ? AND platform = 'tiktok' ORDER BY id DESC",
+            (company_id,),
+        ).fetchone()
+    if row is None or not row["access_token_enc"]:
+        return
+    try:
+        token = decrypt_token(str(row["access_token_enc"]))
+    except ValueError:
+        return
+    try:
+        with _http() as client:
+            client.post(
+                TIKTOK_REVOKE,
+                data={
+                    "client_key": creds.client_id,
+                    "client_secret": creds.client_secret,
+                    "token": token,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+    except httpx.HTTPError:
+        logger.debug("TikTok revoke request failed during disconnect (continuing local removal).")

@@ -108,8 +108,19 @@ def produce_commercial_video(
     sb_path.write_text(json.dumps(sb.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 1. Voiceover + word timings + subtitles (.srt / .ass)
+    from video_engine.caption_extractor import extract_content_package
+
+    pkg = extract_content_package(main_description=brief)
     voice_wav = work / "voiceover.wav"
-    voice_seconds = synthesize_voice(sb.full_script, voice_wav, language=sb.language, gender=voice_gender)
+    voice_seconds = synthesize_voice(
+        sb.full_script,
+        voice_wav,
+        language=sb.language,
+        gender=voice_gender,
+        company=company,
+        prompt=brief,
+        dialogue_segments=pkg.character_dialogue or None,
+    )
     words, _loud, _method = word_timings(voice_wav, sb.full_script, language=sb.language)
     srt_path = output_path.with_suffix(".srt")
     ass_path = output_path.with_suffix(".ass")

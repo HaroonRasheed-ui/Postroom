@@ -780,9 +780,17 @@ class GeminiTTSProvider:
         if cancel_check and cancel_check():
             raise VoiceoverError("Voiceover synthesis cancelled.")
         age = getattr(voice, "age_group", "middle") or "middle"
-        name = os.getenv(f"GEMINI_TTS_VOICE_{voice.gender.upper()}", "").strip() or _GEMINI_VOICES.get(
-            (voice.gender, age), "Charon" if voice.gender == "male" else "Kore")
+        cast = getattr(voice, "cast", None)
+        cast_gem = getattr(cast, "gemini_voice", "") if cast is not None else ""
+        name = (
+            os.getenv(f"GEMINI_TTS_VOICE_{voice.gender.upper()}", "").strip()
+            or cast_gem
+            or _GEMINI_VOICES.get((voice.gender, age), "Charon" if voice.gender == "male" else "Kore")
+        )
         tone = _TONE_HINTS.get(voice.tone, "").strip().rstrip(".").lower()
+        cast_inst = getattr(cast, "instructions", "") if cast is not None else ""
+        if speed == 1.0 and cast is not None and getattr(cast, "speed", None):
+            speed = float(cast.speed)
         # Each model has its own free daily quota, so they are tried in turn. Measured (Dec 2026): the 3.1
         # preview and 2.5 models follow a "Say ...:" style line without speaking it; the 3.8 models read any
         # instruction aloud, so they get the plain script. Arabic always goes plain (safest).
@@ -795,7 +803,10 @@ class GeminiTTSProvider:
             follows_style = any(tag in model for tag in ("2.5-", "3.1-")) and voice.language != "ar"
             prompt = clean
             if follows_style:
-                prompt = f"Say in a warm, confident, polished commercial voiceover tone{', ' + tone if tone else ''}: {clean}"
+                if cast_inst:
+                    prompt = f"Say with this voice direction ({cast_inst.strip()}): {clean}"
+                else:
+                    prompt = f"Say in a warm, confident, polished commercial voiceover tone{', ' + tone if tone else ''}: {clean}"
             body = {
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {
@@ -889,8 +900,15 @@ class CloudflareTTSProvider:
         if cancel_check and cancel_check():
             raise VoiceoverError("Voiceover synthesis cancelled.")
         model = os.getenv("CLOUDFLARE_TTS_MODEL", "").strip() or CLOUDFLARE_TTS_MODEL
-        speaker = (os.getenv(f"CLOUDFLARE_TTS_VOICE_{voice.gender.upper()}", "").strip()
-                   or _CLOUDFLARE_VOICES.get(voice.gender, "orion"))
+        cast = getattr(voice, "cast", None)
+        cast_cf = getattr(cast, "cloudflare_voice", "") if cast is not None else ""
+        if speed == 1.0 and cast is not None and getattr(cast, "speed", None):
+            speed = float(cast.speed)
+        speaker = (
+            os.getenv(f"CLOUDFLARE_TTS_VOICE_{voice.gender.upper()}", "").strip()
+            or cast_cf
+            or _CLOUDFLARE_VOICES.get(voice.gender, "orion")
+        )
         url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model}"
         r = None
         for attempt in range(2):

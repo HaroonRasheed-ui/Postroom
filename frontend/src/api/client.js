@@ -57,6 +57,14 @@ export function apiPost(url, body, options = {}) {
   return apiRequest(url, { method: "POST", body, ...options });
 }
 
+export function apiPut(url, body, options = {}) {
+  return apiRequest(url, { method: "PUT", body, ...options });
+}
+
+export function apiPatch(url, body, options = {}) {
+  return apiRequest(url, { method: "PATCH", body, ...options });
+}
+
 export function apiDelete(url, options = {}) {
   return apiRequest(url, { method: "DELETE", ...options });
 }
