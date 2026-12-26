@@ -4,6 +4,7 @@ import { apiError, apiGet, apiPost } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
 import { UiIcon } from "./Icons";
+import NotificationsPopover from "./NotificationsPopover";
 import Sidebar from "./Sidebar";
 
 // Route -> section mood (colours live in index.css under html[data-section]).
@@ -33,46 +34,6 @@ function AdminDeniedRedirect() {
     showFlash("Only your workspace admin can open Platform setup.", "error");
   }, [showFlash]);
   return <Navigate to="/accounts" replace />;
-}
-
-function NotificationBell() {
-  const { company, isAdmin, isSuperAdmin, impersonating } = useAuth();
-  const [n, setN] = useState(0);
-  const location = useLocation();
-  // Staff (not working as a client) see the admin inbox; clients see their own inbox.
-  const staff = (isAdmin || isSuperAdmin) && !impersonating;
-  useEffect(() => {
-    if (!company && !staff) return undefined;
-    let alive = true;
-    const load = () =>
-      apiGet(staff ? "/api/admin/inbox/unread-count" : "/api/notifications/unread-count", { cache: "no-store" })
-        .then(({ data, ok }) => {
-          if (alive && ok) setN(staff ? data.unread || 0 : (data.unread || 0) + (data.pending_approvals || 0));
-        })
-        .catch(() => {});
-    load();
-    const t = window.setInterval(load, 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [company, staff, location.pathname, location.hash]);
-  if (!company && !staff) return null;
-  return (
-    <Link
-      to={staff ? "/admin#inbox" : "/notifications"}
-      title={staff ? "Admin inbox" : "Notifications and approvals"}
-      aria-label={n ? `${n} new notifications` : "Notifications"}
-      className={TOPBAR_BTN + " relative no-underline"}
-    >
-      <UiIcon name="bell" size={16} />
-      {n > 0 && (
-        <span className="absolute -top-1 -right-1 min-w-[1.15rem] h-[1.15rem] px-1 rounded-full bg-[#f43f5e] text-white text-[0.625rem] font-bold grid place-items-center ring-2 ring-[var(--canvas)]">
-          {n > 99 ? "99+" : n}
-        </span>
-      )}
-    </Link>
-  );
 }
 
 const TOPBAR_BTN =
@@ -157,7 +118,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
       <Sidebar collapsed={collapsed} onToggleCollapse={toggleSidebar} />
       <main className="relative z-[1] mx-auto max-w-[1280px] pt-5 pb-12 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 page-enter">
         {impersonating && <ImpersonationBanner company={company} email={impersonatorEmail} />}
-        <header className="flex items-center justify-between gap-3 mb-4 max-[720px]:mb-3">
+        <header className="relative z-40 flex items-center justify-between gap-3 mb-4 max-[720px]:mb-3">
           <div className="min-w-0 flex items-center gap-3">
             <span
               aria-hidden="true"
@@ -174,7 +135,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <NotificationBell />
+            <NotificationsPopover buttonClass={TOPBAR_BTN} />
             <button
               type="button"
               onClick={toggleThemeMode}

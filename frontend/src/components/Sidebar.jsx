@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { apiGet } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import LogoBadge from "./LogoBadge";
 import { PlatformIcon, UiIcon } from "./Icons";
@@ -76,47 +75,16 @@ function GroupLabel({ children, collapsed }) {
 }
 
 export default function Sidebar({ collapsed = false, onToggleCollapse }) {
-  const { pathname, hash } = useLocation();
+  const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { company, user, isAdmin, isSuperAdmin, impersonating, logoUrl, logout, subscription } = useAuth();
-  const [inboxCount, setInboxCount] = useState(0);
-  const [adminCount, setAdminCount] = useState(0);
 
   const onCreatePage = pathname === "/create";
   const activePlatform = onCreatePage ? searchParams.get("platform") || "linkedin" : "";
   const [createOpen, setCreateOpen] = useState(onCreatePage);
-  const clientView = !(isSuperAdmin && !impersonating);
 
-  useEffect(() => {
-    if (!clientView || !company) return undefined;
-    let alive = true;
-    const load = () =>
-      apiGet("/api/notifications/unread-count", { cache: "no-store" })
-        .then(({ data, ok }) => alive && ok && setInboxCount((data.unread || 0) + (data.pending_approvals || 0)))
-        .catch(() => {});
-    load();
-    const t = window.setInterval(load, 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [clientView, company, pathname]);
 
-  useEffect(() => {
-    if (!isAdmin || impersonating) return undefined;
-    let alive = true;
-    const load = () =>
-      apiGet("/api/admin/inbox/unread-count", { cache: "no-store" })
-        .then(({ data, ok }) => alive && ok && setAdminCount(data.unread || 0))
-        .catch(() => {});
-    load();
-    const t = window.setInterval(load, 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, [isAdmin, impersonating, pathname]);
 
   async function handleLogout(e) {
     e.preventDefault();
@@ -245,15 +213,11 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           <NavItem to="/dashboard" icon="dashboard" label="Dashboard" section="dashboard" active={pathname === "/dashboard"} collapsed={collapsed} />
           <NavItem to="/history" icon="history" label="Content history" section="history" active={pathname === "/history"} collapsed={collapsed} />
           <NavItem to="/accounts" icon="accounts" label="Social accounts" section="accounts" active={pathname === "/accounts"} collapsed={collapsed} />
-          {clientView && (
-            <NavItem to="/notifications" icon="inbox" label="Inbox & approvals" section="inbox" active={pathname === "/notifications"} collapsed={collapsed} badge={inboxCount} />
-          )}
 
           {isAdmin && (
             <>
               <GroupLabel collapsed={collapsed}>Administration</GroupLabel>
-              <NavItem to="/admin#overview" icon="shield" label={isSuperAdmin ? "Control center" : "Admin console"} section="admin" active={pathname === "/admin" && hash !== "#inbox"} collapsed={collapsed} />
-              <NavItem to="/admin#inbox" icon="bell" label="Admin inbox" section="inbox" active={pathname === "/admin" && hash === "#inbox"} collapsed={collapsed} badge={adminCount} />
+              <NavItem to="/admin#overview" icon="shield" label={isSuperAdmin ? "Control center" : "Admin console"} section="admin" active={pathname === "/admin"} collapsed={collapsed} />
               <NavItem to="/integrations" icon="sliders" label="Platform setup" section="integrations" active={pathname === "/integrations"} collapsed={collapsed} />
             </>
           )}

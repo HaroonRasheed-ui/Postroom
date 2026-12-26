@@ -211,13 +211,13 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
-          <Link to="/notifications" className="no-underline rounded-[16px] bg-[#0b1020]/35 border border-white/20 backdrop-blur-md px-4 py-3 text-white hover:bg-[#0b1020]/45 transition-colors flex items-center justify-between gap-3">
+          <button type="button" onClick={() => window.dispatchEvent(new Event("postroom:open-notifications"))} className="text-left w-full rounded-[16px] bg-[#0b1020]/35 border border-white/20 backdrop-blur-md px-4 py-3 text-white hover:bg-[#0b1020]/45 transition-colors flex items-center justify-between gap-3">
             <span>
-              <span className="block text-[0.6875rem] uppercase tracking-[0.14em] text-white/70">Inbox</span>
+              <span className="block text-[0.6875rem] uppercase tracking-[0.14em] text-white/70">Notifications</span>
               <span className="block font-semibold">{inbox ? `${inbox} waiting for you` : "All caught up"}</span>
             </span>
             <UiIcon name="inbox" size={18} />
-          </Link>
+          </button>
         </div>
       </header>
 

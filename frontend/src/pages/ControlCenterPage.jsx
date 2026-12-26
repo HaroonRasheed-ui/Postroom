@@ -21,7 +21,6 @@ const AnalyticsPage = lazy(() => import("./SuperAdminDashboardPage"));
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "dashboard" },
-  { id: "inbox", label: "Inbox", icon: "bell" },
   { id: "clients", label: "Clients", icon: "users" },
   { id: "licenses", label: "Licenses", icon: "license" },
   { id: "approvals", label: "Approvals", icon: "check" },
@@ -335,87 +334,6 @@ function AccountPanel({ clientId, profile, onBanner, onChanged }) {
   );
 }
 
-function InboxTab({ onCount }) {
-  const [items, setItems] = useState(null);
-  const [filter, setFilter] = useState("all");
-  const navigate = useNavigate();
-  const load = useCallback(async () => {
-    const { data, ok } = await apiGet("/api/admin/inbox", { cache: "no-store" });
-    if (ok) {
-      setItems(data.items || []);
-      onCount?.(data.unread || 0);
-    }
-  }, [onCount]);
-  useEffect(() => {
-    load();
-  }, [load]);
-  async function markRead(ids) {
-    await apiPost("/api/admin/inbox/read", { ids });
-    load();
-  }
-  const groups = [
-    ["all", "All"],
-    ["approvals", "Approvals"],
-    ["licenses", "Licenses"],
-    ["content", "Client decisions"],
-    ["access", "Data access"],
-  ];
-  const shown = (items || []).filter((i) => filter === "all" || i.group === filter);
-  const unread = (items || []).filter((i) => !Number(i.is_read)).length;
-  return (
-    <section className={`${PANEL_CLS} grid gap-4`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {groups.map(([k, label]) => (
-            <button key={k} type="button" onClick={() => setFilter(k)}
-              className={`rounded-full px-3 py-1 text-[0.8125rem] font-semibold border transition-colors ${filter === k ? "gold-fill" : "border-line text-muted hover:text-ink"}`}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <button type="button" className={BTN_GHOST} disabled={!unread} onClick={() => markRead([])}>
-          <UiIcon name="check" size={14} /> Mark all as read
-        </button>
-      </div>
-      {items === null && <p className={HINT_CLS}><span className={SPINNER_CLS} aria-hidden="true" /> Loading…</p>}
-      {items && shown.length === 0 && (
-        <div className="grid place-items-center py-10 text-center gap-1">
-          <UiIcon name="inbox" size={26} />
-          <p className="m-0 font-semibold">All caught up</p>
-          <p className={`${HINT_CLS} m-0`}>New sign-ups, plan requests, expiring licenses and client decisions show up here.</p>
-        </div>
-      )}
-      <ul className="list-none m-0 p-0 grid gap-2">
-        {shown.map((n) => {
-          const isNew = !Number(n.is_read);
-          return (
-            <li key={n.id} className={`flex items-start gap-3 rounded-[12px] border px-3.5 py-3 ${isNew ? "border-brand-line bg-brand-soft/60" : "border-line bg-surface-2"}`}>
-              <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${isNew ? "bg-[var(--sec)]" : "bg-line-strong"}`} />
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={statusPillClass(n.group === "licenses" ? "warn" : n.group === "approvals" ? "" : "ok")}>{n.label}</span>
-                  <span className={HINT_CLS}>{n.company_name} · {fmtWhen(n.created_at)}</span>
-                </div>
-                <p className="m-0 mt-1 text-[0.9375rem]">{n.message}</p>
-              </div>
-              <div className="flex gap-1.5 shrink-0">
-                <button type="button" className={BTN_GHOST} onClick={() => { if (isNew) markRead([n.id]); navigate(n.link || "/admin"); }}>
-                  Open
-                </button>
-                {isNew && (
-                  <button type="button" className={BTN_GHOST} title="Mark as read" onClick={() => markRead([n.id])}>
-                    <UiIcon name="check" size={14} />
-                  </button>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
-
 function ExpiringPanel({ onBanner }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -696,7 +614,7 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
                 </span>
                 <p className="m-0 text-[0.875rem]">
                   Connected accounts, unpublished drafts and video briefs stay hidden until the client allows access from their
-                  inbox. Access lasts 24 hours.
+                  notifications. Access lasts 24 hours.
                 </p>
               </div>
               {access.pending ? (
@@ -1002,9 +920,8 @@ export default function ControlCenterPage() {
   const { isSuperAdmin, flash } = useAuth();
   const [tab, setTab] = useState(() => (window.location.hash || "#overview").slice(1));
   const location = useLocation();
-  const [inboxCount, setInboxCount] = useState(0);
   useEffect(() => {
-    if (location.hash) setTab(location.hash.slice(1));
+    if (location.hash) setTab(location.hash === "#inbox" ? "overview" : location.hash.slice(1));
   }, [location.hash]);
   const [banner, setBanner] = useState(null);
   const [catalog, setCatalog] = useState(null);
@@ -1027,8 +944,6 @@ export default function ControlCenterPage() {
     if (cl.ok) setClients(cl.data.clients || []);
     if (li.ok) setLicenses(li.data.licenses || []);
     if (ov.resp.ok) setOverview(ov.data);
-    const ib = await apiGet("/api/admin/inbox/unread-count", { cache: "no-store" });
-    if (ib.ok) setInboxCount(ib.data.unread || 0);
   }, []);
 
   useEffect(() => {
@@ -1100,11 +1015,6 @@ export default function ControlCenterPage() {
           >
             <UiIcon name={t.icon} size={14} />
             {t.label}
-            {t.id === "inbox" && inboxCount > 0 && (
-              <span className="min-w-[1.125rem] h-[1.125rem] px-1 rounded-full bg-danger text-white text-[0.625rem] grid place-items-center">
-                {inboxCount > 99 ? "99+" : inboxCount}
-              </span>
-            )}
             {t.id === "approvals" && (overview?.pending_approvals || 0) > 0 && (
               <span className="min-w-[1.125rem] h-[1.125rem] px-1 rounded-full bg-danger text-white text-[0.625rem] grid place-items-center">
                 {overview.pending_approvals}
@@ -1264,8 +1174,6 @@ export default function ControlCenterPage() {
           </div>
         </div>
       )}
-
-      {tab === "inbox" && <InboxTab onCount={setInboxCount} />}
 
       {tab === "approvals" && <ApprovalsTab catalog={catalog} onBanner={setBanner} refreshAll={refreshAll} />}
 
