@@ -393,8 +393,11 @@ def render_glass_promo(
     locked_voiceover: str = "",
     locked_tagline: str = "",
     fps: int = 25,
+    show_captions: bool = True,
 ) -> dict[str, Any]:
-    """Render a complete Glassmorphism Promo MP4 + SRT + ASS with exact target duration."""
+    """Render a complete Glassmorphism Promo MP4 + SRT + ASS with exact target duration.
+
+    ``show_captions=False`` (subtitles OFF) burns no caption bar into the frames."""
     from video.composer import ffmpeg_bin
 
     company_name, website, tagline, logo_path = _resolve_tenant_branding(company, locked_tagline=locked_tagline)
@@ -623,7 +626,7 @@ def render_glass_promo(
                     d.text((w / 2 - uw / 2, pill_y0 + int((pill_y1 - pill_y0) * 0.20)), site_txt, font=f_end_url, fill=(*TEAL_DEEP, 255))
 
             # Clean bottom safe-zone caption bar (Arabic-shaped and wrapped safely inside frame width)
-            active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "")
+            active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "") if show_captions else ""
             if active_cap:
                 dc = ImageDraw.Draw(frame)
                 max_cap_w = w * 0.86

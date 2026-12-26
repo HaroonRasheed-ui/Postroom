@@ -36,6 +36,14 @@ H3_T2V_MODEL = "minimax/h3-max-turbo/text-to-video"
 H3_I2V_MODEL = "minimax/h3-max-turbo/image-to-video"
 HAILUO02_I2V_MODEL = "fal-ai/minimax/hailuo-02/standard/image-to-video"
 LTX_T2V_MODEL = "fal-ai/ltx-video"
+# Cinematic realistic people (Gulf attire, offices, hands, faces) at a low per-second price.
+KLING25_T2V_MODEL = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video"
+# Google Veo 3.1 Fast: most realistic motion and faces, higher price (audio off: we add our own voiceover).
+VEO31_FAST_T2V_MODEL = "fal-ai/veo3.1/fast"
+REALISTIC_NEGATIVE_PROMPT = (
+    "text, letters, words, subtitles, captions, watermark, logo, signature, cartoon, anime, 3d render, cgi, "
+    "illustration, blurry, low quality, distorted face, extra fingers, deformed hands"
+)
 KLING_AVATAR_MODEL = "fal-ai/kling-video/ai-avatar/v2/standard"
 KLING_AVATAR_PRO_MODEL = "fal-ai/kling-video/ai-avatar/v2/pro"
 # MiniMax H3 Max Lip Sync: photo + audio -> talking presenter. Renders in ~20 s (Kling: ~3-4 min).
@@ -108,6 +116,32 @@ CAPABILITIES: dict[str, ProviderCapabilities] = {
         supported_resolutions=("480P", "720P"),
         default_resolution="720P",
         supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=False,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    KLING25_T2V_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=KLING25_T2V_MODEL,
+        mode="text_to_video",
+        supported_durations=(5, 10),
+        default_duration=5,
+        supported_resolutions=("480P", "768P", "1080P"),
+        default_resolution="768P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=False,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    VEO31_FAST_T2V_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=VEO31_FAST_T2V_MODEL,
+        mode="text_to_video",
+        supported_durations=(4, 6, 8),
+        default_duration=6,
+        supported_resolutions=("480P", "768P", "1080P"),
+        default_resolution="768P",
+        supported_aspect_ratios=("16:9", "9:16"),
         inherits_image_aspect_ratio=False,
         supports_end_image=False,
         supports_cancel=True,
@@ -407,6 +441,42 @@ class FalVideoProvider:
             payload["seed"] = int(req.seed)
         return payload
 
+    def build_kling25_t2v_payload(self, req: TextToVideoRequest) -> dict[str, Any]:
+        caps = self.get_capabilities(KLING25_T2V_MODEL)
+        prompt = _validate_prompt(req.prompt, min(caps.max_prompt_length, 2500))
+        duration = req.duration if req.duration is not None else caps.default_duration
+        if duration not in caps.supported_durations:
+            raise VideoValidationError(f"Unsupported duration {duration}s for Kling 2.5. Allowed: 5 or 10 s.")
+        aspect = (req.aspect_ratio or "16:9").strip()
+        if aspect not in caps.supported_aspect_ratios:
+            raise VideoValidationError(f"Unsupported aspect ratio '{aspect}' for Kling 2.5.")
+        return {
+            "prompt": prompt,
+            "duration": str(duration),
+            "aspect_ratio": aspect,
+            "negative_prompt": REALISTIC_NEGATIVE_PROMPT,
+            "cfg_scale": 0.5,
+        }
+
+    def build_veo31_fast_payload(self, req: TextToVideoRequest) -> dict[str, Any]:
+        caps = self.get_capabilities(VEO31_FAST_T2V_MODEL)
+        prompt = _validate_prompt(req.prompt, min(caps.max_prompt_length, 2500))
+        duration = req.duration if req.duration is not None else caps.default_duration
+        if duration not in caps.supported_durations:
+            raise VideoValidationError(f"Unsupported duration {duration}s for Veo 3.1 Fast. Allowed: 4, 6 or 8 s.")
+        aspect = (req.aspect_ratio or "16:9").strip()
+        if aspect not in caps.supported_aspect_ratios:
+            raise VideoValidationError(f"Unsupported aspect ratio '{aspect}' for Veo 3.1 Fast (16:9 or 9:16).")
+        res = (req.resolution or "768P").strip().upper()
+        return {
+            "prompt": prompt,
+            "aspect_ratio": aspect,
+            "duration": f"{duration}s",
+            "resolution": "1080p" if res == "1080P" else "720p",
+            "generate_audio": False,
+            "negative_prompt": REALISTIC_NEGATIVE_PROMPT,
+        }
+
     def build_kling_avatar_payload(
         self,
         req: TalkingAvatarRequest,
@@ -488,6 +558,14 @@ class FalVideoProvider:
             payload = self.build_ltx_t2v_payload(req)
             dur_val = 5
             res_val = _normalize_resolution(req.resolution, ("480P", "720P"), "720P")
+        elif req.model == KLING25_T2V_MODEL:
+            payload = self.build_kling25_t2v_payload(req)
+            dur_val = int(payload["duration"])
+            res_val = _normalize_resolution(req.resolution, ("480P", "768P", "1080P"), "768P")
+        elif req.model == VEO31_FAST_T2V_MODEL:
+            payload = self.build_veo31_fast_payload(req)
+            dur_val = int(str(payload["duration"]).rstrip("s"))
+            res_val = _normalize_resolution(req.resolution, ("480P", "768P", "1080P"), "768P")
         else:
             raise VideoValidationError(f"Model '{req.model}' does not support text-to-video.")
         estimate = self.estimate_cost(

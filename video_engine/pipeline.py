@@ -120,6 +120,13 @@ def render_scene_video(
     style = (style or "realistic").lower()
     if style not in STYLES:
         raise FreeVideoError(f"Unknown style {style!r}: use {', '.join(STYLES)}.")
+    # Subtitles OFF means no burned-in captions in ANY style (not just no .srt / .ass side files).
+    _sub_choice = (
+        subtitle_language.strip().lower()
+        if subtitle_language is not None
+        else (language if voiceover_enabled else "none")
+    )
+    show_captions = _sub_choice in ("en", "ar")
     if style == "commercial_3d":
         from video_engine.production_engine import produce_commercial_video
         from video_engine.qc_engine import extract_thumbnail, run_quality_control
@@ -140,6 +147,7 @@ def render_scene_video(
             locked_voiceover=locked_voiceover,
             locked_tagline=locked_tagline,
             music=music,
+            show_captions=show_captions,
         )
         thumb = output_path.with_name(f"{output_path.stem}_thumb.png")
         try:
@@ -189,6 +197,7 @@ def render_scene_video(
             voice_gender=voice_gender,
             locked_voiceover=locked_voiceover,
             locked_tagline=locked_tagline,
+            show_captions=show_captions,
         )
         thumb = output_path.with_name(f"{output_path.stem}_thumb.png")
         try:
@@ -281,7 +290,7 @@ def render_scene_video(
     def render(style: str) -> None:
         tl = build_scene_timeline(plan=plan, words=words, loudness=loudness, audio_seconds=voice_seconds,
                                   company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
-                                  target_seconds=float(seconds))
+                                  target_seconds=float(seconds), show_captions=show_captions and bool(words))
         feeder = make_feeder(style, tl, character=character or voice_gender, ffmpeg_exe=compositor.ffmpeg_exe(),
                              print_seconds=PRINT_SECONDS)
         write_timeline_json(tl, output_path.with_name(f"{output_path.stem}_timeline.json"))

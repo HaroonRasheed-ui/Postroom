@@ -617,17 +617,18 @@ def render_scene_banner_png(
 
     W = int(width)
     H = int(height) if height else next((h for (w, h) in ASPECT_DIMENSIONS.values() if w == W), int(round(W * 9 / 16)))
-    unit = min(W * 0.06, H * 0.05)  # 9:16 -> 43 px, 16:9 -> 36 px, 1:1 -> 54 px
+    # Compact corner card (it used to be a big centred banner across the top of every scene).
+    unit = min(W * 0.06, H * 0.05) * 0.62
     head_txt = " ".join((headline or "").split())
     sub_txt = " ".join((subtext or "").split())
     rtl = contains_arabic(head_txt) or (not head_txt and contains_arabic(sub_txt))
 
     pad = int(round(unit * 0.55))
     bar_w = max(6, int(round(unit * 0.14)))
-    max_panel_w = int(W * 0.9)
+    max_panel_w = int(W * (0.62 if H > W else 0.40))
 
     badge: Image.Image | None = None
-    if logo_path is not None and Path(logo_path).is_file():
+    if logo_path is not None and Path(logo_path).is_file() and os.getenv("SCENE_BANNER_LOGO", "0").strip() == "1":
         try:
             bh = int(unit * 1.7)
             logo = load_scaled_logo(Path(logo_path), int(bh * 2.6), bh - int(unit * 0.5))
@@ -721,8 +722,15 @@ def apply_banner_to_clip(
     *,
     aspect_ratio: str = "16:9",
     trim_seconds: float | None = None,
+    corner: str = "auto",
+    rtl: bool = False,
+    hold_seconds: float = 3.2,
 ) -> Path:
-    """Scale/pad clip, optionally trim duration, and overlay a crisp brand headline banner."""
+    """Scale/pad clip, optionally trim duration, and overlay a small headline card in a top corner.
+
+    The card slides in from the nearest edge, holds for ``hold_seconds`` and slides back out, so it never
+    stands over the footage for the whole scene. ``corner`` "auto" picks the top corner with no detected
+    face / person in it (reading side first: left, or right for Arabic)."""
     if aspect_ratio not in ASPECT_DIMENSIONS:
         raise ComposerError(f"Unsupported aspect ratio: {aspect_ratio}")
     tw, th = ASPECT_DIMENSIONS[aspect_ratio]
@@ -732,15 +740,25 @@ def apply_banner_to_clip(
     if tmp_out.exists():
         tmp_out.unlink()
 
-    y_pos = int(round(th * (0.07 if th > tw else 0.06)))
-    slide = int(round(th * 0.04))
-    # Banner animates in like an edited lower-third: fades up while sliding down into place (eased).
-    ease = "pow(1-min(1,max(0,(t-0.2)/0.5)),3)"
+    y_pos = int(round(th * (0.045 if th > tw else 0.05)))
+    margin = int(round(tw * 0.035))
+    if corner not in ("tl", "tr"):
+        corner = _pick_banner_corner(clip_path, rtl=rtl)
+    seconds = float(trim_seconds) if trim_seconds and trim_seconds > 1.0 else 5.0
+    t_in = 0.3
+    t_out = max(t_in + 1.2, min(t_in + float(hold_seconds), seconds - 0.55))
+    travel = int(round(tw * 0.12))
+    ease_in = f"pow(1-min(1,max(0,(t-{t_in})/0.45)),3)"
+    ease_out = f"pow(min(1,max(0,(t-{t_out})/0.4)),2)"
+    if corner == "tr":
+        x_expr = f"W-w-{margin}+{travel}*{ease_in}+{travel}*{ease_out}"
+    else:
+        x_expr = f"{margin}-{travel}*{ease_in}-{travel}*{ease_out}"
     fc = (
-        f"[0:v]scale={tw}:{th}:force_original_aspect_ratio=decrease,"
-        f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24,format=yuv420p[vb];"
-        f"[1:v]format=rgba,fade=t=in:st=0.2:d=0.45:alpha=1[ban];"
-        f"[vb][ban]overlay=x='(W-w)/2':y='{y_pos}-{slide}*{ease}':eval=frame:shortest=1,format=yuv420p[vout]"
+        f"[0:v]scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},"
+        f"setsar=1,fps=24,format=yuv420p[vb];"
+        f"[1:v]format=rgba,fade=t=in:st={t_in}:d=0.35:alpha=1,fade=t=out:st={t_out:.2f}:d=0.4:alpha=1[ban];"
+        f"[vb][ban]overlay=x='{x_expr}':y='{y_pos}':eval=frame:shortest=1,format=yuv420p[vout]"
     )
     cmd = [ff, "-y", "-i", str(clip_path), "-loop", "1", "-framerate", "24", "-i", str(banner_png)]
     if trim_seconds and trim_seconds > 1.0:
@@ -763,6 +781,25 @@ def apply_banner_to_clip(
     probe_media_file(tmp_out, expect_audio=False)
     tmp_out.replace(output_path)
     return output_path
+
+
+def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:
+    """Top corner ("tl" | "tr") whose area has no detected face / person (best effort, OpenCV optional)."""
+    order = ["tr", "tl"] if rtl else ["tl", "tr"]
+    try:
+        from video.safe_zones import analyze_media_safe_zones
+
+        res = analyze_media_safe_zones(clip_path, fps_sample=1.5, max_frames=6)
+        people = [b for b in (res.get("raw_boxes") or []) if getattr(b, "kind", "") in ("face", "person")]
+    except Exception:  # noqa: BLE001
+        return order[0]
+    regions = {"tl": (0.0, 0.0, 0.5, 0.22), "tr": (0.5, 0.0, 1.0, 0.22)}
+
+    def _hit(c: str) -> float:
+        x0, y0, x1, y1 = regions[c]
+        return sum(max(0.0, min(x1, b.x2) - max(x0, b.x)) * max(0.0, min(y1, b.y2) - max(y0, b.y)) for b in people)
+
+    return min(order, key=_hit)
 
 
 def concat_many_clips(

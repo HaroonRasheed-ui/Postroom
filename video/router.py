@@ -51,6 +51,8 @@ from video.providers.fal_provider import (
     H3_I2V_MODEL,
     H3_LIPSYNC_MODEL,
     H3_T2V_MODEL,
+    KLING25_T2V_MODEL,
+    VEO31_FAST_T2V_MODEL,
     HAILUO02_I2V_MODEL,
     KLING_AVATAR_MODEL,
     KLING_AVATAR_PRO_MODEL,
@@ -381,6 +383,8 @@ def _read_voice_cast(job_id: int) -> dict[str, Any] | None:
 
 def _all_fal_model_caps():
     return (
+        CAPABILITIES[KLING25_T2V_MODEL],
+        CAPABILITIES[VEO31_FAST_T2V_MODEL],
         CAPABILITIES[H3_T2V_MODEL],
         CAPABILITIES[H3_I2V_MODEL],
         CAPABILITIES[HAILUO02_I2V_MODEL],

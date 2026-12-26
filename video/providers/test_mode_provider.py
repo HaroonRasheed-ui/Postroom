@@ -174,7 +174,7 @@ class TestModeFalProvider(FalVideoProvider):
     @staticmethod
     def _seconds(payload: dict[str, Any]) -> float:
         try:
-            return float(payload.get("duration") or 5)
+            return float(str(payload.get("duration") or 5).rstrip("s"))
         except (TypeError, ValueError):
             return 5.0
 

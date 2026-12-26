@@ -87,8 +87,11 @@ def produce_commercial_video(
     locked_voiceover: str = "",
     locked_tagline: str = "",
     music: Path | None = None,
+    show_captions: bool = True,
 ) -> dict[str, Any]:
-    """Produce a complete branded 3D + Glassmorphism commercial MP4 + SRT + ASS + storyboard JSON."""
+    """Produce a complete branded 3D + Glassmorphism commercial MP4 + SRT + ASS + storyboard JSON.
+
+    ``show_captions=False`` (subtitles OFF) burns no subtitle bar into the frames."""
     from video.composer import ffmpeg_bin
 
     sb: CommercialStoryboard = build_commercial_storyboard(
@@ -250,7 +253,7 @@ def produce_commercial_video(
                                         title="GROWTH" if beat.beat_type == "context" else "IMPACT")
 
             # Clean bottom subtitle bar (Arabic-shaped and wrapped safely inside frame width)
-            active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "")
+            active_cap = next((txt for s, e, txt in chunks if s <= t <= e), "") if show_captions else ""
             if active_cap:
                 dc = ImageDraw.Draw(base)
                 shaped_cap = shape_text(active_cap)

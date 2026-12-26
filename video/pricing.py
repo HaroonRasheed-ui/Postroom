@@ -77,6 +77,28 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPricingConfig] = {
             "Indicative reference rate only; actual provider billing may differ.",
         ),
     ),
+    "fal-ai/kling-video/v2.5-turbo/pro/text-to-video": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/kling-video/v2.5-turbo/pro/text-to-video",
+        rates_per_second_usd={"480P": 0.07, "768P": 0.07, "1080P": 0.07},
+        default_resolution="768P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Kling 2.5 Turbo Pro on fal.ai (~$0.07/s = ~$0.35 per 5 s scene): realistic people and motion.",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
+    "fal-ai/veo3.1/fast": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/veo3.1/fast",
+        rates_per_second_usd={"480P": 0.15, "768P": 0.15, "1080P": 0.15},
+        default_resolution="768P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "Google Veo 3.1 Fast on fal.ai, audio off (conservative ~$0.15/s): the most lifelike faces and motion.",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
     "fal-ai/ltx-video": ModelPricingConfig(
         provider="fal",
         model="fal-ai/ltx-video",

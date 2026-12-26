@@ -17,7 +17,7 @@ const AVATAR_MODEL_IDS = [
   "fal-ai/kling-video/ai-avatar/v2/standard",
   "fal-ai/kling-video/ai-avatar/v2/pro",
 ];
-const DEFAULT_SCENE_MODEL = "minimax/h3-max-turbo/text-to-video";
+const DEFAULT_SCENE_MODEL = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video";
 const STATUS_LABELS = {
   QUEUED: "Queued",
   CLAIMED: "Starting",
@@ -2115,8 +2115,14 @@ export default function VideoWorkspace({
                       }
                     }}
                   >
+                    <option value="fal-ai/kling-video/v2.5-turbo/pro/text-to-video">
+                      Realistic people, cinematic (Kling 2.5, about $0.35 per 5 s scene) - recommended
+                    </option>
+                    <option value="fal-ai/veo3.1/fast">
+                      Ultra realistic people (Veo 3.1 Fast, about $0.90 per 6 s scene)
+                    </option>
                     <option value="minimax/h3-max-turbo/text-to-video">
-                      Dynamic scenes (about $0.13 to $0.20 per 5 s)
+                      Dynamic scenes, budget (about $0.13 to $0.20 per 5 s)
                     </option>
                     <option value="minimax/h3-max/lip-sync/image-to-video">
                       Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)
@@ -2141,6 +2147,9 @@ export default function VideoWorkspace({
                   >
                     <option value="480P">480p (lowest cost)</option>
                     <option value="768P">720p (balanced)</option>
+                    {(falModel.startsWith("fal-ai/kling-video/v2.5") || falModel === "fal-ai/veo3.1/fast") && (
+                      <option value="1080P">1080p (sharpest)</option>
+                    )}
                   </select>
                 </label>
                 <label>

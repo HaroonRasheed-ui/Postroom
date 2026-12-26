@@ -311,6 +311,10 @@ class _BeatState:
     prop_sprite: Image.Image | None = None
     prop_xy: tuple[int, int] = (0, 0)
     prop_t: float = 0.0  # when the invoice starts printing
+    # Scene videos: headline + chips live in a small corner block that slides in, holds, then slides out.
+    corner: str = ""  # "" (classic layout) | "tl" | "tr" | "ml" | "mr"
+    corner_in: float = 0.0  # beat-local seconds when the block starts sliding in
+    corner_out: float = 0.0  # beat-local seconds when it starts sliding out
 
 
 def _rounded(w: int, h: int, r: int, fill: tuple[int, ...], *, shadow: bool = True) -> Image.Image:
@@ -400,8 +404,14 @@ class Studio3DTimeline:
         mouth: str | None = None,
         bg_character: bool = False,
         target_seconds: float | None = None,
+        show_captions: bool = True,
     ) -> None:
         self.plan = plan
+        # Burned-in word captions. False when the user turned subtitles OFF: nothing is drawn at the bottom.
+        self.show_captions = bool(show_captions)
+        # Scene videos (no presenter): titles and chips are small, sit in a corner away from faces and
+        # people, and slide in / out instead of standing over the footage for the whole scene.
+        self.corner_overlays = pack is None
         # Scene videos whose moving background has its own character (2D / 3D styles): the invoice goes to
         # the side the character points at instead of the middle of the frame.
         self.bg_character = bg_character
@@ -452,9 +462,9 @@ class Studio3DTimeline:
         self.video_bgs = {k: Path(v) for k, v in backdrops.items() if Path(v).suffix.lower() in (".mp4", ".mov", ".webm")}
         self._vbg: dict[int, Image.Image] = {}
         self._scaled_cache: dict[float, dict[str, Any]] = {}
+        self._logo = self._logo_badge()  # before the beats: corner layouts keep clear of it
         self.beats = self._build_beats()
         self._caption_chunks = self._build_captions()
-        self._logo = self._logo_badge()
         self._particles = self._make_particles()
 
     # ------------------------------------------------------------------ structure
@@ -724,15 +734,133 @@ class Studio3DTimeline:
 
     def _caption_bottom(self) -> int:
         if self.portrait and self.pack is None:
-            return int(self.H * 0.90)  # scene video: captions in the lower third, title at the top
+            # Scene video: low and small, but above the bottom ~18% where Reels / TikTok / Shorts draw their UI.
+            return int(self.H * 0.81)
         return int(self.H * (PORTRAIT_TEXT_BOTTOM if self.portrait else 0.90))
 
     def _caption_font(self) -> Any:
         unit = min(self.W, self.H)
+        if self.corner_overlays:
+            return self._font(unit * (0.047 if self.portrait else 0.040), "bold")
         return self._font(unit * (0.056 if self.portrait else 0.05), "bold")
+
+    # ------------------------------------------------------------------ corner overlays (scene videos)
+
+    _SUBJECT_CACHE: dict[str, list[tuple[float, float, float, float]]] = {}
+
+    def _subject_boxes(self, set_name: str) -> list[tuple[float, float, float, float]]:
+        """Normalised (x0, y0, x1, y1) boxes of faces and people in a beat's background (best effort)."""
+        path = self.video_bgs.get(set_name) or self._backdrops.get(set_name)
+        if not path:
+            return []
+        key = str(path)
+        hit = Studio3DTimeline._SUBJECT_CACHE.get(key)
+        if hit is not None:
+            return hit
+        boxes: list[tuple[float, float, float, float]] = []
+        try:
+            from video.safe_zones import analyze_media_safe_zones
+
+            res = analyze_media_safe_zones(path, fps_sample=1.5, max_frames=6)
+            for b in res.get("raw_boxes") or []:
+                if getattr(b, "kind", "") in ("face", "person"):
+                    pad = 0.05 if b.kind == "face" else 0.02
+                    boxes.append((max(0.0, b.x - pad), max(0.0, b.y - pad), min(1.0, b.x2 + pad), min(1.0, b.y2 + pad)))
+        except Exception:  # noqa: BLE001 - OpenCV missing or unreadable clip: fall back to the default corner
+            boxes = []
+        Studio3DTimeline._SUBJECT_CACHE[key] = boxes
+        return boxes
+
+    def _corner_candidates(self) -> list[str]:
+        # Reading side first (left for English, right for Arabic), then the other top corner, then mid-height.
+        return ["tr", "tl", "mr", "ml"] if self.arabic else ["tl", "tr", "ml", "mr"]
+
+    def _corner_rect(self, corner: str, bw: int, bh: int) -> tuple[int, int, int, int]:
+        W, H = self.W, self.H
+        mx = int(W * 0.045)
+        top = int(H * (0.055 if self.portrait else 0.06))
+        if self.portrait and self._logo is not None:
+            top = max(top, int(min(W, H) * 0.02) + self._logo.height - 6)  # below the logo badge
+        if corner in ("ml", "mr"):
+            top = int(H * (0.40 if self.portrait else 0.36))
+        x = mx if corner in ("tl", "ml") else W - mx - bw
+        return x, top, x + bw, top + bh
+
+    def _choose_corner(self, st: _BeatState, bw: int, bh: int) -> str:
+        boxes = self._subject_boxes(st.beat.set_name)
+        best, best_score = self._corner_candidates()[0], None
+        for c in self._corner_candidates():
+            x0, y0, x1, y1 = self._corner_rect(c, bw, bh)
+            r = (x0 / self.W, y0 / self.H, x1 / self.W, y1 / self.H)
+            score = 0.0
+            for (a0, b0, a1, b1) in boxes:
+                ix = max(0.0, min(r[2], a1) - max(r[0], a0))
+                iy = max(0.0, min(r[3], b1) - max(r[1], b0))
+                score += ix * iy
+            if score <= 1e-6:
+                return c
+            if best_score is None or score < best_score:
+                best, best_score = c, score
+        return best
+
+    def _layout_corner(self, st: _BeatState) -> None:
+        """Small headline card + at most two chips in one corner block, placed away from faces / people."""
+        W, H = self.W, self.H
+        unit = min(W, H)
+        navy = self.brand.bg_top
+        accent = self.brand.accent
+        max_w = int(W * (0.60 if self.portrait else 0.36))
+        f, lines = _fit_wrap(
+            st.beat.headline,
+            lambda sz: self._font(sz, "bold"),
+            unit * (0.044 if self.portrait else 0.040),
+            max_w - unit * 0.08,
+            2,
+        )
+        lh = int(f.size * 1.16)
+        pad = int(unit * 0.022)
+        tw = int(max(text_width(f, shape_for_pillow(ln)) for ln in lines)) if lines else 10
+        bw, bh = tw + pad * 2 + int(unit * 0.014), lh * len(lines) + pad * 2 - int(f.size * 0.12)
+        card = _rounded(bw, bh, int(unit * 0.018), (*navy, 225))
+        d = ImageDraw.Draw(card)
+        o = 14
+        bar_x0 = o if not self.arabic else o + bw - int(unit * 0.008)
+        d.rounded_rectangle((bar_x0, o + pad * 0.55, bar_x0 + int(unit * 0.008), o + bh - pad * 0.55), 3, fill=accent)
+        for k, ln in enumerate(lines):
+            s = shape_for_pillow(ln)
+            lx = o + pad + int(unit * 0.012) if not self.arabic else o + bw - pad - int(unit * 0.012) - int(text_width(f, s))
+            d.text((lx, o + pad + k * lh - int(f.size * 0.08)), s, font=f, fill=(255, 255, 255))
+        chip_font = self._font(unit * (0.031 if self.portrait else 0.029), "semibold")
+        chips = [self._chip(c, chip_font, max_w) for c in list(st.beat.callouts)[:2]]
+        gap = int(unit * 0.010)
+        block_w = max([card.width - 28] + [c.width - 28 for c in chips])
+        block_h = card.height - 28 + sum(c.height - 28 + gap for c in chips)
+        corner = self._choose_corner(st, block_w, block_h)
+        x0, y0, x1, _ = self._corner_rect(corner, block_w, block_h)
+        right = corner in ("tr", "mr")
+        st.corner = corner
+        st.headline_sprite = card
+        st.panel_xy = ((x1 - (card.width - 28)) - 14 if right else x0 - 14, y0 - 14)
+        cy = y0 + card.height - 28 + gap
+        st.callout_sprites, st.callout_xy = [], []
+        for ch in chips:
+            cx = (x1 - (ch.width - 28)) - 14 if right else x0 - 14
+            st.callout_sprites.append(ch)
+            st.callout_xy.append((cx, cy - 14))
+            cy += ch.height - 28 + gap
+        st.callout_times = st.callout_times[: len(st.callout_sprites)]
+        # Visible window: in at 0.25 s, out after ~3.2 s (or before the cut on short beats).
+        dur = max(0.8, st.t1 - st.t0)
+        st.corner_in = min(0.25, dur * 0.15)
+        st.corner_out = max(st.corner_in + 0.9, min(3.4, dur - 0.45))
 
     def _layout_panel(self, st: _BeatState) -> None:
         W, H = self.W, self.H
+        if self.corner_overlays and st.beat.kind != "cta":
+            self._layout_corner(st)
+            if st.prop == "invoice":
+                self._layout_invoice(st)
+            return
         x, y, max_w = self._panel_box(st)
         unit = min(W, H)
         navy = self.brand.bg_top
@@ -1024,6 +1152,10 @@ class Studio3DTimeline:
         f = self._caption_font()
         space = text_width(f, " ")
         max_w = self._text_column("left")[1] - min(self.W, self.H) * 0.03
+        if self.corner_overlays:
+            max_w = self.W * (0.82 if self.portrait else 0.62)
+        max_words = 6 if self.corner_overlays else 9
+        max_lines = 1 if self.corner_overlays else 2  # reel style: one clean line at a time
 
         def _lines(ws: list[TimedWord]) -> int:
             line, x = 1, 0.0
@@ -1039,7 +1171,7 @@ class Studio3DTimeline:
         cur: list[TimedWord] = []
         for w in self.words:
             gap = (w.start - cur[-1].end) if cur else 0.0
-            if cur and (_lines(cur + [w]) > 2 or gap > 0.55 or len(cur) >= 9):
+            if cur and (_lines(cur + [w]) > max_lines or gap > 0.55 or len(cur) >= max_words):
                 chunks.append(cur)
                 cur = []
             cur.append(w)
@@ -1095,12 +1227,16 @@ class Studio3DTimeline:
             bx0 = col_x + col_w - block_w + int(f.size * 0.25)
         else:
             bx0 = col_x - int(f.size * 0.25)
-        d.rounded_rectangle((bx0, 0, bx0 + block_w, n_lines * lh + 22), int(f.size * 0.4), fill=(*self.brand.bg_top, 150))
+        clean = self.corner_overlays  # scene videos: no plate, white words with a soft outline (like a reel)
+        if clean:
+            bx0 = (W - block_w) // 2
+        else:
+            d.rounded_rectangle((bx0, 0, bx0 + block_w, n_lines * lh + 22), int(f.size * 0.4), fill=(*self.brand.bg_top, 150))
         for k, (w, (x, ww, ln)) in enumerate(zip(words, boxes)):
             lw = line_w[ln]
             if self.arabic:
                 x = lw - x - ww
-            if self.portrait:
+            if self.portrait or clean:
                 lx = (W - lw) // 2 + x
             elif self.arabic:
                 lx = col_x + col_w - pad_x - lw + x
@@ -1108,6 +1244,12 @@ class Studio3DTimeline:
                 lx = col_x + pad_x + x
             ly = ln * lh + 10
             s = shape_for_pillow(w.text)
+            if clean:
+                sw = max(2, f.size // 14)
+                d.text((lx + max(1, f.size // 22), ly + max(1, f.size // 18)), s, font=f, fill=(0, 0, 0, 120))
+                col = (255, 255, 255) if k != active else tuple(min(255, int(c * 0.35 + 255 * 0.65)) for c in self.brand.accent)
+                d.text((lx, ly), s, font=f, fill=col, stroke_width=sw, stroke_fill=(12, 14, 20))
+                continue
             if k == active:
                 pad = int(f.size * 0.22)
                 d.rounded_rectangle((lx - pad, ly - pad * 0.45, lx + ww + pad, ly + f.size * 1.18 + pad * 0.2), int(f.size * 0.25),
@@ -1233,6 +1375,18 @@ class Studio3DTimeline:
             return hit
         W, H = self.W, self.H
         a = np.zeros((H, W), dtype=np.float32)
+        if self.corner_overlays:
+            # Light touch: the footage stays clean. A faint top fade for the small title block and, only when
+            # captions are on, a soft bottom fade behind them.
+            yy = np.linspace(0, 1, H)[:, None] * np.ones((1, W), dtype=np.float32)
+            a += np.clip(1 - yy / 0.22, 0, 1) ** 1.6 * 0.28
+            if self.show_captions:
+                a += np.clip((yy - 0.70) / 0.30, 0, 1) ** 1.6 * 0.42
+            navy = (8, 12, 20)
+            img = Image.new("RGBA", (W, H), (*navy, 0))
+            img.putalpha(Image.fromarray(np.clip(a * 255, 0, 255).astype(np.uint8)))
+            self._backdrop_cache[key] = img  # type: ignore[assignment]
+            return img
         if self.portrait:
             yy = np.linspace(0, 1, H)[:, None]
             a += np.clip(1 - yy / 0.45, 0, 1) ** 1.5 * 0.62 + np.clip((yy - 0.66) / 0.34, 0, 1) ** 1.5 * 0.72
@@ -1317,8 +1471,36 @@ class Studio3DTimeline:
         coeffs = (c / r, s / r, pu - (c * px + s * py) / r, -s / r, c / r, pv - (-s * px + c * py) / r)
         return img.transform((W, H), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BICUBIC)
 
+    def _draw_corner(self, frame: Image.Image, st: _BeatState, lt: float) -> Image.Image:
+        """Corner block motion: slides in from the nearest edge, holds, slides back out and is gone."""
+        W, H = self.W, self.H
+        right = st.corner in ("tr", "mr")
+        sign = 1 if right else -1
+        p_in = _ease_back(min(1.0, max(0.0, (lt - st.corner_in) / 0.42)))
+        p_out = _ease(min(1.0, max(0.0, (lt - st.corner_out) / 0.38)))
+        if p_in <= 0 or p_out >= 1:
+            return frame
+        travel = int(W * 0.10)
+
+        def _place(spr: Image.Image, x: int, y: int, delay: float) -> None:
+            k_in = _ease_back(min(1.0, max(0.0, (lt - st.corner_in - delay) / 0.42)))
+            if k_in <= 0:
+                return
+            alpha = min(1.0, k_in * 1.6) * (1.0 - p_out)
+            dx = int(sign * ((1.0 - min(1.0, k_in)) * travel + p_out * travel))
+            sp = spr if alpha >= 0.999 else _fade(spr, alpha)
+            frame.alpha_composite(sp, _clip_xy(x + dx, y, sp, W, H))
+
+        if st.headline_sprite is not None:
+            _place(st.headline_sprite, st.panel_xy[0], st.panel_xy[1], 0.0)
+        for k, (spr, (x, y)) in enumerate(zip(st.callout_sprites, st.callout_xy)):
+            _place(spr, x, y, 0.16 * (k + 1))
+        return frame
+
     def _draw_panel(self, frame: Image.Image, st: _BeatState, t: float, lt: float) -> Image.Image:
         W, H = self.W, self.H
+        if st.corner:
+            return self._draw_corner(frame, st, lt)
         # ---------------- panel: headline card + callout chips
         if st.headline_sprite is not None:
             p_in = _ease_out((lt - 0.2) / 0.4)
@@ -1364,9 +1546,12 @@ class Studio3DTimeline:
         # Global overlays: logo badge and captions.
         if self._logo is not None and st.beat.kind != "cta":
             unit = min(self.W, self.H)
-            lx = self.W - self._logo.width - int(unit * 0.02) + 14 if (self.portrait or st.panel_side == "left") else int(unit * 0.02) - 14
+            on_right = (self.portrait or st.panel_side == "left") if not st.corner else (
+                self.portrait or st.corner in ("tl", "ml"))
+            lx = self.W - self._logo.width - int(unit * 0.02) + 14 if on_right else int(unit * 0.02) - 14
             img.alpha_composite(self._logo, (max(0, lx), max(0, int(unit * 0.02) - 14)))
-        self._draw_captions(img, t, st.panel_side)
+        if self.show_captions:
+            self._draw_captions(img, t, st.panel_side)
         return img
 
     def warm(self) -> None:
@@ -1431,6 +1616,7 @@ def render_character3d_video(
     cancel_check: Callable[[], bool] | None = None,
     voice_path: Path | None = None,
     mouth: str | None = None,
+    show_captions: bool = True,
 ) -> AnimatedRenderResult:
     """Render the silent presenter picture (the worker mixes the same voiceover + music afterwards).
 
@@ -1469,7 +1655,8 @@ def render_character3d_video(
             mouth = "shapes"
     tl = Studio3DTimeline(plan=plan, words=words, loudness=loudness, pack=pack, backdrops=backdrops,
                           brand=resolve_animated_brand(company), width=width, height=height,
-                          audio_seconds=audio_seconds, face_track=face_track, mouth=mouth)
+                          audio_seconds=audio_seconds, face_track=face_track, mouth=mouth,
+                          show_captions=show_captions)
     return encode_timeline(tl, output_path, cancel_check=cancel_check)
 
 
