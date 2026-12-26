@@ -1282,6 +1282,8 @@ def api_me(request: Request):
         "is_admin": is_admin,
         "is_super_admin": is_super_admin,
         "must_change_password": bool((actor or {}).get("must_change_password")),
+        "impersonating": bool(request.session.get("impersonator_id")),
+        "impersonator_email": str(request.session.get("impersonator_email") or ""),
         "subscription": sub,
         "has_logo": bool(logo_asset),
         "logo_url": f"/api/profile/logo?v={logo_asset['id']}" if logo_asset else None,

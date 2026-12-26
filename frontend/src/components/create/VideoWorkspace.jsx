@@ -11,6 +11,7 @@ import {
 } from "../../ui/classes";
 import FlashBanner from "../FlashBanner";
 import { UiIcon } from "../Icons";
+import { useAuth } from "../../context/AuthContext";
 
 const AVATAR_MODEL_IDS = [
   "minimax/h3-max/lip-sync/image-to-video",
@@ -182,6 +183,8 @@ export default function VideoWorkspace({
   const [videoSubmitting, setVideoSubmitting] = useState(false);
 
   const [activeJob, setActiveJob] = useState(null);
+  const { impersonating } = useAuth();
+  const [sendingApproval, setSendingApproval] = useState(false);
   const [progressStage, setProgressStage] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -2673,7 +2676,31 @@ export default function VideoWorkspace({
                 )}
 
                 <div className="flex flex-wrap gap-2 items-center">
-                  {selectedPlatform === "twitter_x" && xEngine === "selenium" ? (
+                  {impersonating && (
+                    <button
+                      type="button"
+                      className={BTN_PRIMARY}
+                      disabled={sendingApproval || !activeJob}
+                      onClick={async () => {
+                        setSendingApproval(true);
+                        try {
+                          const { resp, data, ok } = await apiPost("/api/approvals/request", {
+                            item_type: "video_job",
+                            item_id: activeJob.id,
+                            platforms: [publishTarget()],
+                            caption: publishCaption || "",
+                          });
+                          setPublishResults(ok ? data.message : apiError(resp, data, "Could not send for approval."));
+                        } finally {
+                          setSendingApproval(false);
+                        }
+                      }}
+                    >
+                      <UiIcon name="check" size={15} />
+                      {sendingApproval ? "Sending…" : "Send to client for approval"}
+                    </button>
+                  )}
+                  {impersonating ? null : selectedPlatform === "twitter_x" && xEngine === "selenium" ? (
                     <button
                       type="button"
                       className={BTN_PRIMARY}

@@ -9,6 +9,7 @@ import {
   SPINNER_CLS,
 } from "../../ui/classes";
 import FlashBanner from "../FlashBanner";
+import { useAuth } from "../../context/AuthContext";
 import { UiIcon } from "../Icons";
 
 const STEP_RAIL_CARD =
@@ -37,6 +38,25 @@ export default function LinkedInImageWorkspace({
   publishKey = "linkedin_personal",
 }) {
   const isLinkedIn = platformKey === "linkedin";
+  const { impersonating } = useAuth();
+  const [sendingApproval, setSendingApproval] = useState(false);
+
+  async function handleSendForApproval() {
+    if (!draft || sendingApproval) return;
+    setSendingApproval(true);
+    setBanner(null);
+    try {
+      const { resp, data, ok } = await apiPost("/api/approvals/request", {
+        item_type: "draft",
+        item_id: draft.id,
+        platforms: [publishKey],
+        caption: draft.caption || captionText,
+      });
+      setBanner({ message: ok ? data.message : apiError(resp, data, "Could not send for approval."), kind: ok ? "ok" : "error" });
+    } finally {
+      setSendingApproval(false);
+    }
+  }
   // Non-LinkedIn platforms: connection state comes from the Accounts cards.
   const [account, setAccount] = useState(null);
   useEffect(() => {
@@ -315,7 +335,7 @@ export default function LinkedInImageWorkspace({
                   ))}
                 </select>
               </label>
-              <label className="col-span-full">
+              <label className="col-span-full" hidden={!isLinkedIn}>
                 Publish to
                 <select name="linkedin_destination" defaultValue="personal">
                   <option value="personal">
@@ -491,7 +511,12 @@ export default function LinkedInImageWorkspace({
                 </p>
                 <p className="mt-1.5 mb-3 whitespace-pre-wrap">{draft.caption}</p>
                 <div className="flex flex-wrap gap-2 items-center">
-                  <form onSubmit={handlePublish} className="inline-flex">
+                  {impersonating && (
+                    <button type="button" className={BTN_PRIMARY} disabled={sendingApproval || !hasImage} onClick={handleSendForApproval}>
+                      {sendingApproval ? "Sending…" : "Send to client for approval"}
+                    </button>
+                  )}
+                  <form onSubmit={handlePublish} className="inline-flex" hidden={impersonating}>
                     <button
                       type="submit"
                       className={BTN_PRIMARY}

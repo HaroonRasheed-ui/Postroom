@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { apiError, apiPost } from "../api/client";
+import { apiError, apiGet, apiPost } from "../api/client";
 import AuthBrand, { AuthPoint } from "../components/AuthBrand";
 import FlashBanner from "../components/FlashBanner";
 import { useAuth } from "../context/AuthContext";
@@ -61,6 +61,14 @@ export default function RegisterPage() {
   const { flash, showFlash, clearFlash, applyServerPayload, themeMode, toggleThemeMode } = useAuth();
 
   const [accountType, setAccountType] = useState("company");
+  const [catalog, setCatalog] = useState({ tiers: [], periods: [] });
+  const [reqTier, setReqTier] = useState("growth");
+  const [reqPeriod, setReqPeriod] = useState("demo");
+  useEffect(() => {
+    apiGet("/api/plans/catalog")
+      .then(({ data, ok }) => ok && setCatalog({ tiers: data.tiers || [], periods: data.periods || [] }))
+      .catch(() => {});
+  }, []);
   const [step, setStep] = useState(1); // 1 = Verification, 2 = Profile Info
   const [countryQuery, setCountryQuery] = useState("");
   const [dialCode, setDialCode] = useState("");
@@ -291,6 +299,8 @@ export default function RegisterPage() {
         fd.append("otp_channel", otpChannel);
         fd.append("otp_verification_token", otpToken);
         fd.append("logo", logoFile);
+        fd.append("requested_tier", reqTier);
+        fd.append("requested_period", reqPeriod);
         const r = await fetch("/api/auth/register-with-logo", {
           method: "POST",
           credentials: "same-origin",
@@ -305,6 +315,8 @@ export default function RegisterPage() {
           account_type: accountType,
           otp_channel: otpChannel,
           otp_verification_token: otpToken,
+          requested_tier: reqTier,
+          requested_period: reqPeriod,
         });
         resp = res.resp;
         data = res.data;
@@ -778,6 +790,41 @@ export default function RegisterPage() {
                     </label>
                   </div>
                 </>
+              )}
+
+              {catalog.tiers.length > 0 && (
+                <fieldset className="mt-1 grid gap-2 rounded-[12px] border border-line p-3">
+                  <legend className="px-1 text-[0.8125rem] font-semibold text-ink">Choose your plan</legend>
+                  <div className="grid grid-cols-3 max-[540px]:grid-cols-1 gap-2">
+                    {catalog.tiers.map((t) => (
+                      <button
+                        key={t.code}
+                        type="button"
+                        onClick={() => setReqTier(t.code)}
+                        className={`rounded-[10px] border px-3 py-2.5 text-left transition-all ${
+                          reqTier === t.code ? "gold-fill shadow-sm" : "border-line bg-surface hover:border-brand"
+                        }`}
+                      >
+                        <span className="block font-semibold">{t.label}</span>
+                        <span className="block text-[0.75rem] opacity-80">
+                          {t.max_platforms} platform{t.max_platforms === 1 ? "" : "s"}
+                          {t.allow_paid_ai ? " · AI video" : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <label className="grid gap-1 text-[0.8125rem] font-semibold text-ink">
+                    Billing period
+                    <select value={reqPeriod} onChange={(e) => setReqPeriod(e.target.value)}>
+                      {catalog.periods.map((pr) => (
+                        <option key={pr.code} value={pr.code}>
+                          {pr.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className={`${HINT_CLS} m-0`}>Your account and plan are activated after our team approves them.</p>
+                </fieldset>
               )}
 
               <div className="mt-1 flex items-center justify-end gap-2">

@@ -16,6 +16,7 @@ const NAV_LINKS_BEFORE = [{ to: "/dashboard", icon: "dashboard", label: "Dashboa
 const NAV_LINKS_AFTER = [
   { to: "/history", icon: "history", label: "Content History" },
   { to: "/accounts", icon: "accounts", label: "Social Accounts" },
+  { to: "/notifications", icon: "inbox", label: "Inbox & Approvals", clientOnly: true },
 ];
 const SETTINGS_LINK = { to: "/profile", icon: "settings", label: "Settings" };
 
@@ -23,7 +24,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { company, user, isAdmin, isSuperAdmin, logoUrl, logout } = useAuth();
+  const { company, user, isAdmin, isSuperAdmin, impersonating, logoUrl, logout } = useAuth();
 
   const onCreatePage = pathname === "/create";
   const activePlatform = onCreatePage ? searchParams.get("platform") || "linkedin" : "";
@@ -205,7 +206,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           )}
         </div>
 
-        {NAV_LINKS_AFTER.map((item) => {
+        {NAV_LINKS_AFTER.filter((item) => !(item.clientOnly && isSuperAdmin && !impersonating)).map((item) => {
           const active = pathname === item.to;
           return (
             <Link
@@ -244,7 +245,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
                   pathname === "/admin" ? "text-[#1B100B]" : "text-side-muted"
                 }`}
               />
-              {!collapsed && <span className="truncate">Admin Console</span>}
+              {!collapsed && <span className="truncate">{isSuperAdmin ? "Control Center" : "Admin Console"}</span>}
             </Link>
             <Link
               to="/integrations"

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Navigate, useLocation } from "react-router-dom";
-import { apiError, apiPost } from "../api/client";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { apiError, apiGet, apiPost } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
 import { UiIcon } from "./Icons";
@@ -14,8 +14,70 @@ function AdminDeniedRedirect() {
   return <Navigate to="/accounts" replace />;
 }
 
+function NotificationBell() {
+  const { company, isSuperAdmin, impersonating } = useAuth();
+  const [counts, setCounts] = useState({ unread: 0, pending_approvals: 0 });
+  const location = useLocation();
+  useEffect(() => {
+    if (!company || (isSuperAdmin && !impersonating)) return undefined;
+    let alive = true;
+    const load = () =>
+      apiGet("/api/notifications/unread-count", { cache: "no-store" })
+        .then(({ data, ok }) => {
+          if (alive && ok) setCounts({ unread: data.unread || 0, pending_approvals: data.pending_approvals || 0 });
+        })
+        .catch(() => {});
+    load();
+    const t = window.setInterval(load, 30000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [company, isSuperAdmin, impersonating, location.pathname]);
+  if (!company || (isSuperAdmin && !impersonating)) return null;
+  const n = counts.unread + counts.pending_approvals;
+  return (
+    <Link
+      to="/notifications"
+      title="Notifications and approvals"
+      aria-label={n ? `${n} new notifications` : "Notifications"}
+      className="relative inline-flex items-center gap-2 rounded-full border border-line bg-surface backdrop-blur-md px-3 py-1.5 text-xs font-semibold text-ink shadow-sm hover:border-brand hover:bg-surface-2 transition-all no-underline"
+    >
+      <UiIcon name="bell" size={14} />
+      <span>Inbox</span>
+      {n > 0 && (
+        <span className="absolute -top-1.5 -right-1.5 min-w-[1.25rem] h-5 px-1 rounded-full bg-danger text-white text-[0.6875rem] font-bold grid place-items-center shadow ring-2 ring-[var(--bg)]">
+          {n > 99 ? "99+" : n}
+        </span>
+      )}
+    </Link>
+  );
+}
+
+function ImpersonationBanner({ company, email }) {
+  const { refreshMe } = useAuth();
+  const navigate = useNavigate();
+  async function stop() {
+    await apiPost("/api/admin/impersonate/stop", {});
+    await refreshMe();
+    navigate("/admin", { replace: true });
+  }
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[color-mix(in_srgb,var(--warn)_45%,transparent)] bg-warn-soft px-4 py-2.5 text-[0.8125rem] text-ink shadow-sm">
+      <span>
+        <strong>Working as {company?.company_name || "client"}</strong>
+        {email ? <span className="text-muted"> · signed in as {email}</span> : null}. Posts you prepare here are
+        sent to the client for approval before anything is published.
+      </span>
+      <button type="button" onClick={stop} className="rounded-[7px] border border-line-strong bg-surface px-3 py-1 font-semibold hover:border-brand">
+        Exit client view
+      </button>
+    </div>
+  );
+}
+
 export function ProtectedRoute({ children, requireAdmin = false }) {
-  const { loading, authenticated, isAdmin, company, subscription, mustChangePassword, refreshMe, themeMode, toggleThemeMode } = useAuth();
+  const { loading, authenticated, isAdmin, company, subscription, mustChangePassword, refreshMe, themeMode, toggleThemeMode, impersonating, impersonatorEmail } = useAuth();
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [confPw, setConfPw] = useState("");
@@ -71,7 +133,9 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
     >
       <Sidebar collapsed={collapsed} onToggleCollapse={toggleSidebar} />
       <main className="relative z-[1] mx-auto max-w-[1200px] pt-4 pb-10 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 page-enter">
-        <div className="flex justify-end items-center mb-2.5">
+        {impersonating && <ImpersonationBanner company={company} email={impersonatorEmail} />}
+        <div className="flex justify-end items-center gap-2 mb-2.5">
+          <NotificationBell />
           <button
             type="button"
             onClick={toggleThemeMode}

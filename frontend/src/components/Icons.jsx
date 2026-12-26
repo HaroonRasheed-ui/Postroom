@@ -241,6 +241,44 @@ export function UiIcon({ name, size = 18, className = "" }) {
         </>
       )}
       {name === "moon" && <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />}
+      {name === "bell" && (
+        <>
+          <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9z" />
+          <path d="M10 19a2 2 0 0 0 4 0" />
+        </>
+      )}
+      {name === "users" && (
+        <>
+          <circle cx="9" cy="8" r="3.2" />
+          <path d="M3.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5" />
+          <circle cx="17" cy="9" r="2.4" />
+          <path d="M15.5 14.2c2.3.2 4.1 1.8 4.6 4.8" />
+        </>
+      )}
+      {name === "key" && (
+        <>
+          <circle cx="8" cy="14" r="4" />
+          <path d="m11 11 8-8M16 6l2 2M14 8l2 2" />
+        </>
+      )}
+      {name === "license" && (
+        <>
+          <rect x="4" y="3.5" width="16" height="17" rx="2.5" />
+          <path d="M8 8h8M8 12h8M8 16h5" />
+        </>
+      )}
+      {name === "lock" && (
+        <>
+          <rect x="5" y="10.5" width="14" height="10" rx="2" />
+          <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+        </>
+      )}
+      {name === "inbox" && (
+        <>
+          <path d="M3.5 13.5 6 5h12l2.5 8.5V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z" />
+          <path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" />
+        </>
+      )}
     </svg>
   );
 }

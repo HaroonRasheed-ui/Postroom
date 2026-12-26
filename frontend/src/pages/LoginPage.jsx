@@ -24,6 +24,44 @@ export default function LoginPage() {
   const [mustChangePw, setMustChangePw] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [needCode, setNeedCode] = useState(false);
+  const [code, setCode] = useState("");
+
+  function finishLogin(data) {
+    applyServerPayload(data);
+    const target = data.redirect_to || "/dashboard";
+    if (target.startsWith("/auth/")) {
+      window.location.assign(target);
+    } else {
+      navigate(target, { replace: true });
+    }
+  }
+
+  async function handleCode(e) {
+    e.preventDefault();
+    if (submitting) return;
+    clearFlash();
+    setSubmitting(true);
+    try {
+      const { resp, data, ok } = await apiPost("/api/auth/2fa/verify", { code });
+      if (!ok) {
+        showFlash(apiError(resp, data, "That code is not right."), "error");
+        if (resp.status === 401) setNeedCode(false);
+        return;
+      }
+      if (data.must_change_password) {
+        setNeedCode(false);
+        setMustChangePw(true);
+        showFlash("You must change your temporary password before continuing.", "info");
+        return;
+      }
+      finishLogin(data);
+    } catch {
+      showFlash("Can't reach the server. Check your connection and try again.", "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -36,18 +74,18 @@ export default function LoginPage() {
         showFlash(apiError(resp, data, "That email and password do not match."), "error");
         return;
       }
+      if (data.two_factor_required) {
+        setNeedCode(true);
+        setCode("");
+        showFlash(data.message || "Enter the 6-digit code from your authenticator app.", "info");
+        return;
+      }
       if (data.must_change_password) {
         setMustChangePw(true);
         showFlash("You must change your temporary password before continuing.", "info");
         return;
       }
-      applyServerPayload(data);
-      const target = data.redirect_to || "/dashboard";
-      if (target.startsWith("/auth/")) {
-        window.location.assign(target);
-      } else {
-        navigate(target, { replace: true });
-      }
+      finishLogin(data);
     } catch {
       showFlash("Can't reach the server. Check your connection and try again.", "error");
     } finally {
@@ -145,6 +183,46 @@ export default function LoginPage() {
                 disabled={submitting}
               >
                 {submitting ? "Updating…" : "Update password & continue"}
+              </button>
+            </form>
+          ) : needCode ? (
+            <form onSubmit={handleCode} className="gap-4">
+              <div className="flex items-center gap-3 rounded-[12px] border border-brand-line bg-brand-soft p-3.5 mb-1">
+                <span className="grid place-items-center w-10 h-10 rounded-full gold-fill border shrink-0">
+                  <UiIcon name="check" size={16} />
+                </span>
+                <p className="m-0 text-[0.875rem] leading-snug text-ink">
+                  Two-step verification is on. Open your authenticator app and enter the current code, or
+                  use one of your backup codes.
+                </p>
+              </div>
+              <label>
+                Verification code
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                  maxLength={12}
+                  placeholder="123 456"
+                  className="tracking-[0.35em] text-center text-lg font-semibold"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              </label>
+              <button type="submit" className={`${BTN_PRIMARY} w-full min-h-[2.875rem] mt-1`} disabled={submitting}>
+                {submitting ? "Checking…" : "Verify and sign in"}
+              </button>
+              <button
+                type="button"
+                className="mt-2 text-sm text-muted hover:text-brand-text bg-transparent"
+                onClick={() => {
+                  setNeedCode(false);
+                  clearFlash();
+                }}
+              >
+                Use a different account
               </button>
             </form>
           ) : (

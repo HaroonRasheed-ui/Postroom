@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import { BrandSwatches } from "../components/Icons";
+import { PlanLicenseCard, TwoFactorCard } from "../components/AccountSettingsCards";
 import { useAuth } from "../context/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PAGE_HEAD_CLS, PANEL_CLS } from "../ui/classes";
@@ -14,7 +15,8 @@ const FOOTER_CLS =
 
 export default function ProfilePage() {
   useDocumentTitle("Profile");
-  const { company, user, isSuperAdmin, applyServerPayload, flash: globalFlash, clearFlash } = useAuth();
+  const { company, user, isAdmin, isSuperAdmin, impersonating, applyServerPayload, flash: globalFlash, clearFlash } = useAuth();
+  const nameLocked = !isAdmin && !isSuperAdmin && !impersonating;
   const [banner, setBanner] = useState(null);
   const [loading, setLoading] = useState(true);
   const [allAccounts, setAllAccounts] = useState([]);
@@ -305,12 +307,15 @@ export default function ProfilePage() {
               </div>
               <div className={`${PANEL_CLS} grid gap-4`}>
                 <label>
-                  Company name
+                  Company name {nameLocked ? <span>Registered name · contact us to change it</span> : null}
                   <input
                     type="text"
                     name="company_name"
                     autoComplete="organization"
                     required
+                    readOnly={nameLocked}
+                    aria-readonly={nameLocked}
+                    className={nameLocked ? "opacity-75 cursor-not-allowed" : undefined}
                     value={form.company_name}
                     onChange={updateField("company_name")}
                   />
@@ -424,6 +429,17 @@ export default function ProfilePage() {
               </button>
             </div>
           </form>
+
+          {!isSuperAdmin || impersonating ? (
+            <div className="max-w-[960px] mt-8">
+              <PlanLicenseCard onMessage={setBanner} />
+            </div>
+          ) : null}
+          {!impersonating && (
+            <div className="max-w-[960px]">
+              <TwoFactorCard onMessage={setBanner} />
+            </div>
+          )}
 
           <form onSubmit={handleChangePassword} className="gap-0 max-w-[960px] mt-8">
             <section className={SECTION_CLS} aria-labelledby="setSecurity">

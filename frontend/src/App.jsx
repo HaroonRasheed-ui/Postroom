@@ -9,13 +9,14 @@ import DashboardPage from "./pages/DashboardPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import HistoryPage from "./pages/HistoryPage";
 import IntegrationsPage from "./pages/IntegrationsPage";
+import NotificationsPage from "./pages/NotificationsPage";
 import LoginPage from "./pages/LoginPage";
 import ProfilePage from "./pages/ProfilePage";
 import RegisterPage from "./pages/RegisterPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
 import { SPINNER_CLS } from "./ui/classes";
 
-const AdminDashboardPage = lazy(() => import("./pages/AdminDashboardPage"));
+const ControlCenterPage = lazy(() => import("./pages/ControlCenterPage"));
 const CreatePage = lazy(() => import("./pages/CreatePage"));
 
 function HomeRedirect() {
@@ -120,7 +121,15 @@ export default function App() {
             path="/admin"
             element={
               <ProtectedRoute requireAdmin>
-                <AdminDashboardPage />
+                <ControlCenterPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/notifications"
+            element={
+              <ProtectedRoute>
+                <NotificationsPage />
               </ProtectedRoute>
             }
           />

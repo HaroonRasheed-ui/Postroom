@@ -89,6 +89,8 @@ export function AuthProvider({ children }) {
         mustChangePassword: Boolean(data.must_change_password),
         isAdmin: Boolean(data.is_admin ?? data.company?.is_admin),
         isSuperAdmin: Boolean(data.is_super_admin ?? data.company?.is_super_admin),
+        impersonating: Boolean(data.impersonating),
+        impersonatorEmail: data.impersonator_email || "",
         subscription: data.subscription || null,
         logoUrl: nextLogo,
         lastLogoUrl: nextLogo || prev.lastLogoUrl,
