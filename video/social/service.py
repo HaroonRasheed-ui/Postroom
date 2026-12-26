@@ -215,11 +215,31 @@ def _public_image_sig(draft_id: int, company_id: int, exp: int) -> str:
     return hmac.new(key, f"pubimage:{draft_id}:{company_id}:{exp}".encode(), hashlib.sha256).hexdigest()
 
 
+def _public_media_base() -> str | None:
+    """Base URL social platforms can download media from: PUBLIC_MEDIA_BASE_URL, then a running ngrok tunnel,
+    then PUBLIC_BASE_URL (never localhost, which Meta / TikTok cannot reach)."""
+    import os
+
+    cand = os.getenv("PUBLIC_MEDIA_BASE_URL", "").strip().rstrip("/")
+    if cand.startswith("https://"):
+        return cand
+    try:
+        ng = detect_ngrok_https_url()
+    except Exception:  # noqa: BLE001
+        ng = None
+    if ng:
+        return ng.rstrip("/")
+    base = public_base_url()
+    if base and "localhost" not in base and "127.0.0.1" not in base:
+        return base
+    return None
+
+
 def signed_public_image_url(draft_id: int, company_id: int, *, ttl_seconds: int = 3 * 3600) -> str | None:
     """Short-lived, unguessable link to a draft's image. None if no public base URL or signing key is set."""
     import time
 
-    base = public_base_url()
+    base = _public_media_base()
     if not base or not _public_link_key():
         return None
     exp = int(time.time()) + max(300, int(ttl_seconds))
@@ -956,6 +976,28 @@ def publish_post_to_x(
     }
 
 
+def publish_post_to_tiktok(*, company_id: int, caption: str = "", public_image_url: str | None = None) -> dict[str, Any]:
+    """Publish a photo post to TikTok (the photo is pulled from a public, verified HTTPS link)."""
+    from video.social.publishers import TikTokVideoPublisher
+
+    creds = _get_platform_credentials(company_id, "tiktok")
+    if creds is None:
+        raise SocialAuthError("TikTok is not connected for this company.")
+    _account_id, access_token = creds
+    if not public_image_url:
+        raise SocialPublishingError("TikTok photo posts need a public image link (set PUBLIC_MEDIA_BASE_URL).",
+                                    code="public_url_required")
+    try:
+        res = TikTokVideoPublisher().publish_photo(access_token, image_url=public_image_url, caption=caption)
+    except SocialAuthError as exc:
+        from video.social.oauth import mark_platform_needs_reconnect
+
+        mark_platform_needs_reconnect(company_id, "tiktok", str(exc))
+        raise
+    return {"ok": True, "platform": "tiktok", "status": res.status, "platform_post_id": res.platform_post_id,
+            "platform_post_url": res.platform_post_url, "warnings": list(res.warnings)}
+
+
 def _normalize_social_platform(name: str) -> str:
     n = (name or "").strip().lower()
     return {
@@ -966,6 +1008,7 @@ def _normalize_social_platform(name: str) -> str:
         "x": "twitter_x",
         "twitter": "twitter_x",
         "twitter_x": "twitter_x",
+        "tiktok": "tiktok",
     }.get(n, n)
 
 
@@ -1000,6 +1043,8 @@ def publish_post_to_platforms(
                     caption=caption,
                     image_bytes=image_bytes,
                 )
+            elif plat == "tiktok":
+                res = publish_post_to_tiktok(company_id=company_id, caption=caption, public_image_url=public_image_url)
             else:
                 res = {"ok": False, "platform": plat, "status": "FAILED", "message": f"Unsupported platform: {plat}"}
             results.append(res)

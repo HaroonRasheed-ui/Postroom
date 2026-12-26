@@ -648,6 +648,16 @@ class StudioGeneratePayload(BaseModel):
     content_language: str = "en"
     image_format: str = "square"
     visual_style: str = "auto"
+    platform: str = "linkedin"
+
+
+# Caption guidance per platform for image posts (the image itself works on every platform).
+_IMAGE_POST_PLATFORM_RULES: dict[str, str] = {
+    "facebook_page": "Write it as a Facebook Page post: friendly hook, 2-4 short lines, a clear call to action, 3-6 hashtags.",
+    "instagram_reels": "Write it as an Instagram caption: punchy first line, short lines with a few emojis, a call to action, 8-15 relevant hashtags (include local ones).",
+    "tiktok": "Write it as a TikTok photo caption: one hook line, under 150 characters before hashtags, 3-6 hashtags.",
+    "twitter_x": "Write it as one X (Twitter) post: under 260 characters in total including 1-2 hashtags, no links.",
+}
 
 
 class StudioApprovePayload(BaseModel):
@@ -2515,6 +2525,7 @@ def _do_studio_generate(
     content_language: str,
     image_format: str,
     visual_style: str,
+    platform: str = "linkedin",
 ) -> tuple[bool, int, str, dict | None]:
     from services.entitlements import check_generation_entitlement
     from services.usage_tracker import record_usage
@@ -2529,6 +2540,9 @@ def _do_studio_generate(
     visual_brief = extracted.stripped_description if extracted.is_explicit else brief
     caption_source = extracted.source
 
+    platform_rule = _IMAGE_POST_PLATFORM_RULES.get((platform or "").strip().lower())
+    if platform_rule:
+        visual_brief = f"{visual_brief.strip()} ({platform_rule})".strip()
     if content_language == "ar":
         visual_brief = f"{visual_brief.strip()} (Write caption and hashtags in Arabic)".strip()
     elif content_language == "both":
@@ -2647,6 +2661,7 @@ def api_studio_generate(request: Request, payload: StudioGeneratePayload):
         content_language=payload.content_language,
         image_format=payload.image_format,
         visual_style=payload.visual_style,
+        platform=payload.platform,
     )
     if not ok:
         return JSONResponse({"ok": False, "message": message}, status_code=status_code)

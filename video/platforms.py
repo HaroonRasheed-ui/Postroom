@@ -60,7 +60,7 @@ _PLATFORMS: tuple[ContentPlatform, ...] = (
     ContentPlatform(
         key="facebook_page",
         display_name="Facebook",
-        formats=(FORMAT_VIDEO,),
+        formats=(FORMAT_IMAGE, FORMAT_VIDEO),
         publish_key="facebook_page",
         default_aspect="1:1",
         aspect_hint="Square (1:1) or portrait (9:16) works best on Facebook.",
@@ -68,7 +68,7 @@ _PLATFORMS: tuple[ContentPlatform, ...] = (
     ContentPlatform(
         key="instagram_reels",
         display_name="Instagram",
-        formats=(FORMAT_VIDEO,),
+        formats=(FORMAT_IMAGE, FORMAT_VIDEO),
         publish_key="instagram_reels",
         default_aspect="9:16",
         aspect_hint="Reels are full-screen portrait (9:16).",
@@ -76,7 +76,7 @@ _PLATFORMS: tuple[ContentPlatform, ...] = (
     ContentPlatform(
         key="tiktok",
         display_name="TikTok",
-        formats=(FORMAT_VIDEO,),
+        formats=(FORMAT_IMAGE, FORMAT_VIDEO),
         publish_key="tiktok",
         default_aspect="9:16",
         aspect_hint="TikTok is full-screen portrait (9:16).",
@@ -84,7 +84,7 @@ _PLATFORMS: tuple[ContentPlatform, ...] = (
     ContentPlatform(
         key="twitter_x",
         display_name="X (Twitter)",
-        formats=(FORMAT_VIDEO,),
+        formats=(FORMAT_IMAGE, FORMAT_VIDEO),
         publish_key="twitter_x",
         default_aspect="16:9",
         aspect_hint="Landscape (16:9) reads best in the X timeline.",

@@ -213,6 +213,9 @@ export default function CreatePage() {
               openaiModels={ctx.openai_models}
               linkedinFormats={ctx.linkedin_formats}
               initialFlash={ctx.flash || flash}
+              platformKey={selectedPlatform}
+              platformName={activeMeta.display_name || "LinkedIn"}
+              publishKey={activeMeta.publish_key || "linkedin_personal"}
             />
           )}
 

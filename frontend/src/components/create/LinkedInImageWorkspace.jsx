@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiError, apiPost } from "../../api/client";
+import { apiError, apiGet, apiPost } from "../../api/client";
 import {
   BTN_GHOST,
   BTN_PRIMARY,
@@ -32,7 +32,31 @@ export default function LinkedInImageWorkspace({
   openaiModels,
   linkedinFormats,
   initialFlash,
+  platformKey = "linkedin",
+  platformName = "LinkedIn",
+  publishKey = "linkedin_personal",
 }) {
+  const isLinkedIn = platformKey === "linkedin";
+  // Non-LinkedIn platforms: connection state comes from the Accounts cards.
+  const [account, setAccount] = useState(null);
+  useEffect(() => {
+    if (isLinkedIn) return undefined;
+    let alive = true;
+    apiGet("/api/accounts", { cache: "no-store" })
+      .then(({ data, ok }) => {
+        if (!alive || !ok) return;
+        const card = (data.cards || []).find((c) => c.platform === publishKey);
+        setAccount(card && card.status === "connected" ? card : card ? { ...card, missing: true } : null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isLinkedIn, publishKey]);
+  const connected = isLinkedIn ? Boolean(linkedin) : Boolean(account && !account.missing);
+  const postingAs = isLinkedIn
+    ? linkedin?.display_name || "LinkedIn"
+    : account?.account_name || platformName;
   const [draft, setDraft] = useState(initialDraft || null);
   const [hasImage, setHasImage] = useState(Boolean(initialHasImage));
   const [captionText, setCaptionText] = useState(initialDraft?.caption || "");
@@ -76,6 +100,7 @@ export default function LinkedInImageWorkspace({
         brief,
         content_language: contentLanguage,
         image_format: imageFormat,
+        platform: platformKey,
       });
       if (!ok) {
         setBanner({
@@ -130,6 +155,24 @@ export default function LinkedInImageWorkspace({
     setBanner(null);
     setPublishing(true);
     try {
+      if (!isLinkedIn) {
+        const { resp, data, ok } = await apiPost("/api/social/publish", {
+          platforms: [publishKey],
+          draft_id: draft.id,
+          caption: draft.caption || captionText,
+        });
+        const res = (data.results || [])[0] || {};
+        if (!ok || !res.ok) {
+          setBanner({
+            message: res.message || apiError(resp, data, `Could not publish to ${platformName}.`),
+            kind: "error",
+          });
+          return;
+        }
+        const extra = (res.warnings || []).length ? ` ${res.warnings.join(" ")}` : "";
+        setBanner({ message: `Posted to ${platformName}.${extra}`, kind: "ok" });
+        return;
+      }
       const { resp, data, ok } = await apiPost("/api/studio/publish", {
         draft_id: draft.id,
       });
@@ -144,7 +187,7 @@ export default function LinkedInImageWorkspace({
       setBanner({ message: data.message || "Posted to your LinkedIn profile.", kind: "ok" });
     } catch {
       setBanner({
-        message: "Can't reach the server. Check LinkedIn before trying again.",
+        message: `Can't reach the server. Check ${platformName} before trying again.`,
         kind: "error",
       });
     } finally {
@@ -205,19 +248,22 @@ export default function LinkedInImageWorkspace({
     }
   }
 
-  const authorName =
-    linkedin && linkedin.display_name ? linkedin.display_name : company?.company_name || "Company";
+  const authorName = isLinkedIn
+    ? linkedin && linkedin.display_name
+      ? linkedin.display_name
+      : company?.company_name || "Company"
+    : account?.account_name || company?.company_name || "Company";
   const imageSrc = draft ? `/media/${draft.id}${imageTick ? `?t=${imageTick}` : ""}` : "";
 
   return (
     <section
       id="linkedinWorkspace"
       className="grid grid-cols-[minmax(0,1fr)_minmax(340px,440px)] max-[1100px]:grid-cols-1 gap-x-8 gap-y-6 items-start"
-      aria-label="LinkedIn image post"
+      aria-label={`${platformName} image post`}
     >
       <section>
         <div className="mb-4">
-          <h2 className="mb-0.5 text-[1.5rem] text-brand-text">LinkedIn image post</h2>
+          <h2 className="mb-0.5 text-[1.5rem] text-brand-text">{platformName} image post</h2>
         </div>
         <FlashBanner flash={banner} />
 
@@ -319,7 +365,18 @@ export default function LinkedInImageWorkspace({
               keep this page open.
             </p>
             <p className={`${HINT_CLS} mt-3 mb-0`}>
-              {linkedin ? (
+              {!isLinkedIn ? (
+                connected ? (
+                  <>
+                    Posting as <strong>{postingAs}</strong> on {platformName}.
+                  </>
+                ) : (
+                  <>
+                    {platformName} isn't connected. <Link to="/accounts">Connect it</Link> to publish
+                    directly, or generate and download.
+                  </>
+                )
+              ) : linkedin ? (
                 <>
                   Posting as <strong>{linkedin.display_name || "LinkedIn"}</strong>.
                 </>
@@ -338,7 +395,7 @@ export default function LinkedInImageWorkspace({
 
       <section
         className="sticky top-6 max-[1100px]:static min-[1101px]:max-h-[calc(100vh-3rem)] min-[1101px]:overflow-y-auto min-[1101px]:overscroll-contain min-[1101px]:rounded-[14px] [scrollbar-width:thin]"
-        aria-label="LinkedIn post preview"
+        aria-label={`${platformName} post preview`}
       >
         {!draft ? (
           <article className={CARD_CLS}>
@@ -349,7 +406,7 @@ export default function LinkedInImageWorkspace({
               <div className="min-w-0">
                 <strong className="block text-[0.9375rem]">{company?.company_name}</strong>
                 <span className="block text-muted text-[0.8125rem]">
-                  LinkedIn image post preview
+                  {platformName} image post preview
                 </span>
               </div>
             </header>
@@ -366,14 +423,14 @@ export default function LinkedInImageWorkspace({
               </span>
               <div className="min-w-0">
                 <strong className="block text-[0.9375rem]">{authorName}</strong>
-                <span className="block text-muted text-[0.8125rem]">LinkedIn image post</span>
+                <span className="block text-muted text-[0.8125rem]">{platformName} image post</span>
               </div>
             </header>
 
             {hasImage ? (
               <img
                 src={imageSrc}
-                alt={draft.alt_text || "Generated LinkedIn post image"}
+                alt={draft.alt_text || `Generated ${platformName} post image`}
                 className="w-full aspect-square object-cover block bg-sunken"
               />
             ) : (
@@ -438,7 +495,7 @@ export default function LinkedInImageWorkspace({
                     <button
                       type="submit"
                       className={BTN_PRIMARY}
-                      disabled={anyBusy || !linkedin || !hasImage}
+                      disabled={anyBusy || !connected || !hasImage}
                       aria-busy={publishing ? "true" : undefined}
                     >
                       {publishing ? (
@@ -447,7 +504,7 @@ export default function LinkedInImageWorkspace({
                           Publishing…
                         </>
                       ) : (
-                        "Publish to LinkedIn"
+                        `Publish to ${platformName}`
                       )}
                     </button>
                   </form>
@@ -474,9 +531,9 @@ export default function LinkedInImageWorkspace({
                     </a>
                   )}
                 </div>
-                {!linkedin && (
+                {!connected && (
                   <p className={`${HINT_CLS} mt-2.5`}>
-                    <Link to="/accounts">Connect LinkedIn</Link> to publish, or download the image.
+                    <Link to="/accounts">Connect {platformName}</Link> to publish, or download the image.
                   </p>
                 )}
               </div>

@@ -739,6 +739,67 @@ class TikTokVideoPublisher:
             )
 
 
+    def publish_photo(self, access_token: str, *, image_url: str, caption: str = "",
+                      privacy_level: str = "") -> SocialPublishResult:
+        """Photo post via the Content Posting API (PULL_FROM_URL). TikTok only pulls photos from a URL
+        prefix verified in the TikTok developer portal (URL properties), so ``image_url`` must be one."""
+        from video.social import apps as social_apps
+
+        if not str(image_url or "").startswith("https://"):
+            raise SocialPublishingError(
+                "TikTok photo posts need a public HTTPS image link on a domain verified in the TikTok "
+                "developer portal (URL properties). Set PUBLIC_MEDIA_BASE_URL or cloud storage.",
+                code="public_url_required",
+            )
+        audited = bool(social_apps.tiktok_settings()["audited"])
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json; charset=UTF-8"}
+        with httpx.Client(timeout=60.0) as client:
+            creator = query_tiktok_creator_info(access_token, client=client)
+            opts = creator.get("privacy_level_options") or ["SELF_ONLY"]
+            if not audited:
+                privacy = "SELF_ONLY"
+            elif privacy_level and privacy_level in opts:
+                privacy = privacy_level
+            else:
+                privacy = "PUBLIC_TO_EVERYONE" if "PUBLIC_TO_EVERYONE" in opts else opts[0]
+            text = " ".join((caption or "").split())
+            init = client.post(
+                "https://open.tiktokapis.com/v2/post/publish/content/init/",
+                headers=headers,
+                json={
+                    "post_info": {
+                        "title": text[:90],
+                        "description": text[:4000],
+                        "privacy_level": privacy,
+                        "disable_comment": bool(creator.get("comment_disabled")),
+                        "auto_add_music": True,
+                    },
+                    "source_info": {"source": "PULL_FROM_URL", "photo_cover_index": 0, "photo_images": [image_url]},
+                    "post_mode": "DIRECT_POST",
+                    "media_type": "PHOTO",
+                },
+            )
+            body = _check_tiktok_json(init, "TikTok photo init")
+            publish_id = (body.get("data") or {}).get("publish_id")
+            if not publish_id:
+                raise SocialPublishingError("TikTok did not return a publish_id for the photo post.")
+            for wait in [3] * 10 + [6] * 15:
+                st = _check_tiktok_json(client.post(
+                    "https://open.tiktokapis.com/v2/post/publish/status/fetch/", headers=headers,
+                    json={"publish_id": publish_id}), "TikTok status")
+                data = st.get("data") or {}
+                val = str(data.get("status") or "").upper()
+                if val == "PUBLISH_COMPLETE":
+                    break
+                if val in ("FAILED", "PUBLISH_FAILED"):
+                    reason = str(data.get("fail_reason") or "").strip()
+                    raise _map_tiktok_error(reason, reason or "TikTok photo post failed.")
+                self._sleep(wait)
+        warnings: tuple[str, ...] = ("Test mode: TikTok posts are visible only to you (Only me).",) if privacy == "SELF_ONLY" else ()
+        return SocialPublishResult(platform=self.platform, status="PUBLISHED", platform_post_id=str(publish_id),
+                                   warnings=warnings)
+
+
 def _x_data(resp: httpx.Response) -> dict[str, Any]:
     """X v2 media responses wrap the payload in "data"; older responses were flat."""
     body = resp.json() or {}
