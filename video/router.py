@@ -555,7 +555,8 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
     try:
         caps = provider.get_capabilities(body.model)
         if body.multi_scene and caps.mode == "text_to_video":
-            layout = multi_scene_layout(body.duration, caps.supported_durations)
+            layout = multi_scene_layout(body.duration, caps.supported_durations,
+                                        prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None)
             est = estimate_cost(
                 body.model,
                 resolution=_normalize_estimate_resolution(caps, body.resolution),
@@ -1347,7 +1348,8 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         # The requested length decides how many footage scenes are ordered (same helper as /estimate).
         if body.duration_mode == "auto" or body.duration is None:
             target_duration = 15
-        layout = multi_scene_layout(target_duration, caps.supported_durations)
+        layout = multi_scene_layout(target_duration, caps.supported_durations,
+                                    prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None)
         target_duration = layout.target_seconds
         scene_count = layout.scene_count
     reel_avatar = body.generation_mode == "talking_avatar" and _is_reel_avatar(body.model)
@@ -1410,6 +1412,11 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         "hybrid_extend": bool(body.hybrid_extend) and not reel_avatar,
         "multi_scene": is_multi_scene,
         "scene_count": scene_count,
+        # Veo 3.1 renders speech with real lip sync: the cast speak the script on camera instead of a narrator.
+        "native_dialogue": bool(
+            is_multi_scene and body.model == VEO31_FAST_T2V_MODEL
+            and str(getattr(body, "voiceover_language", "") or "").lower() in ("en", "ar")
+        ),
         **(
             {
                 "scene_clip_seconds": layout.clip_seconds,

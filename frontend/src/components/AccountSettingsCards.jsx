@@ -155,6 +155,24 @@ export function TwoFactorCard({ onMessage }) {
   const [code, setCode] = useState("");
   const [codes, setCodes] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [askPw, setAskPw] = useState(false);
+  const [pw, setPw] = useState("");
+  const [qr, setQr] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    if (!setup?.otpauth_uri) {
+      setQr("");
+      return undefined;
+    }
+    import("qrcode")
+      .then((m) => m.toDataURL(setup.otpauth_uri, { margin: 1, width: 196, errorCorrectionLevel: "M" }))
+      .then((url) => live && setQr(url))
+      .catch(() => live && setQr(""));
+    return () => {
+      live = false;
+    };
+  }, [setup]);
 
   async function load() {
     const { data, ok } = await apiGet("/api/security/2fa", { cache: "no-store" });
@@ -164,14 +182,17 @@ export function TwoFactorCard({ onMessage }) {
     load();
   }, []);
 
-  async function begin() {
+  async function begin(e) {
+    e?.preventDefault();
     setBusy(true);
     try {
-      const { resp, data, ok } = await apiPost("/api/security/2fa/setup", {});
+      const { resp, data, ok } = await apiPost("/api/security/2fa/setup", { password: pw });
       if (!ok) {
         onMessage?.({ message: apiError(resp, data, "Could not start setup."), kind: "error" });
         return;
       }
+      setPw("");
+      setAskPw(false);
       setSetup(data);
       setCodes(null);
       setCode("");
@@ -202,10 +223,11 @@ export function TwoFactorCard({ onMessage }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const { resp, data, ok } = await apiPost("/api/security/2fa/disable", { code });
+      const { resp, data, ok } = await apiPost("/api/security/2fa/disable", { code, password: pw });
       onMessage?.({ message: ok ? data.message : apiError(resp, data, "Could not turn it off."), kind: ok ? "ok" : "error" });
       if (ok) {
         setCode("");
+        setPw("");
         setCodes(null);
         load();
       }
@@ -236,17 +258,52 @@ export function TwoFactorCard({ onMessage }) {
               </div>
             </div>
           </div>
-          {!status.enabled && !setup && (
-            <button type="button" className={BTN_PRIMARY} onClick={begin} disabled={busy}>
-              {busy ? <span className={SPINNER_CLS} aria-hidden="true" /> : null} Turn on
+          {!status.enabled && !setup && !askPw && (
+            <button type="button" className={BTN_PRIMARY} onClick={() => setAskPw(true)} disabled={busy}>
+              Turn on
             </button>
           )}
         </div>
 
+        {askPw && !setup && (
+          <form onSubmit={begin} className="grid gap-3 rounded-[12px] border border-brand-line bg-brand-soft/50 p-4">
+            <p className="m-0 text-[0.9375rem]">
+              <strong>Confirm it's you.</strong> Enter your Postroom password to set up two-step verification.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="min-w-[240px] flex-1">
+                Account password
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  autoFocus
+                  value={pw}
+                  onChange={(e) => setPw(e.target.value)}
+                />
+              </label>
+              <button type="submit" className={BTN_PRIMARY} disabled={busy || !pw}>
+                {busy ? <span className={SPINNER_CLS} aria-hidden="true" /> : null} Continue
+              </button>
+              <button type="button" className={BTN_GHOST} onClick={() => { setAskPw(false); setPw(""); }}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
         {setup && (
           <form onSubmit={confirm} className="grid gap-4 rounded-[12px] border border-brand-line bg-brand-soft/50 p-4">
+            {qr && (
+              <div className="flex flex-wrap items-center gap-4">
+                <img src={qr} alt="QR code for your authenticator app" width={156} height={156} className="rounded-[10px] border border-line bg-white p-1.5" />
+                <p className="m-0 text-[0.9375rem] max-w-[34ch]">
+                  Scan this with Google Authenticator, Microsoft Authenticator or Authy. Can't scan? Use the key below.
+                </p>
+              </div>
+            )}
             <ol className="m-0 pl-5 grid gap-2 text-[0.9375rem]">
-              <li>Open your authenticator app and choose <strong>Add account</strong> › <strong>Enter a setup key</strong>.</li>
+              <li>Or open your authenticator app and choose <strong>Add account</strong> › <strong>Enter a setup key</strong>.</li>
               <li>
                 Account: <strong>Postroom</strong>. Key:
                 <code className="ml-2 select-all rounded-[6px] border border-line bg-surface px-2 py-1 font-mono text-[0.9375rem] tracking-wider">
@@ -315,6 +372,10 @@ export function TwoFactorCard({ onMessage }) {
             <label className="min-w-[200px]">
               Current code or backup code
               <input value={code} onChange={(e) => setCode(e.target.value)} required maxLength={12} />
+            </label>
+            <label className="min-w-[200px]">
+              Account password
+              <input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required />
             </label>
             <button type="submit" className={BTN_GHOST} disabled={busy}>
               Turn off

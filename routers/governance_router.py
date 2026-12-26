@@ -234,21 +234,63 @@ def tf_status(request: Request):
     return {"ok": True, **gov.two_factor_status(st, sid)}
 
 
-@router.post("/api/security/2fa/setup")
-def tf_setup(request: Request):
-    st, sid, label = _subject(request)
-    if gov.two_factor_enabled(st, sid):
-        return JSONResponse({"ok": False, "message": "Two-factor is already on. Turn it off first to reset it."}, status_code=400)
-    return {"ok": True, **gov.start_two_factor_setup(st, sid, label)}
+class PasswordPayload(BaseModel):
+    password: str = ""
 
 
 class CodePayload(BaseModel):
-    code: str
+    code: str = ""
+    password: str = ""
+
+
+def _password_ok(request: Request, st: str, sid: int, password: str) -> JSONResponse | None:
+    """Re-check the account password before 2FA changes. Returns an error response, or None when correct.
+    Five wrong tries lock 2FA changes for 10 minutes for this session."""
+    import time as _time
+
+    import bcrypt
+
+    now = _time.time()
+    fails = [t for t in (request.session.get("tf_pw_fails") or []) if now - float(t) < 600]
+    if len(fails) >= 5:
+        return JSONResponse({"ok": False, "message": "Too many wrong passwords. Try again in 10 minutes."}, status_code=429)
+    table = "users" if st == "user" else "companies"
+    with db.session() as conn:
+        row = conn.execute(f"SELECT password_hash FROM {table} WHERE id = ?", (int(sid),)).fetchone()
+    hashed = str((row["password_hash"] if row else "") or "")
+    ok = False
+    if password and hashed:
+        try:
+            ok = bcrypt.checkpw(password.encode(), hashed.encode())
+        except ValueError:
+            ok = False
+    if not ok:
+        fails.append(now)
+        request.session["tf_pw_fails"] = fails
+        return JSONResponse({"ok": False, "message": "That password is not right."}, status_code=400)
+    request.session["tf_pw_fails"] = []
+    request.session["tf_pw_ok_at"] = now
+    return None
+
+
+@router.post("/api/security/2fa/setup")
+def tf_setup(request: Request, payload: PasswordPayload):
+    st, sid, label = _subject(request)
+    if gov.two_factor_enabled(st, sid):
+        return JSONResponse({"ok": False, "message": "Two-factor is already on. Turn it off first to reset it."}, status_code=400)
+    err = _password_ok(request, st, sid, payload.password)
+    if err is not None:
+        return err
+    return {"ok": True, **gov.start_two_factor_setup(st, sid, label)}
 
 
 @router.post("/api/security/2fa/confirm")
 def tf_confirm(request: Request, payload: CodePayload):
+    import time as _time
+
     st, sid, _ = _subject(request)
+    if _time.time() - float(request.session.get("tf_pw_ok_at") or 0) > 900:
+        return JSONResponse({"ok": False, "message": "Start again and enter your password."}, status_code=400)
     try:
         codes = gov.confirm_two_factor_setup(st, sid, payload.code)
     except ValueError as exc:
@@ -259,6 +301,9 @@ def tf_confirm(request: Request, payload: CodePayload):
 @router.post("/api/security/2fa/disable")
 def tf_disable(request: Request, payload: CodePayload):
     st, sid, _ = _subject(request)
+    err = _password_ok(request, st, sid, payload.password)
+    if err is not None:
+        return err
     if gov.two_factor_enabled(st, sid) and not gov.verify_two_factor(st, sid, payload.code):
         return JSONResponse({"ok": False, "message": "Enter a valid code to turn two-factor off."}, status_code=400)
     gov.disable_two_factor(st, sid)

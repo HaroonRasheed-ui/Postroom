@@ -473,7 +473,7 @@ class FalVideoProvider:
             "aspect_ratio": aspect,
             "duration": f"{duration}s",
             "resolution": "1080p" if res == "1080P" else "720p",
-            "generate_audio": False,
+            "generate_audio": bool(getattr(req, "generate_audio", False)),
             "negative_prompt": REALISTIC_NEGATIVE_PROMPT,
         }
 

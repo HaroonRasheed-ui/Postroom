@@ -400,7 +400,9 @@ class MultiSceneLayout:
 
 
 def multi_scene_layout(
-    target_seconds: float | int | None, supported_durations: tuple[int, ...] | list[int] | None = None
+    target_seconds: float | int | None,
+    supported_durations: tuple[int, ...] | list[int] | None = None,
+    prefer_clip: int | None = None,
 ) -> MultiSceneLayout:
     """How a realistic multi-scene video of ``target_seconds`` is built.
 
@@ -416,7 +418,10 @@ def multi_scene_layout(
     except (TypeError, ValueError):
         t = 15
     t = max(MULTI_SCENE_MIN_SECONDS, min(MULTI_SCENE_MAX_SECONDS, t))
-    base = MULTI_SCENE_CLIP_SECONDS if MULTI_SCENE_CLIP_SECONDS in supported else min(supported)
+    if prefer_clip and int(prefer_clip) in supported:
+        base = int(prefer_clip)  # speaking scenes need room for a full sentence (Veo: 6 s)
+    else:
+        base = MULTI_SCENE_CLIP_SECONDS if MULTI_SCENE_CLIP_SECONDS in supported else min(supported)
     if t < MULTI_SCENE_END_CARD_FROM_SECONDS:
         n = 2 if t < 15 else 3
         clip = -(-t // n)  # ceil

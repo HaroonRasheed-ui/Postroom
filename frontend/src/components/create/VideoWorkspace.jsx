@@ -13,11 +13,13 @@ import FlashBanner from "../FlashBanner";
 import { UiIcon } from "../Icons";
 import { useAuth } from "../../context/AuthContext";
 
+// Kling Avatar Standard first: real lip sync and natural gestures at the lowest price (about $0.06/s).
 const AVATAR_MODEL_IDS = [
-  "minimax/h3-max/lip-sync/image-to-video",
   "fal-ai/kling-video/ai-avatar/v2/standard",
+  "minimax/h3-max/lip-sync/image-to-video",
   "fal-ai/kling-video/ai-avatar/v2/pro",
 ];
+const VEO_DIALOGUE_MODEL = "fal-ai/veo3.1/fast";
 const DEFAULT_SCENE_MODEL = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video";
 const STATUS_LABELS = {
   QUEUED: "Queued",
@@ -1910,6 +1912,74 @@ export default function VideoWorkspace({
               </button>
             </div>
 
+            {!freeMode && falVideoReady && (selectedStyle === "realistic" || selectedStyle === "talking_avatar") && (
+              <fieldset className="mt-4 grid gap-2 border-0 p-0 m-0">
+                <legend className="text-[0.8125rem] font-semibold text-ink-2 mb-1.5">Who speaks in the video?</legend>
+                <div className="grid grid-cols-3 max-[860px]:grid-cols-1 gap-2.5">
+                  {[
+                    {
+                      key: "presenter",
+                      title: "A presenter (lip-sync)",
+                      hint: "One person talks to camera in a setting that fits your topic, cut with B-roll. About $0.09 per second.",
+                      tag: "Recommended",
+                      active: selectedStyle === "talking_avatar",
+                      pick: () => handleSelectStyle("talking_avatar"),
+                      disabled: !presenterReady,
+                    },
+                    {
+                      key: "dialogue",
+                      title: "People in scenes (lip-sync)",
+                      hint: "Your cast speak the script on camera in every scene, with real voices. About $0.12 per second.",
+                      tag: "Premium",
+                      active: selectedStyle === "realistic" && falModel === VEO_DIALOGUE_MODEL,
+                      pick: () => {
+                        if (selectedStyle !== "realistic") handleSelectStyle("realistic");
+                        setFalModel(VEO_DIALOGUE_MODEL);
+                        if (voiceover === "none" && voReady) setVoiceover("en");
+                        refreshEstimate({ style: "realistic", modelId: VEO_DIALOGUE_MODEL });
+                      },
+                      disabled: !realisticReady,
+                    },
+                    {
+                      key: "narrator",
+                      title: "Cinematic scenes + narrator",
+                      hint: "Realistic people in motion with a voiceover, no lip sync. About $0.06 per second.",
+                      tag: "Budget",
+                      active: selectedStyle === "realistic" && falModel !== VEO_DIALOGUE_MODEL,
+                      pick: () => {
+                        if (selectedStyle !== "realistic") handleSelectStyle("realistic");
+                        setFalModel(DEFAULT_SCENE_MODEL);
+                        refreshEstimate({ style: "realistic", modelId: DEFAULT_SCENE_MODEL });
+                      },
+                      disabled: !realisticReady,
+                    },
+                  ].map((o) => (
+                    <button
+                      key={o.key}
+                      type="button"
+                      disabled={o.disabled}
+                      aria-pressed={o.active}
+                      onClick={o.pick}
+                      className={`text-left rounded-[12px] border p-3 grid gap-1 transition-colors disabled:opacity-50 ${
+                        o.active
+                          ? "border-accent-strong bg-brand-soft shadow-[0_0_0_3px_var(--focus-ring)]"
+                          : "border-line bg-surface hover:border-line-strong"
+                      }`}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <strong className="text-[0.875rem]">{o.title}</strong>
+                        <span className="text-[0.6875rem] font-semibold uppercase tracking-wide text-brand-text">{o.tag}</span>
+                      </span>
+                      <span className={HINT_CLS}>{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                {selectedStyle === "realistic" && falModel === VEO_DIALOGUE_MODEL && voiceover === "none" && (
+                  <p className={`${HINT_CLS} m-0 text-warn`}>Choose a voiceover language below: the cast speak in that language.</p>
+                )}
+              </fieldset>
+            )}
+
             <div
               className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-x-4 gap-y-3.5 mt-3.5"
               id="animatedOptions"
@@ -2119,10 +2189,10 @@ export default function VideoWorkspace({
                     }}
                   >
                     <option value="fal-ai/kling-video/v2.5-turbo/pro/text-to-video">
-                      Realistic people, cinematic (Kling 2.5, about $0.35 per 5 s scene) - recommended
+                      Realistic people with a narrator (Kling 2.5, about $0.35 per 5 s scene)
                     </option>
                     <option value="fal-ai/veo3.1/fast">
-                      Ultra realistic people (Veo 3.1 Fast, about $0.90 per 6 s scene)
+                      People speak in scenes with lip sync (Veo 3.1 Fast, about $0.90 per 6 s scene)
                     </option>
                     <option value="minimax/h3-max-turbo/text-to-video">
                       Dynamic scenes, budget (about $0.13 to $0.20 per 5 s)
@@ -2131,7 +2201,7 @@ export default function VideoWorkspace({
                       Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)
                     </option>
                     <option value="fal-ai/kling-video/ai-avatar/v2/standard">
-                      Talking presenter, more gestures (slower, about $0.28 per 5 s)
+                      Talking presenter, lip sync and gestures (about $0.28 per 5 s) - recommended
                     </option>
                     <option value="fal-ai/kling-video/ai-avatar/v2/pro">
                       Talking presenter, most realistic (about $0.58 per 5 s)

@@ -173,9 +173,28 @@ def resolve_persona(gender: str | None = None, age_group: str | None = None) -> 
     return base
 
 
-def portrait_prompt(persona: PresenterPersona, *, company_name: str, animated: bool = False) -> str:
-    """Photoreal (or stylised) waist-up presenter prompt tuned for lip-sync avatar models."""
-    subject = "Saudi businessman" if persona.gender == "male" else "Saudi businesswoman"
+def portrait_prompt(
+    persona: PresenterPersona,
+    *,
+    company_name: str,
+    animated: bool = False,
+    setting: str = "",
+    saudi: bool = True,
+) -> str:
+    """Photoreal (or stylised) waist-up presenter prompt tuned for lip-sync avatar models.
+
+    ``setting`` places the presenter where this video's story happens (a law office, a site office, a clinic),
+    so each video gets its own scene instead of one studio for everything."""
+    if saudi:
+        subject = "Saudi businessman" if persona.gender == "male" else "Saudi businesswoman"
+        look = persona.look
+    else:
+        subject = "professional businessman" if persona.gender == "male" else "professional businesswoman"
+        look = "a well-tailored business suit" if persona.gender == "male" else "smart modest business attire"
+    place = " ".join(str(setting or "").split())[:200] or (
+        "a modern premium Riyadh office with a softly blurred city skyline behind" if saudi
+        else "a modern premium office with a softly blurred city view behind"
+    )
     if animated:
         style = f"High-quality stylised 3D animated {subject} character {persona.age_phrase}, Pixar-like finish"
     else:
@@ -185,8 +204,7 @@ def portrait_prompt(persona: PresenterPersona, *, company_name: str, animated: b
             "shallow depth of field"
         )
     return (
-        f"{style}, wearing {persona.look}, seated or standing in a modern premium Riyadh office with a "
-        "softly blurred city skyline behind. Waist-up framing, centred, looking directly into the camera "
+        f"{style}, wearing {look}, seated or standing in {place}, background softly blurred. Waist-up framing, centred, looking directly into the camera "
         "with a natural relaxed expression and closed lips, face and mouth unobstructed and evenly lit, "
         "both hands relaxed and visible at chest/waist level ready to gesture. Soft key light, gentle rim "
         f"light, professional broadcast look, representing {company_name}. "

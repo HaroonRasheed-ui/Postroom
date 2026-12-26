@@ -81,6 +81,8 @@ class TextToVideoRequest:
     prompt_enhance: bool = False
     approved: bool = False
     max_spend_usd: float | None = None
+    # Native audio (speech with lip sync, ambience) for models that render sound, e.g. Veo 3.1.
+    generate_audio: bool = False
 
 
 @dataclass(frozen=True)

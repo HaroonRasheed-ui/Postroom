@@ -467,6 +467,39 @@ class VideoWorker:
             seconds = 0.0
         return vo_dest, seconds
 
+    def _presenter_setting(self, job: dict[str, Any], company: dict[str, Any] | None, *, saudi: bool) -> str:
+        """One-line on-camera location that fits this video's topic (cached per job; never blocks a render)."""
+        import json as _json
+
+        cache = self.storage.job_dir(int(job["id"])) / "presenter_setting.json"
+        if cache.is_file():
+            try:
+                return str(_json.loads(cache.read_text(encoding="utf-8")).get("setting") or "")
+            except (OSError, ValueError):
+                pass
+        setting = ""
+        try:
+            parsed = self._reel_llm_json(
+                "Choose where a presenter should stand or sit on camera for this short business video. Return ONLY "
+                "JSON {\"setting\": \"...\"}: one concrete, photographable location of at most 22 words that fits "
+                "the company and THIS topic (for example 'a law firm meeting room with walnut shelves of legal books' "
+                "or 'a site office overlooking a construction project at golden hour'). "
+                + ("It is in Saudi Arabia (Riyadh or Jeddah). " if saudi else "")
+                + "No people, text, logos or brand names in the description.",
+                self._reel_brief(job, company),
+                max_tokens=80,
+                temperature=0.8,
+            )
+            setting = " ".join(str(parsed.get("setting") or "").split())[:200]
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Presenter setting planner unavailable for job %s: %s", job.get("id"), exc)
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(_json.dumps({"setting": setting}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        return setting
+
     def _presenter_portrait(self, job: dict[str, Any]) -> tuple[bytes, str]:
         """Return a presenter image matching the job persona (gender + age) and output aspect ratio."""
         import base64
@@ -491,14 +524,24 @@ class VideoWorker:
         aspect_slug = aspect.replace(":", "x")
         company = db.get_company(company_id) or {}
         company_name = str(company.get("company_name") or "Business")
+        import hashlib as _hl
+
+        from guidelines.brand_guidelines import resolve_brand_guidelines
+
+        raw_prompt = str(job.get("prompt") or "").lower()
+        saudi = bool(getattr(resolve_brand_guidelines(company), "require_saudi_context", False)) or any(
+            w in raw_prompt for w in ("saudi", "riyadh", "jeddah", "ksa", "السعودية", "الرياض"))
+        # A setting that fits THIS video (law office, site office, clinic...): each topic gets its own scene.
+        setting = self._presenter_setting(job, company, saudi=saudi)
+        scene_tag = _hl.sha1(f"{setting}|{saudi}".encode()).hexdigest()[:8]
         cache_dir = Path(__file__).resolve().parent.parent / "assets" / "presenters"
         cache_file = cache_dir / (
-            f"presenter_{company_id}_{'anim' if is_anim else 'real'}_{persona.key}_{aspect_slug}.png"
+            f"presenter_{company_id}_{'anim' if is_anim else 'real'}_{persona.key}_{aspect_slug}_{scene_tag}.png"
         )
         if cache_file.is_file() and cache_file.stat().st_size > 10_000:
             return cache_file.read_bytes(), "image/png"
 
-        prompt = portrait_prompt(persona, company_name=company_name, animated=is_anim)
+        prompt = portrait_prompt(persona, company_name=company_name, animated=is_anim, setting=setting, saudi=saudi)
         img_bytes: bytes | None = None
         oai_key = os.getenv("OPENAI_API_KEY", "").strip()
         if oai_key:
@@ -1320,6 +1363,7 @@ class VideoWorker:
 
         from guidelines.brand_guidelines import resolve_brand_guidelines
 
+        dialogue_on = bool(settings.get("native_dialogue")) and vo_lang in ("en", "ar")
         low_prompt = raw_prompt.lower()
         saudi = bool(getattr(resolve_brand_guidelines(company), "require_saudi_context", False)) or (
             "saudi" in low_prompt or "riyadh" in low_prompt or "ksa" in low_prompt
@@ -1363,6 +1407,16 @@ class VideoWorker:
                     "depth of field, 35mm film look. Keep the same lead characters across scenes for continuity. "
                     "Absolutely no on-screen text, letters, logos, screens with readable words, or watermarks."
                 )
+                if dialogue_on:
+                    line_words = max(5, int(clip_seconds * 2.2) - 1)
+                    sys_msg += (
+                        "\n- SPEAKING SCENES: the cast speak to camera; there is no narrator. Every scene also has "
+                        f"'speaker' (a cast name) and 'line': the exact words that person says on camera in {lang_name}, "
+                        f"at most {line_words} words, one natural sentence that fits {int(clip_seconds)} seconds. The lines "
+                        "together tell the story in order and the last line is the call to action with the company name. "
+                        "In visual_prompt the speaker faces the camera (or a colleague) with the face and mouth clearly "
+                        "visible, medium shot. voiceover_script = all lines joined in order."
+                    )
                 resp = client.chat.completions.create(
                     model=model,
                     response_format={"type": "json_object"},
@@ -1396,6 +1450,19 @@ class VideoWorker:
                 scenes = [{**sc, "visual_prompt": self._realism_prompt(str(sc.get("visual_prompt") or ""), cast,
                                                                        saudi=saudi, aspect=str(settings.get("aspect_ratio") or "16:9"))}
                           for sc in scenes]
+                if dialogue_on and scenes and all(str(sc.get("line") or "").strip() for sc in scenes):
+                    spoken_lang = "Arabic" if lang == "ar" else "English"
+                    for sc in scenes:
+                        line = " ".join(str(sc.get("line") or "").replace('"', "'").split())
+                        who = " ".join(str(sc.get("speaker") or "The lead character").split())[:60]
+                        sc["line"] = line
+                        sc["visual_prompt"] = (
+                            f"{sc['visual_prompt']} {who} speaks in {spoken_lang}, clearly and naturally, saying: "
+                            f"\"{line}\" Accurate lip-sync, realistic mouth movement, clean studio-quality voice, "
+                            "quiet room tone, no background music, no other voices, no subtitles."
+                        )[:2400]
+                    parsed["voiceover_script"] = " ".join(sc["line"] for sc in scenes)
+                    parsed["dialogue"] = True
                 vo_script = " ".join(str(parsed.get("voiceover_script") or "").split())
                 vo_script = self._trim_script_to_sentences(vo_script, target_words + 4)
                 # Long videos ask for many scenes; a planner that returns most of them is still usable
@@ -1414,7 +1481,10 @@ class VideoWorker:
                     fill = self._fallback_commercial_scenes(scene_count, cname=cname, offer=offer, saudi=saudi)
                     merged = self._clean_scene_copy(scenes[:scene_count], fill)
                     merged += fill[len(merged):]
-                    return _remember({"voiceover_script": vo_script, "scenes": merged})
+                    return _remember({
+                        "voiceover_script": vo_script, "scenes": merged,
+                        "dialogue": bool(parsed.get("dialogue")) and len(scenes) >= scene_count,
+                    })
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Dynamic commercial JSON planner fallback for job %s: %s", job_id, exc)
 
@@ -1529,6 +1599,51 @@ class VideoWorker:
             picked = [body[i % len(body)] for i in range(n - 1)] + [beats[-1]]
         return [{"headline": h, "subtext": s, "visual_prompt": vp} for h, s, vp in picked]
 
+    def _build_dialogue_track(self, job: dict[str, Any], clips: list[Any], scene_seconds: float,
+                              scenes: list[dict[str, Any]]) -> float:
+        """Join the speech each Veo scene rendered (trimmed/padded to the scene length) into voiceover.wav.
+        The editor then mixes music under it and times subtitles to it, exactly as with a narrator."""
+        from pathlib import Path
+
+        from video.composer import ffmpeg_bin
+
+        job_id = int(job["id"])
+        work = self.storage.job_dir(job_id)
+        parts: list[Path] = []
+        for i, clip in enumerate(clips):
+            part = work / f"dialogue_{i + 1}.wav"
+            proc = subprocess.run(
+                [ffmpeg_bin(), "-y", "-v", "error", "-i", str(clip), "-f", "lavfi", "-t", f"{scene_seconds:.3f}",
+                 "-i", "anullsrc=r=44100:cl=mono",
+                 "-filter_complex",
+                 f"[0:a]aresample=44100,aformat=channel_layouts=mono,atrim=0:{scene_seconds:.3f},"
+                 f"apad=whole_dur={scene_seconds:.3f}[a]",
+                 "-map", "[a]", "-t", f"{scene_seconds:.3f}", "-c:a", "pcm_s16le", str(part)],
+                capture_output=True, timeout=60, check=False,
+            )
+            if proc.returncode != 0:
+                # A clip came back without sound: keep the timing with silence.
+                subprocess.run(
+                    [ffmpeg_bin(), "-y", "-v", "error", "-f", "lavfi", "-t", f"{scene_seconds:.3f}",
+                     "-i", "anullsrc=r=44100:cl=mono", "-c:a", "pcm_s16le", str(part)],
+                    capture_output=True, timeout=30, check=True,
+                )
+            parts.append(part)
+        lst = work / "dialogue_parts.txt"
+        lst.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+        _, dest = self.storage.asset_path(job_id, "voiceover.wav")
+        subprocess.run(
+            [ffmpeg_bin(), "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)],
+            capture_output=True, timeout=120, check=True,
+        )
+        try:
+            (work / "dialogue_script.txt").write_text(
+                " ".join(str(sc.get("line") or "") for sc in scenes).strip(), encoding="utf-8")
+        except OSError:
+            pass
+        return scene_seconds * len(clips)
+
     def _process_multi_scene_fal_job(self, job: dict[str, Any]) -> str:
         """Render the requested length as N footage scenes (parallel, bounded pool) with headline banners,
         plus a branded end card, voiceover, captions and music. N and the per-scene clip length come from
@@ -1588,14 +1703,18 @@ class VideoWorker:
                 clip_seconds=clip_seconds,
             )
             scenes = plan["scenes"]
+            # Speaking scenes (Veo 3.1): the cast say the script on camera, with native lip-synced audio.
+            dialogue_on = bool(plan.get("dialogue")) and bool(settings.get("native_dialogue"))
 
             vo_lang = str(settings.get("voiceover_language") or "none").strip().lower()
 
             def _run_one_scene(idx: int, sc: dict[str, Any]) -> tuple[Path, str | None, float]:
                 filename = f"scene_{idx + 1}_raw.mp4"
-                manifest = {"prompt": str(sc.get("visual_prompt") or job["prompt"])[:1900], "aspect": aspect}
+                manifest = {"prompt": str(sc.get("visual_prompt") or job["prompt"])[:2400], "aspect": aspect}
                 if clip_seconds != 5:
                     manifest["duration"] = clip_seconds
+                if dialogue_on:
+                    manifest["audio"] = True
                 reused = self._reusable_clip(job, filename, manifest)
                 if reused is not None:
                     return Path(reused), None, 0.0
@@ -1609,13 +1728,14 @@ class VideoWorker:
                     sub = self.provider.submit_text_to_video(
                         TextToVideoRequest(
                             model=model,
-                            prompt=str(sc.get("visual_prompt") or job["prompt"])[:1900],
+                            prompt=str(sc.get("visual_prompt") or job["prompt"])[:2400],
                             duration=clip_seconds,
                             resolution=resolution,
                             aspect_ratio=aspect,
                             prompt_enhance=False,
                             approved=approved,
                             max_spend_usd=per_scene_max + 0.05,
+                            generate_audio=dialogue_on,
                         )
                     )
                     req_id = sub.request_id
@@ -1633,8 +1753,8 @@ class VideoWorker:
 
             def _voice_job() -> float:
                 # Runs WHILE fal renders the scenes, so voiceover adds ~0s to the total wait.
-                if vo_lang not in ("en", "ar"):
-                    return 0.0
+                if vo_lang not in ("en", "ar") or dialogue_on:
+                    return 0.0  # speaking scenes carry their own voices
                 _, seconds = self._synthesize_voiceover(
                     job, str(plan["voiceover_script"]), lang=vo_lang, default_gender="male"
                 )
@@ -1670,6 +1790,14 @@ class VideoWorker:
                     logger.warning("Parallel voiceover failed for job %s (will retry in post-process): %s", job_id, exc)
 
             jobs.mark_downloading(job_id)  # "Editing": banners, end card, captions, music
+            if dialogue_on:
+                try:
+                    vo_seconds = self._build_dialogue_track(job, [r[0] for r in raw_results], scene_seconds, scenes)
+                except Exception as exc:  # noqa: BLE001 - fall back to a narrator so the video still has a voice
+                    logger.warning("Job %s dialogue track failed, using a narrator instead: %s", job_id, exc)
+                    if vo_lang in ("en", "ar"):
+                        _, vo_seconds = self._synthesize_voiceover(
+                            job, str(plan["voiceover_script"]), lang=vo_lang, default_gender="male")
             total_actual_cost = 0.0
             bannered_clips: list[Path] = []
             tw, _ = ASPECT_DIMENSIONS[aspect]
@@ -2880,14 +3008,18 @@ class VideoWorker:
             script_dur_s = probe_media_file(raw_path).duration_seconds
         except Exception:  # noqa: BLE001
             script_dur_s = target_dur_s
-        spoken_script = self._clean_spoken_script(
-            str(job["prompt"]),
-            script_dur_s,
-            company=company_obj,
-            lang=script_lang,
-            job_id=job_id,
-            words_per_second=self._words_per_second(settings),
-        )
+        dialogue_file = self.storage.job_dir(job_id) / "dialogue_script.txt"
+        if settings.get("native_dialogue") and dialogue_file.is_file() and dialogue_file.stat().st_size > 2:
+            spoken_script = dialogue_file.read_text(encoding="utf-8").strip()  # what the cast actually say
+        else:
+            spoken_script = self._clean_spoken_script(
+                str(job["prompt"]),
+                script_dur_s,
+                company=company_obj,
+                lang=script_lang,
+                job_id=job_id,
+                words_per_second=self._words_per_second(settings),
+            )
 
         vo_path: Path | None = None
         _, existing_vo_dest = self.storage.asset_path(job_id, "voiceover.wav")
