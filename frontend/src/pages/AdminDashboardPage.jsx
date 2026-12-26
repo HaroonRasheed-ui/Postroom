@@ -202,9 +202,9 @@ export default function AdminDashboardPage() {
       {overview && (
         <div className="grid grid-cols-5 gap-3 max-[900px]:grid-cols-2">
           {[
-            { label: "Total Users", val: overview.total_users, cls: "card-cinematic-champagne border-t-[3px]! border-t-[#E8C878]!" },
-            { label: "Pending Approvals", val: overview.pending_approvals, cls: "card-cinematic-bronze border-t-[3px]! border-t-[#80602F]!" },
-            { label: "Active Licences", val: overview.active_subscriptions, cls: "card-cinematic-mocha border-t-[3px]! border-t-[#B87345]!" },
+            { label: "Total Users", val: overview.total_users, cls: "card-cinematic-champagne border-t-[3px]! border-t-[#6366f1]!" },
+            { label: "Pending Approvals", val: overview.pending_approvals, cls: "card-cinematic-bronze border-t-[3px]! border-t-[#8b5cf6]!" },
+            { label: "Active Licences", val: overview.active_subscriptions, cls: "card-cinematic-mocha border-t-[3px]! border-t-[#0ea5e9]!" },
             { label: "Expiring <= 7d", val: overview.expiring_soon, cls: "card-cinematic-espresso border-t-[3px]! border-t-[#F8DFA0]!" },
             { label: "Suspended", val: overview.suspended_users, cls: "card-cinematic-chocolate border-t-[3px]! border-t-[#493020]!" },
           ].map((kpi) => (

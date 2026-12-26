@@ -6,6 +6,27 @@ import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, H
 import { UiIcon } from "./Icons";
 import Sidebar from "./Sidebar";
 
+// Route -> section mood (colours live in index.css under html[data-section]).
+const SECTIONS = {
+  "/dashboard": { key: "dashboard", title: "Dashboard", sub: "Your content at a glance" },
+  "/create": { key: "create", title: "Create", sub: "Posts and videos for every channel" },
+  "/history": { key: "history", title: "Content history", sub: "Everything you've made and published" },
+  "/accounts": { key: "accounts", title: "Social accounts", sub: "Connected channels" },
+  "/notifications": { key: "inbox", title: "Inbox & approvals", sub: "Posts and requests waiting for you" },
+  "/admin": { key: "admin", title: "Control center", sub: "Clients, licenses and approvals" },
+  "/integrations": { key: "integrations", title: "Platform setup", sub: "API keys and app credentials" },
+  "/profile": { key: "settings", title: "Settings & security", sub: "Company profile, plan and sign-in" },
+};
+
+export function useSectionMood() {
+  const { pathname } = useLocation();
+  const sec = SECTIONS[pathname] || SECTIONS["/dashboard"];
+  useEffect(() => {
+    document.documentElement.setAttribute("data-section", sec.key);
+  }, [sec.key]);
+  return sec;
+}
+
 function AdminDeniedRedirect() {
   const { showFlash } = useAuth();
   useEffect(() => {
@@ -41,18 +62,20 @@ function NotificationBell() {
       to="/notifications"
       title="Notifications and approvals"
       aria-label={n ? `${n} new notifications` : "Notifications"}
-      className="relative inline-flex items-center gap-2 rounded-full border border-line bg-surface backdrop-blur-md px-3 py-1.5 text-xs font-semibold text-ink shadow-sm hover:border-brand hover:bg-surface-2 transition-all no-underline"
+      className={TOPBAR_BTN + " relative no-underline"}
     >
-      <UiIcon name="bell" size={14} />
-      <span>Inbox</span>
+      <UiIcon name="bell" size={16} />
       {n > 0 && (
-        <span className="absolute -top-1.5 -right-1.5 min-w-[1.25rem] h-5 px-1 rounded-full bg-danger text-white text-[0.6875rem] font-bold grid place-items-center shadow ring-2 ring-[var(--bg)]">
+        <span className="absolute -top-1 -right-1 min-w-[1.15rem] h-[1.15rem] px-1 rounded-full bg-[#f43f5e] text-white text-[0.625rem] font-bold grid place-items-center ring-2 ring-[var(--canvas)]">
           {n > 99 ? "99+" : n}
         </span>
       )}
     </Link>
   );
 }
+
+const TOPBAR_BTN =
+  "inline-grid place-items-center w-9 h-9 rounded-[11px] border border-line bg-surface backdrop-blur-md text-ink shadow-sm hover:border-brand-line hover:text-brand-text transition-all cursor-pointer";
 
 function ImpersonationBanner({ company, email }) {
   const { refreshMe } = useAuth();
@@ -84,6 +107,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
   const [pwErr, setPwErr] = useState("");
   const [pwSaving, setPwSaving] = useState(false);
   const location = useLocation();
+  const section = useSectionMood();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return window.localStorage.getItem("postroom_sidebar_collapsed") === "1";
@@ -126,27 +150,41 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
   return (
     <div
       className={`relative min-h-screen transition-[padding] duration-200 max-[900px]:pl-0 max-[900px]:bg-none ${
-        collapsed
-          ? "pl-[64px]"
-          : "pl-[216px]"
+        collapsed ? "pl-[76px]" : "pl-[248px]"
       }`}
     >
       <Sidebar collapsed={collapsed} onToggleCollapse={toggleSidebar} />
-      <main className="relative z-[1] mx-auto max-w-[1200px] pt-4 pb-10 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 page-enter">
+      <main className="relative z-[1] mx-auto max-w-[1280px] pt-5 pb-12 px-[clamp(1rem,3.2vw,2.5rem)] max-[720px]:pt-3 page-enter">
         {impersonating && <ImpersonationBanner company={company} email={impersonatorEmail} />}
-        <div className="flex justify-end items-center gap-2 mb-2.5">
-          <NotificationBell />
-          <button
-            type="button"
-            onClick={toggleThemeMode}
-            title={themeMode === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
-            aria-label={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-            className="inline-flex items-center gap-2 rounded-full border border-line bg-surface backdrop-blur-md px-3 py-1.5 text-xs font-semibold text-ink shadow-sm hover:border-brand hover:bg-surface-2 transition-all cursor-pointer"
-          >
-            <UiIcon name={themeMode === "dark" ? "sun" : "moon"} size={14} />
-            <span>{themeMode === "dark" ? "Light mode" : "Dark mode"}</span>
-          </button>
-        </div>
+        <header className="flex items-center justify-between gap-3 mb-4 max-[720px]:mb-3">
+          <div className="min-w-0 flex items-center gap-3">
+            <span
+              aria-hidden="true"
+              className="w-2.5 h-9 rounded-full shrink-0"
+              style={{ background: "linear-gradient(180deg, var(--sec), var(--sec-2))" }}
+            />
+            <div className="min-w-0">
+              <p className="m-0 text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">
+                {impersonating ? `Client view · ${company?.company_name || ""}` : company?.company_name || "Postroom"}
+              </p>
+              <p className="m-0 text-[0.875rem] font-semibold text-ink-2 truncate leading-tight">
+                {section.title} <span className="font-normal text-muted">· {section.sub}</span>
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <NotificationBell />
+            <button
+              type="button"
+              onClick={toggleThemeMode}
+              title={themeMode === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              aria-label={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              className={TOPBAR_BTN}
+            >
+              <UiIcon name={themeMode === "dark" ? "sun" : "moon"} size={16} />
+            </button>
+          </div>
+        </header>
         {mustChangePassword ? (
           <section className={`${CARD_CLS} max-w-md mx-auto mt-8 p-6 grid gap-4`}>
             <div>

@@ -291,11 +291,11 @@ export default function HistoryPage() {
             aria-label="Filter by status"
             className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
           >
-            <option value="all" className="bg-[#1a100a] text-[#faf3e6]">All statuses</option>
-            <option value="completed" className="bg-[#1a100a] text-[#faf3e6]">Completed</option>
-            <option value="published" className="bg-[#1a100a] text-[#faf3e6]">Published</option>
-            <option value="failed" className="bg-[#1a100a] text-[#faf3e6]">Failed</option>
-            <option value="queued" className="bg-[#1a100a] text-[#faf3e6]">Queued</option>
+            <option value="all" className="bg-[#0b1020] text-[#eef2ff]">All statuses</option>
+            <option value="completed" className="bg-[#0b1020] text-[#eef2ff]">Completed</option>
+            <option value="published" className="bg-[#0b1020] text-[#eef2ff]">Published</option>
+            <option value="failed" className="bg-[#0b1020] text-[#eef2ff]">Failed</option>
+            <option value="queued" className="bg-[#0b1020] text-[#eef2ff]">Queued</option>
           </select>
           <input
             type="date"

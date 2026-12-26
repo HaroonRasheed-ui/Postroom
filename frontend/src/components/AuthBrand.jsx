@@ -24,7 +24,7 @@ export default function AuthBrand({
 
   return (
     <section
-      className={`relative overflow-hidden flex flex-col text-side-ink glass-auth border-r border-[rgba(201,160,74,0.32)] max-[900px]:border-r-0 max-[900px]:border-b ${
+      className={`relative overflow-hidden flex flex-col text-side-ink glass-auth border-r border-white/10 max-[900px]:border-r-0 max-[900px]:border-b ${
         compact
           ? "items-center justify-center p-[clamp(1.25rem,2.4vw,2rem)]"
           : "justify-between gap-10 p-[clamp(1.5rem,4vw,3.5rem)] max-[900px]:gap-5"
@@ -32,6 +32,8 @@ export default function AuthBrand({
       aria-label={label}
     >
       <MotionToggle variant="dark" className="absolute left-4 top-4 z-[2] text-xs" />
+      <span aria-hidden="true" className="pointer-events-none absolute -left-24 bottom-[-6rem] w-[26rem] h-[26rem] rounded-full blur-3xl opacity-60" style={{ background: "radial-gradient(circle, rgba(236,72,153,0.45), transparent 65%)" }} />
+      <span aria-hidden="true" className="pointer-events-none absolute right-[-8rem] top-[18%] w-[24rem] h-[24rem] rounded-full blur-3xl opacity-60" style={{ background: "radial-gradient(circle, rgba(99,102,241,0.55), transparent 65%)" }} />
       <svg
         aria-hidden="true"
         viewBox="0 0 100 100"
@@ -63,6 +65,7 @@ export default function AuthBrand({
                 {foot}
               </p>
             )}
+            <ProductPreview />
           </div>
         </div>
       ) : (
@@ -78,6 +81,7 @@ export default function AuthBrand({
             <ListTag className="list-none mb-0 p-0 grid max-[720px]:hidden mt-7 gap-3.5 max-w-[46ch]">
               {children}
             </ListTag>
+            <ProductPreview />
           </div>
           <p className="relative z-[1] m-0 text-[0.75rem] text-side-muted">{foot}</p>
         </>
@@ -94,5 +98,31 @@ export function AuthPoint({ badge, children }) {
       </span>
       <span>{children}</span>
     </li>
+  );
+}
+
+function ProductPreview() {
+  return (
+    <div aria-hidden="true" className="max-[900px]:hidden mt-9 relative max-w-[420px]">
+      <div className="rounded-[18px] border border-white/15 bg-white/[0.07] backdrop-blur-md p-4 shadow-[0_30px_60px_-30px_rgba(0,0,0,0.8)] rotate-[-1.5deg]">
+        <div className="flex items-center gap-2.5">
+          <span className="w-9 h-9 rounded-full" style={{ background: "linear-gradient(135deg,#6366f1,#ec4899)" }} />
+          <div className="flex-1">
+            <div className="h-2.5 w-28 rounded-full bg-white/70" />
+            <div className="h-2 w-16 rounded-full bg-white/30 mt-1.5" />
+          </div>
+          <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold bg-[rgba(16,185,129,0.22)] text-[#a7f3d0] border border-[rgba(16,185,129,0.4)]">Approved</span>
+        </div>
+        <div className="mt-3 h-28 rounded-[12px]" style={{ background: "linear-gradient(135deg,#312e81 0%,#6d28d9 50%,#db2777 100%)" }} />
+        <div className="mt-3 grid gap-1.5">
+          <div className="h-2 w-full rounded-full bg-white/40" />
+          <div className="h-2 w-4/5 rounded-full bg-white/25" />
+        </div>
+      </div>
+      <div className="absolute -right-4 -bottom-5 rounded-[14px] border border-white/15 bg-[#0b1020]/80 backdrop-blur-md px-3.5 py-2.5 shadow-xl rotate-[2deg]">
+        <p className="m-0 text-[0.6875rem] uppercase tracking-[0.12em] text-[#98a3c3]">Published to</p>
+        <p className="m-0 text-[0.875rem] font-semibold text-white">5 channels · 1 click</p>
+      </div>
+    </div>
   );
 }

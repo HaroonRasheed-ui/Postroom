@@ -354,7 +354,7 @@ export default function RegisterPage() {
         </AuthPoint>
 
         {/* Side-by-side Onboarding Assistant Chat (compact, no internal scroll) */}
-        <li className="mt-1 w-full max-w-[440px] rounded-xl border border-[rgba(232,200,120,0.30)] bg-[rgba(17,10,6,0.55)] p-3 text-xs text-side-ink backdrop-blur">
+        <li className="mt-1 w-full max-w-[440px] rounded-xl border border-[rgba(255,255,255,0.18)] bg-[rgba(11,16,32,0.55)] p-3 text-xs text-side-ink backdrop-blur">
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-accent-on-dark">Onboarding Assistant</span>
             <span className="rounded bg-white/15 px-2 py-0.5 text-[10px] font-semibold">
@@ -367,7 +367,7 @@ export default function RegisterPage() {
                 key={idx}
                 className={`rounded-lg px-2.5 py-1.5 leading-snug ${
                   m.role === "user"
-                    ? "ml-6 bg-[#fff6e3] text-[#1f130d] font-medium"
+                    ? "ml-6 bg-[#eef2ff] text-[#0b1020] font-medium"
                     : "mr-2 bg-white/10 text-side-ink"
                 }`}
               >
@@ -381,7 +381,7 @@ export default function RegisterPage() {
                 key={prompt}
                 type="button"
                 onClick={() => handleSendChat(prompt)}
-                className="rounded-md border border-[rgba(232,200,120,0.35)] bg-[#fff6e3] px-2 py-1 text-[11px] font-semibold text-[#1f130d] transition-colors hover:bg-[#f3dfa9] active:bg-[#c9a04a]"
+                className="rounded-md border border-[rgba(255,255,255,0.22)] bg-[#eef2ff] px-2 py-1 text-[11px] font-semibold text-[#0b1020] transition-colors hover:bg-[#a5b4fc] active:bg-[#8b5cf6]"
               >
                 {prompt}
               </button>
@@ -398,7 +398,7 @@ export default function RegisterPage() {
                 }
               }}
               placeholder="Ask about signup or OTP..."
-              className="w-full rounded-lg border border-[rgba(232,200,120,0.30)] bg-[#fff6e3] px-2.5 py-1 text-xs text-[#1f130d] placeholder:text-[#8b6a4e]"
+              className="w-full rounded-lg border border-[rgba(255,255,255,0.18)] bg-[#eef2ff] px-2.5 py-1 text-xs text-[#0b1020] placeholder:text-[#64748b]"
             />
             <button
               type="button"

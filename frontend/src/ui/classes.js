@@ -1,9 +1,9 @@
 /** Reusable Tailwind CSS class compositions shared across Postroom pages. */
 
 export const BTN_BASE =
-  "inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-[8px] font-semibold text-[0.9375rem] leading-[1.2] no-underline whitespace-nowrap transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed";
+  "inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-[10px] font-semibold text-[0.9375rem] leading-[1.2] no-underline whitespace-nowrap transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed";
 
-// Primary: metallic gold gradient with dark-chocolate text (see .gold-fill in index.css).
+// Primary: indigo -> violet gradient with white text (see .gold-fill in index.css).
 export const BTN_PRIMARY = `${BTN_BASE} gold-fill sheen border hover:not-disabled:-translate-y-px`;
 
 export const BTN_GHOST = `${BTN_BASE} bg-surface text-ink border border-line-strong hover:bg-brand-soft hover:border-brand hover:text-ink active:bg-brand active:text-brand-ink`;
@@ -11,24 +11,24 @@ export const BTN_GHOST = `${BTN_BASE} bg-surface text-ink border border-line-str
 export const BTN_TEXT =
   "bg-transparent text-inherit py-1 px-0 text-left hover:text-brand-text disabled:opacity-50 disabled:cursor-not-allowed";
 
-// Page header: dark chocolate glass in both themes; every text colour inside uses --side-*.
+// Page header: a gradient banner in the section's own colours (see .glass-head); text is white.
 export const PAGE_HEAD_CLS =
-  "relative overflow-hidden grid grid-cols-[minmax(0,1fr)_auto] max-[720px]:grid-cols-1 gap-x-4 gap-y-1.5 items-center mb-3.5 rounded-[12px] text-side-ink border border-side-line shadow-card py-2.5 px-4 [&_h1]:text-[1.25rem] [&_h1]:text-side-ink max-[720px]:[&_h1]:text-[1.15rem] glass-head after:content-[''] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[linear-gradient(90deg,#c9a04a,#f3dfa9_35%,#c9a04a_60%,transparent)]";
+  "relative overflow-hidden grid grid-cols-[minmax(0,1fr)_auto] max-[720px]:grid-cols-1 gap-x-4 gap-y-1.5 items-center mb-4 rounded-[18px] text-white border border-white/15 shadow-[0_18px_40px_-22px_var(--sec)] py-4 px-5 [&_h1]:text-[1.4rem] [&_h1]:text-white [&_h1]:font-bold [&_h1]:tracking-tight max-[720px]:[&_h1]:text-[1.2rem] [&_p]:text-white/85 glass-head before:content-[''] before:absolute before:-right-10 before:-top-16 before:w-56 before:h-56 before:rounded-full before:border before:border-white/20 before:pointer-events-none";
 
 export const PAGE_HEAD_PRIMARY =
-  "gold-fill sheen inline-flex items-center justify-center gap-1.5 min-h-8 px-3 py-1 rounded-[7px] font-semibold text-[0.8125rem] leading-[1.2] no-underline whitespace-nowrap border hover:-translate-y-px";
+  "inline-flex items-center justify-center gap-1.5 min-h-9 px-3.5 py-1 rounded-[10px] font-semibold text-[0.8125rem] leading-[1.2] no-underline whitespace-nowrap bg-white text-[#0e1525] border border-white shadow-[0_6px_16px_-8px_rgba(0,0,0,0.45)] hover:-translate-y-px hover:bg-white/90 transition-all";
 
 export const PAGE_HEAD_GHOST =
-  "inline-flex items-center justify-center gap-1.5 min-h-8 px-3 py-1 rounded-[7px] font-semibold text-[0.8125rem] leading-[1.2] no-underline whitespace-nowrap transition-all duration-150 bg-white/5 text-side-ink border border-side-line hover:bg-[rgba(232,200,120,0.14)] hover:border-accent-on-dark hover:text-side-ink active:bg-[rgba(232,200,120,0.22)]";
+  "inline-flex items-center justify-center gap-1.5 min-h-9 px-3.5 py-1 rounded-[10px] font-semibold text-[0.8125rem] leading-[1.2] no-underline whitespace-nowrap transition-all duration-150 bg-white/12 text-white border border-white/30 hover:bg-white/22 hover:text-white active:bg-white/30";
 
 export const SECTION_TITLE_CLS =
-  "font-display text-[1.0625rem] font-semibold m-0 mb-3 tracking-tight text-brand-text before:content-[''] before:inline-block before:w-1 before:h-[0.95em] before:mr-2 before:rounded-[2px] before:bg-accent before:align-[-0.1em]";
+  "font-display text-[1.0625rem] font-semibold m-0 mb-3 tracking-tight text-brand-text before:content-[''] before:inline-block before:w-1 before:h-[0.95em] before:mr-2 before:rounded-[2px] before:bg-[linear-gradient(var(--sec),var(--sec-2))] before:align-[-0.1em]";
 
 export const CARD_CLS =
-  "spotlight relative bg-surface backdrop-blur-[var(--glass-blur)] border border-line rounded-[14px] shadow-card overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:border-brand-line hover:shadow-[0_14px_32px_-12px_var(--accent-glow)]";
+  "spotlight relative bg-surface backdrop-blur-[var(--glass-blur)] border border-line rounded-[16px] shadow-card overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 hover:border-brand-line hover:shadow-[0_18px_36px_-16px_var(--accent-glow)]";
 
 export const PANEL_CLS =
-  "spotlight relative bg-surface backdrop-blur-[var(--glass-blur)] border border-line rounded-[14px] shadow-card p-[clamp(1.125rem,2.5vw,1.5rem)] transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:border-brand-line hover:shadow-[0_14px_32px_-12px_var(--accent-glow)]";
+  "spotlight relative bg-surface backdrop-blur-[var(--glass-blur)] border border-line rounded-[16px] shadow-card p-[clamp(1.125rem,2.5vw,1.5rem)] transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:border-brand-line";
 
 export const HINT_CLS = "text-muted text-[0.8125rem] leading-normal";
 export const LEDE_CLS = "text-muted text-[1.0625rem] max-[720px]:text-[0.9375rem] leading-normal max-w-[66ch] m-0";
@@ -53,4 +53,4 @@ export const AUTH_LAYOUT_CLS = "grid grid-cols-[minmax(0,5fr)_minmax(0,6fr)] max
 export const AUTH_MAIN_CLS =
   "flex items-center justify-center max-[720px]:items-start p-[clamp(1.5rem,5vw,4rem)_clamp(1rem,4vw,3rem)] bg-transparent";
 export const AUTH_CARD_CLS =
-  "spotlight relative w-full max-w-[440px] bg-surface backdrop-blur-[10px] border border-line rounded-[14px] shadow-pop overflow-hidden p-[clamp(1.5rem,3.5vw,2.25rem)] animate-fade-up before:content-[''] before:absolute before:inset-x-0 before:top-0 before:h-1 before:bg-[linear-gradient(90deg,#c9a04a,#f3dfa9_45%,#c9a04a)]";
+  "spotlight relative w-full max-w-[440px] bg-surface backdrop-blur-[10px] border border-line rounded-[20px] shadow-pop overflow-hidden p-[clamp(1.5rem,3.5vw,2.25rem)] animate-fade-up before:content-[''] before:absolute before:inset-x-0 before:top-0 before:h-1 before:bg-[linear-gradient(90deg,#6366f1,#8b5cf6_50%,#ec4899)]";

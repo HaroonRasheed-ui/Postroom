@@ -241,6 +241,21 @@ export function UiIcon({ name, size = 18, className = "" }) {
         </>
       )}
       {name === "moon" && <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />}
+      {name === "upload" && (
+        <>
+          <path d="M12 16V4" />
+          <path d="m7 9 5-5 5 5" />
+          <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+        </>
+      )}
+      {name === "chart" && (
+        <>
+          <path d="M4 20V10" />
+          <path d="M10 20V4" />
+          <path d="M16 20v-7" />
+          <path d="M21 20H3" />
+        </>
+      )}
       {name === "bell" && (
         <>
           <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9z" />
@@ -304,7 +319,7 @@ export function BrandSwatches({ text, inline = false }) {
         tokens.map((c, idx) => (
           <span
             key={`${c}-${idx}`}
-            className="w-7 h-7 rounded-[8px] shadow-[inset_0_0_0_1px_rgba(31,19,13,0.18),0_0_0_1px_rgba(201,160,74,0.35)]"
+            className="w-7 h-7 rounded-[8px] shadow-[inset_0_0_0_1px_rgba(31,19,13,0.18),0_0_0_1px_rgba(99,102,241,0.35)]"
             style={{ background: c }}
             title={c}
           />

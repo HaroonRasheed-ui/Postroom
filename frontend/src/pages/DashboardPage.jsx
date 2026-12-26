@@ -10,6 +10,7 @@ import {
   BTN_GHOST,
   HINT_CLS,
   PAGE_HEAD_CLS,
+  PAGE_HEAD_GHOST,
   PAGE_HEAD_PRIMARY,
   PANEL_CLS,
   SECTION_TITLE_CLS,
@@ -32,12 +33,30 @@ const PLATFORM_FILTERS = [
   { key: "twitter_x", label: "X (Twitter)" },
 ];
 
+const QUICK_CHANNELS = [
+  { key: "linkedin", label: "LinkedIn" },
+  { key: "instagram_reels", label: "Instagram" },
+  { key: "facebook_page", label: "Facebook" },
+  { key: "tiktok", label: "TikTok" },
+  { key: "twitter_x", label: "X" },
+];
+
 export default function DashboardPage() {
   useDocumentTitle("Dashboard");
-  const { flash, isSuperAdmin } = useAuth();
+  const { flash, isSuperAdmin, company } = useAuth();
   if (isSuperAdmin) {
     return <SuperAdminDashboardPage />;
   }
+  const [license, setLicense] = useState(null);
+  const [inbox, setInbox] = useState(0);
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  useEffect(() => {
+    apiGet("/api/me/license", { cache: "no-store" }).then(({ data, ok }) => ok && setLicense(data.license || data)).catch(() => {});
+    apiGet("/api/notifications/unread-count", { cache: "no-store" })
+      .then(({ data, ok }) => ok && setInbox((data.unread || 0) + (data.pending_approvals || 0)))
+      .catch(() => {});
+  }, []);
   const [data, setData] = useState(null);
   const [adminOverview, setAdminOverview] = useState(null);
   const [adminContent, setAdminContent] = useState(null);
@@ -148,17 +167,76 @@ export default function DashboardPage() {
 
   return (
     <>
-      <header className={PAGE_HEAD_CLS}>
-        <div className="col-start-1 relative">
-          <h1 className="mb-0 text-side-ink">Dashboard</h1>
+      <header className="glass-head relative overflow-hidden rounded-[22px] text-white border border-white/15 shadow-[0_24px_50px_-28px_var(--sec)] p-[clamp(1.25rem,3vw,2rem)] mb-4 grid grid-cols-[minmax(0,1fr)_auto] max-[860px]:grid-cols-1 gap-5 items-center">
+        <span aria-hidden="true" className="pointer-events-none absolute -right-16 -top-24 w-72 h-72 rounded-full border border-white/20" />
+        <span aria-hidden="true" className="pointer-events-none absolute right-24 -bottom-28 w-64 h-64 rounded-full border border-white/10" />
+        <div className="relative">
+          <p className="m-0 text-[0.75rem] font-semibold uppercase tracking-[0.16em] text-white/75">{greeting}</p>
+          <h1 className="m-0 mt-1 text-white font-bold tracking-tight text-[clamp(1.5rem,2.6vw,2.15rem)]">
+            {company?.company_name || "Welcome back"}
+          </h1>
+          <p className="m-0 mt-1.5 text-white/85 max-w-[56ch]">
+            Create on-brand posts and videos, send them for approval and publish to every channel from one place.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Link to="/create?platform=linkedin" className={PAGE_HEAD_PRIMARY}>
+              <UiIcon name="create" size={14} /> New image post
+            </Link>
+            <Link to="/create?platform=instagram_reels&format=video" className={PAGE_HEAD_GHOST}>
+              <UiIcon name="video" size={14} /> New video
+            </Link>
+            <Link to="/history" className={PAGE_HEAD_GHOST}>
+              <UiIcon name="history" size={14} /> History
+            </Link>
+          </div>
         </div>
-        <div className="col-start-2 row-start-1 row-span-3 self-center flex gap-2 relative max-[720px]:col-start-1 max-[720px]:row-auto">
-          <Link to="/create" className={PAGE_HEAD_PRIMARY}>
-            <UiIcon name="create" size={14} />
-            Create content
+        <div className="relative grid gap-2.5 min-w-[250px] max-[860px]:min-w-0">
+          <div className="rounded-[16px] bg-white/12 border border-white/25 backdrop-blur-md px-4 py-3">
+            <p className="m-0 text-[0.6875rem] uppercase tracking-[0.14em] text-white/70">Your plan</p>
+            <p className="m-0 mt-0.5 text-[1.05rem] font-bold">
+              {license?.has_license ? `${license.tier_label} · ${license.period_label}` : "No plan yet"}
+            </p>
+            <p className="m-0 text-[0.8125rem] text-white/80">
+              {license?.has_license
+                ? license.status === "active"
+                  ? `${license.days_remaining} days left`
+                  : license.status === "scheduled"
+                    ? `Starts ${String(license.starts_at || "").slice(0, 10)}`
+                    : "Expired · ask us to renew"
+                : "Choose one in Settings"}
+            </p>
+            {license?.has_license && license.status === "active" && (
+              <div className="mt-2 h-1.5 rounded-full bg-white/20 overflow-hidden">
+                <div className="h-full rounded-full bg-white" style={{ width: `${Math.max(4, Math.min(100, (license.days_remaining / 365) * 100))}%` }} />
+              </div>
+            )}
+          </div>
+          <Link to="/notifications" className="no-underline rounded-[16px] bg-[#0b1020]/35 border border-white/20 backdrop-blur-md px-4 py-3 text-white hover:bg-[#0b1020]/45 transition-colors flex items-center justify-between gap-3">
+            <span>
+              <span className="block text-[0.6875rem] uppercase tracking-[0.14em] text-white/70">Inbox</span>
+              <span className="block font-semibold">{inbox ? `${inbox} waiting for you` : "All caught up"}</span>
+            </span>
+            <UiIcon name="inbox" size={18} />
           </Link>
         </div>
       </header>
+
+      <section aria-label="Create for a channel" className="grid grid-cols-5 max-[1000px]:grid-cols-3 max-[600px]:grid-cols-2 gap-2.5 mb-4 stagger">
+        {QUICK_CHANNELS.map((ch) => (
+          <Link
+            key={ch.key}
+            to={`/create?platform=${ch.key}`}
+            className="group no-underline spotlight relative overflow-hidden rounded-[16px] border border-line bg-surface backdrop-blur-[var(--glass-blur)] shadow-card px-3.5 py-3 flex items-center gap-3 hover:-translate-y-0.5 hover:border-brand-line transition-all"
+          >
+            <PlatformIcon platform={ch.key} size="md" />
+            <span className="min-w-0">
+              <span className="block text-[0.875rem] font-semibold text-ink truncate">{ch.label}</span>
+              <span className="block text-[0.75rem] text-muted">Image or video</span>
+            </span>
+            <span aria-hidden="true" className="ml-auto text-muted group-hover:text-brand-text transition-transform group-hover:translate-x-0.5">→</span>
+          </Link>
+        ))}
+      </section>
 
       {isSuperAdmin && adminOverview && (
         <section className={`${PANEL_CLS} mb-4 grid gap-3 border-brand/40`}>
@@ -203,26 +281,30 @@ export default function DashboardPage() {
         <p className={`${HINT_CLS} text-shimmer`}>Loading dashboard…</p>
       ) : (
         <div className="grid gap-3.5 stagger">
-          {/* Compact stats summary — harmonized Champagne, Bronze & Mocha cards */}
-          <div className="grid grid-cols-3 max-[720px]:grid-cols-1 gap-2.5 stagger">
-            <div className="spotlight card-luxury-base card-cinematic-champagne border-t-[3px]! border-t-[#E8C878]! py-3 px-4 shadow-card">
-              <span className="text-muted text-[0.75rem] font-medium block">Total Uploaded</span>
-              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
-                {totals.totalUploaded}
-              </strong>
-            </div>
-            <div className="spotlight card-luxury-base card-cinematic-bronze border-t-[3px]! border-t-[#80602F]! py-3 px-4 shadow-card">
-              <span className="text-muted text-[0.75rem] font-medium block">Total Created Posts</span>
-              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
-                {totals.totalCreated}
-              </strong>
-            </div>
-            <div className="spotlight card-luxury-base card-cinematic-mocha border-t-[3px]! border-t-[#B87345]! py-3 px-4 shadow-card">
-              <span className="text-muted text-[0.75rem] font-medium block">Connected Platforms</span>
-              <strong className="block font-display text-[1.45rem] font-bold leading-[1.2] text-ink tabular-nums mt-0.5">
-                {totals.connected} of 5
-              </strong>
-            </div>
+          <div className="grid grid-cols-4 max-[1000px]:grid-cols-2 max-[560px]:grid-cols-1 gap-2.5 stagger">
+            {[
+              { label: "Published", value: totals.totalUploaded, icon: "upload", c: ["#6366f1", "#06b6d4"], hint: "Posts live on your channels" },
+              { label: "Created", value: totals.totalCreated, icon: "create", c: ["#8b5cf6", "#ec4899"], hint: "Images and videos made" },
+              { label: "Channels", value: `${totals.connected}/5`, icon: "accounts", c: ["#0ea5e9", "#14b8a6"], hint: "Connected accounts" },
+              {
+                label: "Publish rate",
+                value: totals.totalCreated ? `${Math.round((totals.totalUploaded / totals.totalCreated) * 100)}%` : "0%",
+                icon: "chart",
+                c: ["#f59e0b", "#ef4444"],
+                hint: "Created content that went live",
+              },
+            ].map((k) => (
+              <div key={k.label} className="spotlight relative overflow-hidden rounded-[16px] border border-line bg-surface backdrop-blur-[var(--glass-blur)] shadow-card p-4 flex items-center gap-3.5">
+                <span className="grid place-items-center w-11 h-11 rounded-[12px] text-white shrink-0" style={{ background: `linear-gradient(135deg, ${k.c[0]}, ${k.c[1]})`, boxShadow: `0 10px 20px -12px ${k.c[0]}` }}>
+                  <UiIcon name={k.icon} size={18} />
+                </span>
+                <div className="min-w-0">
+                  <span className="block text-[0.75rem] font-medium text-muted">{k.label}</span>
+                  <strong className="block font-display text-[1.6rem] font-bold leading-none text-ink tabular-nums mt-1">{k.value}</strong>
+                  <span className="block text-[0.6875rem] text-muted mt-1 truncate">{k.hint}</span>
+                </div>
+              </div>
+            ))}
           </div>
 
           {/* Platform Uploads Graph */}

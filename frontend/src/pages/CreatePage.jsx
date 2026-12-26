@@ -133,7 +133,7 @@ export default function CreatePage() {
                 className={`inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-3 rounded-[7px] text-[0.8125rem] font-semibold transition-colors ${
                   effectiveFormat === "image"
                     ? "gold-fill"
-                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(232,200,120,0.12)]"
+                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(255,255,255,0.16)]"
                 }`}
               >
                 <svg
@@ -160,7 +160,7 @@ export default function CreatePage() {
                 className={`inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-3 rounded-[7px] text-[0.8125rem] font-semibold transition-colors ${
                   effectiveFormat === "video"
                     ? "gold-fill"
-                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(232,200,120,0.12)]"
+                    : "bg-transparent text-side-ink/85 hover:text-side-ink hover:bg-[rgba(255,255,255,0.16)]"
                 }`}
               >
                 <svg

@@ -96,7 +96,7 @@ export function PlanLicenseCard({ onMessage }) {
               <ReadOnly label="Platforms" value={lic.max_platforms || "—"} />
             </div>
             <div className="h-2 rounded-full bg-sunken overflow-hidden" aria-hidden="true">
-              <div className="h-full rounded-full bg-[linear-gradient(90deg,#c9a04a,#f3dfa9)]" style={{ width: `${pct}%` }} />
+              <div className="h-full rounded-full bg-[linear-gradient(90deg,#8b5cf6,#a5b4fc)]" style={{ width: `${pct}%` }} />
             </div>
           </>
         )}

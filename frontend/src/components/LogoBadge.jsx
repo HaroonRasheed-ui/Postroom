@@ -111,8 +111,8 @@ function Wordmark({ collapsed }) {
   return (
     <span className="relative z-[1] inline-flex items-center gap-2.5 self-start bg-transparent">
       <span className="gold-fill grid h-8 w-8 place-items-center rounded-xl border text-sm font-extrabold">P</span>
-      <span className="font-display text-xl font-extrabold tracking-tight text-side-ink">
-        POST<span className="text-accent-on-dark">ROOM</span>
+      <span className="font-display text-[1.2rem] font-extrabold tracking-tight text-side-ink">
+        Post<span className="bg-[linear-gradient(90deg,#a5b4fc,#f0abfc)] bg-clip-text text-transparent">room</span>
       </span>
     </span>
   );
