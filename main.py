@@ -2012,6 +2012,99 @@ def api_auth_2fa_verify(request: Request, payload: TwoFactorCodePayload):
                                   str(pending.get("redirect") or "/dashboard"))
 
 
+def _security_2fa_subject(request: Request) -> tuple[str, int, str] | None:
+    import time as _time
+
+    acc = request.session.get("security_2fa_access") or {}
+    subj = acc.get("subject")
+    if not subj or len(subj) != 2 or _time.time() - float(acc.get("ts") or 0) > 600:
+        request.session.pop("security_2fa_access", None)
+        return None
+    return str(subj[0]), int(subj[1]), str(acc.get("label") or "")
+
+
+@app.post("/api/auth/2fa/security-access")
+def api_auth_2fa_security_access(request: Request, payload: LoginPayload):
+    """Verify system password on the login page to open the 2FA Security panel without signing into the workspace."""
+    import time as _time
+
+    from services import governance as _gov
+    from services.rbac import check_rate_limit, clear_failed_attempts, client_ip, is_locked, record_failed_attempt
+
+    ip = client_ip(request)
+    email_norm = (payload.email or "").strip().lower()
+    if not check_rate_limit(f"login:{ip}:{email_norm}", limit=5, window_seconds=60):
+        return JSONResponse({"ok": False, "message": "Too many attempts. Please wait a minute and try again."}, status_code=429)
+    user_rec = db.get_user_by_email(email_norm)
+    if user_rec and is_locked(user_rec):
+        return JSONResponse({"ok": False, "message": "Account temporarily locked. Try again in 15 minutes."}, status_code=429)
+
+    ok, status_code, msg, _target = _do_login(request, payload.email, payload.password)
+    if not ok:
+        if user_rec:
+            record_failed_attempt(int(user_rec["id"]), int(user_rec.get("failed_logins") or 0))
+        return JSONResponse({"ok": False, "message": msg}, status_code=status_code)
+    if user_rec:
+        clear_failed_attempts(int(user_rec["id"]))
+
+    subj = ("user", int(request.session["user_id"])) if request.session.get("user_id") else (
+        ("company", int(request.session["company_id"])) if request.session.get("company_id") else None
+    )
+    request.session.clear()
+    if not subj:
+        return JSONResponse({"ok": False, "message": "Could not identify account."}, status_code=400)
+    request.session["security_2fa_access"] = {"subject": list(subj), "label": email_norm, "ts": _time.time()}
+    return {"ok": True, "email": email_norm, **_gov.two_factor_status(*subj)}
+
+
+@app.post("/api/auth/2fa/security-setup")
+def api_auth_2fa_security_setup(request: Request):
+    from services import governance as _gov
+
+    subj = _security_2fa_subject(request)
+    if not subj:
+        return JSONResponse({"ok": False, "message": "Session expired. Enter your email and system password again."}, status_code=401)
+    st, sid, label = subj
+    if _gov.two_factor_enabled(st, sid):
+        return JSONResponse({"ok": False, "message": "Two-factor is already on. Turn it off first to reset it."}, status_code=400)
+    return {"ok": True, **_gov.start_two_factor_setup(st, sid, label)}
+
+
+@app.post("/api/auth/2fa/security-confirm")
+def api_auth_2fa_security_confirm(request: Request, payload: TwoFactorCodePayload):
+    from services import governance as _gov
+
+    subj = _security_2fa_subject(request)
+    if not subj:
+        return JSONResponse({"ok": False, "message": "Session expired. Enter your email and system password again."}, status_code=401)
+    st, sid, _label = subj
+    try:
+        codes = _gov.confirm_two_factor_setup(st, sid, payload.code)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    return {"ok": True, "backup_codes": codes, "message": "Two-factor authentication is on.", **_gov.two_factor_status(st, sid)}
+
+
+@app.post("/api/auth/2fa/security-disable")
+def api_auth_2fa_security_disable(request: Request, payload: TwoFactorCodePayload):
+    from services import governance as _gov
+
+    subj = _security_2fa_subject(request)
+    if not subj:
+        return JSONResponse({"ok": False, "message": "Session expired. Enter your email and system password again."}, status_code=401)
+    st, sid, _label = subj
+    if _gov.two_factor_enabled(st, sid) and not _gov.verify_two_factor(st, sid, payload.code):
+        return JSONResponse({"ok": False, "message": "Enter a valid authenticator or backup code to turn 2FA off."}, status_code=400)
+    _gov.disable_two_factor(st, sid)
+    return {"ok": True, "message": "Two-factor authentication is off.", **_gov.two_factor_status(st, sid)}
+
+
+@app.post("/api/auth/2fa/security-clear")
+def api_auth_2fa_security_clear(request: Request):
+    request.session.pop("security_2fa_access", None)
+    return {"ok": True}
+
+
 @app.get("/forgot-password")
 def forgot_password_page() -> Response:
     return _spa_response()

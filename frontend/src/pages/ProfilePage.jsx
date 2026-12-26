@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import { BrandSwatches } from "../components/Icons";
-import { PlanLicenseCard, TwoFactorCard } from "../components/AccountSettingsCards";
+import { PlanLicenseCard } from "../components/AccountSettingsCards";
 import { useAuth } from "../context/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PAGE_HEAD_CLS, PANEL_CLS } from "../ui/classes";
@@ -362,11 +362,6 @@ export default function ProfilePage() {
               {!isSuperAdmin && <PlanLicenseCard onMessage={setBanner} />}
             </div>
           ) : null}
-          {!impersonating && (
-            <div className="max-w-[960px]">
-              <TwoFactorCard onMessage={setBanner} />
-            </div>
-          )}
 
           <form onSubmit={handleChangePassword} className="gap-0 max-w-[960px] mt-8">
             <section className={SECTION_CLS} aria-labelledby="setSecurity">
