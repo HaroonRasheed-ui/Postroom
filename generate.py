@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 import json
 import os
 import re
@@ -9,7 +10,7 @@ from typing import Any
 
 import httpx
 from openai import OpenAI
-from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageFilter, ImageOps, ImageStat
 
 from guidelines.brand_guidelines import BrandGuidelines, resolve_brand_guidelines
 from guidelines.prompt_builder import ImagePromptPlan, build_image_prompt
@@ -83,14 +84,6 @@ BANNED = (
 
 class GenerationError(Exception):
     pass
-
-
-def provider_for_model(model: str) -> str:
-    if model in models_for("openai") or model.startswith("gpt-"):
-        return "openai"
-    if model in models_for("gemini") or model.startswith("gemini-"):
-        return "gemini"
-    return DEFAULT_PROVIDER
 
 
 def resolve_model(provider: str, model: str | None) -> str:
@@ -362,33 +355,25 @@ def _postprocess_image_bytes(
         )
     logo_applied = False
     if brand and brand.logo_available and brand.logo_path:
-        with Image.open(brand.logo_path) as logo_raw:
-            logo = logo_raw.convert("RGBA")
-            aspect = logo.width / max(1, logo.height)
-            width_ratio = 0.24 if aspect >= 2.0 else 0.145
-            target_w = max(120, int(fmt.width * width_ratio))
-            ratio = target_w / max(1, logo.width)
-            target_h = max(1, int(logo.height * ratio))
-            logo = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
-            margin = max(24, int(fmt.width * 0.028))
-            x, y, luma = _pick_logo_placement(canvas, target_w, target_h, margin)
-            if luma >= 180:
-                canvas.alpha_composite(logo, (x, y))
-            else:
-                pad = max(8, int(target_w * 0.06))
-                badge_w, badge_h = target_w + pad * 2, target_h + pad * 2
-                bx = max(margin, min(fmt.width - badge_w - margin, x - pad))
-                by = max(margin, min(fmt.height - badge_h - margin, y - pad))
-                badge = Image.new("RGBA", (badge_w, badge_h), (0, 0, 0, 0))
-                draw = ImageDraw.Draw(badge)
-                draw.rounded_rectangle(
-                    (0, 0, badge_w - 1, badge_h - 1),
-                    radius=max(10, int(pad * 1.1)),
-                    fill=(255, 255, 255, 220),
-                )
-                badge.alpha_composite(logo, (pad, pad))
-                canvas.alpha_composite(badge, (bx, by))
-            logo_applied = True
+        # Transparent watermark in the emptiest corner: background removed, soft shadow for contrast,
+        # slightly see-through. Never a white box and never over the subject.
+        import tempfile
+
+        from video_engine.logo_system import make_watermark
+
+        with Image.open(brand.logo_path) as probe:
+            aspect = probe.width / max(1, probe.height)
+        max_w = int(fmt.width * (0.22 if aspect >= 2.0 else 0.14))
+        max_h = int(fmt.height * 0.09)
+        with tempfile.TemporaryDirectory() as tmp:
+            wm_path = make_watermark(brand.logo_path, Path(tmp) / "wm.png", max_w=max_w, max_h=max_h)
+            if wm_path is not None:
+                with Image.open(wm_path) as wm_raw:
+                    wm = wm_raw.convert("RGBA")
+                margin = max(18, int(fmt.width * 0.022))
+                x, y, _luma = _pick_logo_placement(canvas, wm.width, wm.height, margin)
+                canvas.alpha_composite(wm, (x, y))
+                logo_applied = True
     out = io.BytesIO()
     canvas.convert("RGB").save(out, format="PNG", optimize=True)
     return out.getvalue(), logo_applied

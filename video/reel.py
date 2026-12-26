@@ -125,6 +125,8 @@ def avatar_chunk_seconds(model: str | None = None) -> float:
     15 s clip about as fast as a 5 s one (and needs >= 5 s of audio per request), so it is split only
     past fal's 15 s price step.
     """
+    if model == "fal-ai/bytedance/omnihuman/v2":
+        return 15.0  # one take per ~15 s: natural continuity, and long narrations still render in parallel
     default = "10" if model == "minimax/h3-max/lip-sync/image-to-video" else "6"
     raw = os.getenv("VIDEO_AVATAR_CHUNK_SECONDS", "").strip() if model != "minimax/h3-max/lip-sync/image-to-video" else ""
     try:
@@ -825,11 +827,6 @@ def fit_text(
     return max(6, int(cur)), lines
 
 
-def _ass_color(rgb: Sequence[int], alpha: int = 0) -> str:
-    r, g, b = rgb[:3]
-    return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
-
-
 def _ass_bgr(rgb: Sequence[int]) -> str:
     r, g, b = rgb[:3]
     return f"&H{b:02X}{g:02X}{r:02X}&"
@@ -1149,25 +1146,6 @@ def end_card_layout(
     return EndCardLayout(tile, pad, at(nb, "name"), at(cb, "cta"), at(sb, "small"))
 
 
-def headline_block(width: int, height: int, text: str) -> TextBlock | None:
-    """Hook headline: one rounded panel (<= 2 lines, ~22 chars/line in portrait) sitting just above
-    the captions, i.e. on the chest, well below the presenter's face in every framing."""
-    if not (text or "").strip():
-        return None
-    portrait = height > width * 1.2
-    f = _pick_font(text, _ASS_HEAD_EN)
-    fs0 = min(width * (0.062 if portrait else 0.045), height * (0.045 if portrait else 0.058))
-    pad_x = fs0 * 0.6
-    max_w = width * (0.86 if portrait else 0.6) - 2 * pad_x
-    fs, lines = fit_text(text, f, fs0, max_w, 2, min_scale=0.7, max_chars=22 if portrait else 30)
-    pad_x, pad_y = fs * 0.6, fs * 0.38
-    blk = TextBlock(width // 2, 0, fs, tuple(lines), f)
-    bw, bh = blk.width() + 2 * pad_x, blk.height + 2 * pad_y
-    bottom = caption_top(width, height) - int(height * 0.012)
-    top = int(bottom - bh)
-    return replace(blk, top=int(top + pad_y), box=(int(width / 2 - bw / 2), top, int(bw), int(bh)))
-
-
 def corner_headline_block(
     width: int,
     height: int,
@@ -1431,16 +1409,16 @@ def render_logo_badge(logo_path: Path, *, width: int, height: int, dest: Path) -
 
     Returns (png, badge_height) or None when the logo can't be loaded.
     """
-    from video.animated.branding import load_scaled_logo
-    from video_engine.logo_system import resolve_company_transparent_logo
+    from PIL import Image
+
+    from video_engine.logo_system import make_watermark
 
     try:
-        bw = logo_badge_width(width)
-        resolved = resolve_company_transparent_logo(None, str(logo_path)) or str(logo_path)
-        logo = load_scaled_logo(Path(resolved), bw, int(height * 0.065)).convert("RGBA")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        logo.save(dest, format="PNG")
-        return dest, logo.height
+        out = make_watermark(logo_path, dest, max_w=logo_badge_width(width), max_h=int(height * 0.065))
+        if out is None:
+            return None
+        with Image.open(out) as im:
+            return out, im.height
     except Exception as exc:  # noqa: BLE001
         logger.info("Logo badge skipped: %s", exc)
         return None
@@ -1973,7 +1951,8 @@ def render_reel(inp: ReelInputs, *, work_dir: Path, output: Path) -> Path:
             total=speech_end + (inp.end_card_seconds if end_png is not None else 0.0),
             top_offset=top_offset,
             end_layout=end_layout,
-            avoid=_presenter_avoid_boxes(inp),
+            # Keep the hook card off the presenter's face and off the logo (top-right).
+            avoid=_presenter_avoid_boxes(inp) + ([(0.58, 0.0, 0.42, 0.13, "face")] if logo_i is not None else []),
         )
         ass_path = work_dir / "overlay.ass"
         ass_path.write_text(ass, encoding="utf-8")

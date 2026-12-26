@@ -52,19 +52,6 @@ def compute_expiry_iso(hours: float | None = None, *, from_dt: datetime | None =
     return (base + timedelta(hours=ttl)).isoformat(timespec="seconds")
 
 
-def is_expired_iso(expires_at: str | None, *, now: datetime | None = None) -> bool:
-    if not expires_at:
-        return False
-    ref = now or datetime.now(timezone.utc)
-    try:
-        dt = datetime.fromisoformat(expires_at)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt <= ref
-    except ValueError:
-        return False
-
-
 class TempImageStorage(Protocol):
     backend_name: str
 

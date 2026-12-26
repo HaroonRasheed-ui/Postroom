@@ -277,24 +277,3 @@ def place_overlay(
     }
 
 
-def split_subtitle_cues(text: str, *, max_chars: int = 32, max_lines: int = 2) -> list[str]:
-    """Split long voiceover lines into short, readable subtitle cues (max 2 lines x 32 chars)."""
-    words = (text or "").split()
-    if not words:
-        return []
-    limit = max_chars * max_lines
-    cues: list[str] = []
-    cur: list[str] = []
-    cur_len = 0
-    for w in words:
-        add = len(w) + (1 if cur else 0)
-        if cur and cur_len + add > limit:
-            cues.append(" ".join(cur))
-            cur = [w]
-            cur_len = len(w)
-        else:
-            cur.append(w)
-            cur_len += add
-    if cur:
-        cues.append(" ".join(cur))
-    return cues

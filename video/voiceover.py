@@ -259,14 +259,6 @@ def check_voiceover_runtime() -> tuple[bool, str | None]:
     return _RUNTIME_CACHE
 
 
-def clear_model_cache() -> None:
-    """Release loaded model references (useful for tests and shutdown cleanup)."""
-    global _LOADED_BUNDLE, _RUNTIME_CACHE
-    with _MODEL_LOCK:
-        _LOADED_BUNDLE = None
-        _RUNTIME_CACHE = None
-
-
 class AudarTTSProvider:
     """Local CPU-compatible bilingual (EN/AR) TTS using audarai/Audar-TTS-V1-Flash."""
 

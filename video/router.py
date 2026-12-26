@@ -56,6 +56,7 @@ from video.providers.fal_provider import (
     HAILUO02_I2V_MODEL,
     KLING_AVATAR_MODEL,
     KLING_AVATAR_PRO_MODEL,
+    OMNIHUMAN2_MODEL,
     LTX_T2V_MODEL,
 )
 from video.providers.stock_provider import STOCK_MODEL_ID, STOCK_PROVIDER, stock_configured
@@ -388,6 +389,7 @@ def _all_fal_model_caps():
         CAPABILITIES[H3_T2V_MODEL],
         CAPABILITIES[H3_I2V_MODEL],
         CAPABILITIES[HAILUO02_I2V_MODEL],
+        CAPABILITIES[OMNIHUMAN2_MODEL],
         CAPABILITIES[KLING_AVATAR_MODEL],
         CAPABILITIES[KLING_AVATAR_PRO_MODEL],
         CAPABILITIES[H3_LIPSYNC_MODEL],

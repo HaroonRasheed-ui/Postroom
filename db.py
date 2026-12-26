@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -284,12 +283,6 @@ def save_oauth_state(
 
 
 OAUTH_STATE_TTL_SECONDS = 600
-
-
-def pop_oauth_state(state: str, *, max_age_seconds: int = OAUTH_STATE_TTL_SECONDS) -> int | None:
-    """Atomically consume an OAuth state. Expired states (default 10 minutes) are rejected and purged."""
-    record = pop_oauth_state_record(state, max_age_seconds=max_age_seconds)
-    return int(record["company_id"]) if record else None
 
 
 def pop_oauth_state_record(state: str, *, max_age_seconds: int = OAUTH_STATE_TTL_SECONDS) -> dict[str, Any] | None:
@@ -850,55 +843,6 @@ def _assert_job_owned(conn: Any, company_id: int, job_id: int | None) -> None:
         raise ValueError(f"Video job {job_id} does not belong to company {company_id}.")
 
 
-# -- Projects
-def create_project(company_id: int, *, name: str, objective: str = "", status: str = "active") -> dict[str, Any]:
-    now = _now()
-    with session() as conn:
-        cur = conn.execute(
-            "INSERT INTO projects (company_id, name, objective, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (int(company_id), name.strip(), objective.strip(), status, now, now),
-        )
-        row = conn.execute("SELECT * FROM projects WHERE id = ? AND company_id = ?", (cur.lastrowid, int(company_id))).fetchone()
-    return dict(row)
-
-
-def get_project(project_id: int, company_id: int) -> dict[str, Any] | None:
-    with session() as conn:
-        row = conn.execute("SELECT * FROM projects WHERE id = ? AND company_id = ?", (int(project_id), int(company_id))).fetchone()
-    return dict(row) if row else None
-
-
-def list_projects(company_id: int, *, status: str | None = None) -> list[dict[str, Any]]:
-    with session() as conn:
-        if status:
-            rows = conn.execute(
-                "SELECT * FROM projects WHERE company_id = ? AND status = ? ORDER BY id DESC",
-                (int(company_id), status),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM projects WHERE company_id = ? ORDER BY id DESC", (int(company_id),)).fetchall()
-    return [dict(r) for r in rows]
-
-
-def update_project(project_id: int, company_id: int, **fields: Any) -> bool:
-    allowed = {"name", "objective", "status"}
-    updates = {k: v for k, v in fields.items() if k in allowed}
-    if not updates:
-        return False
-    updates["updated_at"] = _now()
-    cols = ", ".join(f"{k} = ?" for k in updates)
-    vals = list(updates.values()) + [int(project_id), int(company_id)]
-    with session() as conn:
-        cur = conn.execute(f"UPDATE projects SET {cols} WHERE id = ? AND company_id = ?", vals)
-    return cur.rowcount > 0
-
-
-def delete_project(project_id: int, company_id: int) -> bool:
-    with session() as conn:
-        cur = conn.execute("DELETE FROM projects WHERE id = ? AND company_id = ?", (int(project_id), int(company_id)))
-    return cur.rowcount > 0
-
-
 # -- Company Brand Assets
 def add_brand_asset(
     company_id: int,
@@ -940,71 +884,6 @@ def get_active_brand_asset(company_id: int, asset_type: str = "logo") -> dict[st
     return dict(row) if row else None
 
 
-def list_brand_assets(company_id: int, *, asset_type: str | None = None) -> list[dict[str, Any]]:
-    with session() as conn:
-        if asset_type:
-            rows = conn.execute(
-                "SELECT * FROM company_brand_assets WHERE company_id = ? AND asset_type = ? ORDER BY id DESC",
-                (int(company_id), asset_type),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM company_brand_assets WHERE company_id = ? ORDER BY id DESC",
-                (int(company_id),),
-            ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def delete_brand_asset(asset_id: int, company_id: int) -> bool:
-    with session() as conn:
-        cur = conn.execute(
-            "DELETE FROM company_brand_assets WHERE id = ? AND company_id = ?",
-            (int(asset_id), int(company_id)),
-        )
-    return cur.rowcount > 0
-
-
-# -- Characters, Versions & Assets
-def create_character(
-    company_id: int,
-    *,
-    name: str,
-    project_id: int | None = None,
-    role: str = "",
-    gender: str = "unspecified",
-    cultural_context: str = "neutral",
-    personality: str = "",
-    voice_config: dict[str, Any] | None = None,
-    restrictions: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    now = _now()
-    with session() as conn:
-        _assert_project_owned(conn, company_id, project_id)
-        cur = conn.execute(
-            """
-            INSERT INTO characters (
-                company_id, project_id, name, role, gender, cultural_context, personality,
-                voice_config_json, restrictions_json, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-            """,
-            (
-                int(company_id),
-                project_id,
-                name.strip(),
-                role,
-                gender,
-                cultural_context,
-                personality,
-                json.dumps(voice_config or {}),
-                json.dumps(restrictions or {}),
-                now,
-                now,
-            ),
-        )
-        row = conn.execute("SELECT * FROM characters WHERE id = ? AND company_id = ?", (cur.lastrowid, int(company_id))).fetchone()
-    return dict(row)
-
-
 def get_character(character_id: int, company_id: int) -> dict[str, Any] | None:
     with session() as conn:
         row = conn.execute("SELECT * FROM characters WHERE id = ? AND company_id = ?", (int(character_id), int(company_id))).fetchone()
@@ -1024,104 +903,6 @@ def list_characters(company_id: int, *, project_id: int | None = None) -> list[d
     return [dict(r) for r in rows]
 
 
-def update_character(character_id: int, company_id: int, **fields: Any) -> bool:
-    allowed = {"name", "role", "gender", "cultural_context", "personality", "status", "project_id", "active_version_id"}
-    updates = {k: v for k, v in fields.items() if k in allowed}
-    if "voice_config" in fields:
-        updates["voice_config_json"] = json.dumps(fields["voice_config"] or {})
-    if "restrictions" in fields:
-        updates["restrictions_json"] = json.dumps(fields["restrictions"] or {})
-    if not updates:
-        return False
-    updates["updated_at"] = _now()
-    with session() as conn:
-        _assert_character_owned(conn, company_id, character_id)
-        if "project_id" in updates:
-            _assert_project_owned(conn, company_id, updates["project_id"])
-        if "active_version_id" in updates:
-            _assert_version_owned(conn, company_id, character_id, updates["active_version_id"])
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        vals = list(updates.values()) + [int(character_id), int(company_id)]
-        cur = conn.execute(f"UPDATE characters SET {cols} WHERE id = ? AND company_id = ?", vals)
-    return cur.rowcount > 0
-
-
-def delete_character(character_id: int, company_id: int) -> bool:
-    with session() as conn:
-        cur = conn.execute("DELETE FROM characters WHERE id = ? AND company_id = ?", (int(character_id), int(company_id)))
-    return cur.rowcount > 0
-
-
-def create_character_version(
-    company_id: int,
-    character_id: int,
-    *,
-    appearance_description: str,
-    clothing: dict[str, Any] | None = None,
-    accessories: dict[str, Any] | None = None,
-    dialogue_style: str = "",
-    change_note: str = "",
-    approve: bool = False,
-) -> dict[str, Any]:
-    now = _now()
-    with session() as conn:
-        _assert_character_owned(conn, company_id, character_id)
-        max_v = conn.execute(
-            "SELECT COALESCE(MAX(version_number), 0) FROM character_versions WHERE company_id = ? AND character_id = ?",
-            (int(company_id), int(character_id)),
-        ).fetchone()[0]
-        next_v = int(max_v) + 1
-        cur = conn.execute(
-            """
-            INSERT INTO character_versions (
-                company_id, character_id, version_number, appearance_description, clothing_json,
-                accessories_json, dialogue_style, approved, approved_at, change_note, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                int(company_id),
-                int(character_id),
-                next_v,
-                appearance_description.strip(),
-                json.dumps(clothing or {}),
-                json.dumps(accessories or {}),
-                dialogue_style,
-                int(approve),
-                now if approve else None,
-                change_note,
-                now,
-            ),
-        )
-        ver_id = int(cur.lastrowid)
-        if approve:
-            conn.execute(
-                "UPDATE characters SET active_version_id = ?, updated_at = ? WHERE id = ? AND company_id = ?",
-                (ver_id, now, int(character_id), int(company_id)),
-            )
-        row = conn.execute(
-            "SELECT * FROM character_versions WHERE id = ? AND company_id = ?",
-            (ver_id, int(company_id)),
-        ).fetchone()
-    return dict(row)
-
-
-def approve_character_version(company_id: int, character_id: int, version_id: int) -> bool:
-    """Approve a version and set characters.active_version_id only if same company AND character."""
-    now = _now()
-    with session() as conn:
-        _assert_character_owned(conn, company_id, character_id)
-        _assert_version_owned(conn, company_id, character_id, version_id)
-        conn.execute(
-            "UPDATE character_versions SET approved = 1, approved_at = ? WHERE id = ? AND character_id = ? AND company_id = ?",
-            (now, int(version_id), int(character_id), int(company_id)),
-        )
-        cur = conn.execute(
-            "UPDATE characters SET active_version_id = ?, updated_at = ? WHERE id = ? AND company_id = ?",
-            (int(version_id), now, int(character_id), int(company_id)),
-        )
-    return cur.rowcount > 0
-
-
 def list_character_versions(company_id: int, character_id: int) -> list[dict[str, Any]]:
     with session() as conn:
         _assert_character_owned(conn, company_id, character_id)
@@ -1132,35 +913,6 @@ def list_character_versions(company_id: int, character_id: int) -> list[dict[str
     return [dict(r) for r in rows]
 
 
-def add_character_asset(
-    company_id: int,
-    character_id: int,
-    *,
-    view_type: str,
-    storage_key: str,
-    version_id: int | None = None,
-    content_type: str = "",
-    sha256: str | None = None,
-) -> dict[str, Any]:
-    now = _now()
-    with session() as conn:
-        _assert_character_owned(conn, company_id, character_id)
-        _assert_version_owned(conn, company_id, character_id, version_id)
-        cur = conn.execute(
-            """
-            INSERT INTO character_assets (
-                company_id, character_id, version_id, view_type, storage_key, content_type, sha256, is_active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-            """,
-            (int(company_id), int(character_id), version_id, view_type, storage_key, content_type, sha256, now),
-        )
-        row = conn.execute(
-            "SELECT * FROM character_assets WHERE id = ? AND company_id = ?",
-            (cur.lastrowid, int(company_id)),
-        ).fetchone()
-    return dict(row)
-
-
 def list_character_assets(company_id: int, character_id: int) -> list[dict[str, Any]]:
     with session() as conn:
         _assert_character_owned(conn, company_id, character_id)
@@ -1169,86 +921,6 @@ def list_character_assets(company_id: int, character_id: int) -> list[dict[str, 
             (int(company_id), int(character_id)),
         ).fetchall()
     return [dict(r) for r in rows]
-
-
-def delete_character_asset(asset_id: int, company_id: int) -> bool:
-    with session() as conn:
-        cur = conn.execute(
-            "DELETE FROM character_assets WHERE id = ? AND company_id = ?",
-            (int(asset_id), int(company_id)),
-        )
-    return cur.rowcount > 0
-
-
-# -- Creative Memory (Generation > Project > Brand)
-def upsert_creative_memory(
-    company_id: int,
-    *,
-    memory_type: str,
-    memory_key: str,
-    value: Any,
-    project_id: int | None = None,
-    source: str = "user",
-    source_job_id: int | None = None,
-    is_approved: bool = False,
-    is_locked: bool = False,
-) -> dict[str, Any]:
-    now = _now()
-    val_json = json.dumps(value)
-    with session() as conn:
-        _assert_project_owned(conn, company_id, project_id)
-        _assert_job_owned(conn, company_id, source_job_id)
-        if project_id is None:
-            existing = conn.execute(
-                """
-                SELECT id FROM creative_memory
-                WHERE company_id = ? AND project_id IS NULL AND memory_type = ? AND memory_key = ?
-                """,
-                (int(company_id), memory_type, memory_key),
-            ).fetchone()
-        else:
-            existing = conn.execute(
-                """
-                SELECT id FROM creative_memory
-                WHERE company_id = ? AND project_id = ? AND memory_type = ? AND memory_key = ?
-                """,
-                (int(company_id), int(project_id), memory_type, memory_key),
-            ).fetchone()
-        if existing:
-            mem_id = int(existing["id"])
-            conn.execute(
-                """
-                UPDATE creative_memory
-                SET value_json = ?, source = ?, source_job_id = ?, is_approved = ?, is_locked = ?, updated_at = ?
-                WHERE id = ? AND company_id = ?
-                """,
-                (val_json, source, source_job_id, int(is_approved), int(is_locked), now, mem_id, int(company_id)),
-            )
-        else:
-            cur = conn.execute(
-                """
-                INSERT INTO creative_memory (
-                    company_id, project_id, memory_type, memory_key, value_json,
-                    source, source_job_id, is_approved, is_locked, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    int(company_id),
-                    project_id,
-                    memory_type,
-                    memory_key,
-                    val_json,
-                    source,
-                    source_job_id,
-                    int(is_approved),
-                    int(is_locked),
-                    now,
-                    now,
-                ),
-            )
-            mem_id = int(cur.lastrowid)
-        row = conn.execute("SELECT * FROM creative_memory WHERE id = ? AND company_id = ?", (mem_id, int(company_id))).fetchone()
-    return dict(row)
 
 
 def list_creative_memory(company_id: int, *, project_id: int | None = None, memory_type: str | None = None) -> list[dict[str, Any]]:
@@ -1269,30 +941,6 @@ def list_creative_memory(company_id: int, *, project_id: int | None = None, memo
             params,
         ).fetchall()
     return [dict(r) for r in rows]
-
-
-def delete_creative_memory(memory_id: int, company_id: int) -> bool:
-    with session() as conn:
-        cur = conn.execute("DELETE FROM creative_memory WHERE id = ? AND company_id = ?", (int(memory_id), int(company_id)))
-    return cur.rowcount > 0
-
-
-def resolve_effective_memory(
-    company_id: int,
-    *,
-    project_id: int | None = None,
-    generation_overrides: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Merge creative memory with strict precedence: Generation > Project > Brand."""
-    merged: dict[str, Any] = {}
-    for row in list_creative_memory(company_id, project_id=None):
-        merged[row["memory_key"]] = json.loads(row["value_json"])
-    if project_id is not None:
-        for row in list_creative_memory(company_id, project_id=project_id):
-            merged[row["memory_key"]] = json.loads(row["value_json"])
-    for key, val in (generation_overrides or {}).items():
-        merged[key] = val
-    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -1870,18 +1518,6 @@ def update_content_item(item_id: int, company_id: int, **fields: Any) -> None:
         conn.execute(f"UPDATE content_items SET {cols} WHERE id = ? AND company_id = ?", vals)
 
 
-def get_content_item(item_id: int, company_id: int | None = None) -> dict[str, Any] | None:
-    with session() as conn:
-        if company_id is not None:
-            row = conn.execute(
-                "SELECT * FROM content_items WHERE id = ? AND company_id = ?",
-                (int(item_id), int(company_id)),
-            ).fetchone()
-        else:
-            row = conn.execute("SELECT * FROM content_items WHERE id = ?", (int(item_id),)).fetchone()
-    return dict(row) if row else None
-
-
 def record_publication(
     company_id: int,
     content_item_id: int,
@@ -1944,21 +1580,6 @@ def update_publication(pub_id: int, company_id: int, **fields: Any) -> None:
     vals = list(updates.values()) + [int(pub_id), int(company_id)]
     with session() as conn:
         conn.execute(f"UPDATE publications SET {cols} WHERE id = ? AND company_id = ?", vals)
-
-
-def list_publications_for_item(content_item_id: int, company_id: int | None = None) -> list[dict[str, Any]]:
-    with session() as conn:
-        if company_id is not None:
-            rows = conn.execute(
-                "SELECT * FROM publications WHERE content_item_id = ? AND company_id = ? ORDER BY id DESC",
-                (int(content_item_id), int(company_id)),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM publications WHERE content_item_id = ? ORDER BY id DESC",
-                (int(content_item_id),),
-            ).fetchall()
-    return [dict(r) for r in rows]
 
 
 def list_content_history(

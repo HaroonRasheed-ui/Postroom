@@ -231,14 +231,6 @@ def load_weighted_font(size: int, *, weight: str = "regular", arabic: bool = Fal
     return font
 
 
-def find_system_font() -> Path | None:
-    """Locate a reliable TrueType font supporting both Latin and Arabic glyphs."""
-    env_font = os.getenv("ANIMATED_FONT_PATH", "").strip()
-    if env_font and Path(env_font).is_file():
-        return Path(env_font)
-    return _find_font_file("regular", arabic=True)
-
-
 def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return load_weighted_font(size, weight="regular", arabic=True)
 

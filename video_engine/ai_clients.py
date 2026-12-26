@@ -156,9 +156,6 @@ def retry_after(resp: httpx.Response, default: float = 5.0, cap: float = 30.0) -
 
 # ------------------------------------------------------------------------------------ stock footage
 
-def _orientation(aspect: str) -> str:
-    return "portrait" if aspect == "9:16" else ("square" if aspect == "1:1" else "landscape")
-
 
 def _pick_file(files: list[dict[str, Any]], aspect: str, *, w_key: str, h_key: str,
                allow_crop: bool = False) -> dict[str, Any] | None:

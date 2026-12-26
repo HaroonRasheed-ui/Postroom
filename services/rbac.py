@@ -9,7 +9,6 @@ from typing import Any
 
 import bcrypt
 from fastapi import Request
-from fastapi.responses import JSONResponse
 
 import db
 
@@ -24,13 +23,6 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
 
-def verify_password(password: str, hashed: str) -> bool:
-    try:
-        return bcrypt.checkpw(password.encode(), hashed.encode())
-    except ValueError:
-        return False
-
-
 def resolve_role(actor: dict[str, Any] | None) -> str:
     if not actor:
         return "member"
@@ -39,15 +31,6 @@ def resolve_role(actor: dict[str, Any] | None) -> str:
     if bool(actor.get("is_admin")) or str(actor.get("role") or "").lower() == "company_admin":
         return "company_admin"
     return "member"
-
-
-def require_role(actor: dict[str, Any] | None, *allowed_roles: str) -> JSONResponse | None:
-    if not actor:
-        return JSONResponse({"ok": False, "message": "Authentication required."}, status_code=401)
-    role = resolve_role(actor)
-    if role not in allowed_roles:
-        return JSONResponse({"ok": False, "message": "Insufficient permissions for this action."}, status_code=403)
-    return None
 
 
 def check_rate_limit(key: str, *, limit: int = 5, window_seconds: int = 60) -> bool:
@@ -96,15 +79,6 @@ def clear_failed_attempts(user_id: int) -> None:
 
 def invalidate_company_sessions(company_id: int) -> None:
     _REVOKED_BEFORE[int(company_id)] = time.time()
-
-
-def is_session_revoked(company_id: int, issued_at: float | None) -> bool:
-    cutoff = _REVOKED_BEFORE.get(int(company_id))
-    if cutoff is None:
-        return False
-    if issued_at is None:
-        return True
-    return float(issued_at) < cutoff
 
 
 def client_ip(request: Request) -> str:

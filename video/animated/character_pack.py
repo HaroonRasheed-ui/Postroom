@@ -293,27 +293,6 @@ def _gray(arr: np.ndarray) -> np.ndarray:
     return rgb.mean(-1)
 
 
-def find_shift(img: np.ndarray, ref: np.ndarray, region: tuple[int, int, int, int], search: int = 14) -> tuple[int, int]:
-    """Integer (dx, dy) that best moves ``img`` onto ``ref`` inside ``region`` (x0, y0, x1, y1)."""
-    x0, y0, x1, y1 = region
-    g_img = _gray(img)[::2, ::2]
-    g_ref = _gray(ref)[::2, ::2]
-    rx0, ry0, rx1, ry1 = x0 // 2, y0 // 2, x1 // 2, y1 // 2
-    s = search // 2
-    target = g_ref[ry0:ry1, rx0:rx1]
-    best, best_d = (0, 0), float("inf")
-    H, W = g_img.shape
-    for dy in range(-s, s + 1):
-        for dx in range(-s, s + 1):
-            ys0, xs0 = ry0 - dy, rx0 - dx
-            if ys0 < 0 or xs0 < 0 or ys0 + target.shape[0] > H or xs0 + target.shape[1] > W:
-                continue
-            d = float(np.abs(g_img[ys0 : ys0 + target.shape[0], xs0 : xs0 + target.shape[1]] - target).mean())
-            if d < best_d:
-                best_d, best = d, (dx, dy)
-    return best[0] * 2, best[1] * 2
-
-
 def scale_about(arr: np.ndarray, s: float, cx: float, cy: float) -> np.ndarray:
     """Scale an RGBA float image by ``s`` about (cx, cy), keeping the canvas size."""
     if abs(s - 1.0) < 1e-4:

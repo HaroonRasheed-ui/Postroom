@@ -17,7 +17,6 @@ import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
-    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,

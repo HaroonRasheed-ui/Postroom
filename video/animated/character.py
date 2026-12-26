@@ -35,7 +35,6 @@ from video.animated.cel import (
     paste_at,
     path,
     rotate_about,
-    soft_blob,
     symmetric,
 )
 
@@ -778,13 +777,6 @@ class CharacterRig:
         self._torso_cache.put(key, got)
         return got
 
-    def contact_shadow(self, k: float) -> Image.Image:
-        key = round(k, 4)
-        img = self._shadow_cache.get(key)
-        if img is None:
-            img = soft_blob(int(300 * k), int(40 * k), (10, 16, 30), 70)
-            self._shadow_cache[key] = img
-        return img
 
     # -- per-frame draw
     def joint_positions(self, pose: CharacterPose) -> dict[str, tuple[float, float]]:

@@ -8,7 +8,6 @@ grandfathers all existing ``companies`` records, and verifies row-count parity f
 from __future__ import annotations
 
 import argparse
-import os
 import sqlite3
 import sys
 from datetime import datetime, timezone

@@ -126,6 +126,19 @@ DEFAULT_MODEL_PRICING: dict[str, ModelPricingConfig] = {
             "Indicative reference rate only; actual provider billing may differ.",
         ),
     ),
+    "fal-ai/bytedance/omnihuman/v2": ModelPricingConfig(
+        provider="fal",
+        model="fal-ai/bytedance/omnihuman/v2",
+        rates_per_second_usd={
+            "720P": 0.105,
+        },
+        default_resolution="720P",
+        duration_buffer_seconds=0.0,
+        notes=(
+            "OmniHuman 2.0 (~$0.105/s): lip sync with gestures driven by the speech, body language and natural camera/background motion.",
+            "Indicative reference rate only; actual provider billing may differ.",
+        ),
+    ),
     "fal-ai/kling-video/ai-avatar/v2/pro": ModelPricingConfig(
         provider="fal",
         model="fal-ai/kling-video/ai-avatar/v2/pro",

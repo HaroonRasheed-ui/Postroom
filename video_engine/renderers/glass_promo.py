@@ -13,7 +13,6 @@ Designed specifically for Windows Server 2022 (CPU-only, <=8GB RAM, $0 free mode
 from __future__ import annotations
 
 import logging
-import math
 import subprocess
 import wave
 from dataclasses import dataclass

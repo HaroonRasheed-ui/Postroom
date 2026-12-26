@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import asyncio
 import json
 import logging
@@ -2767,11 +2769,13 @@ def _do_studio_generate(
             visual_style=img_plan.visual_style.key,
         )
         brand = resolve_brand_guidelines(company)
+        from services.usage_tracker import record_usage
+
         record_usage(
             company_id=int(company["id"]),
             resource_type="image",
             provider=provider,
-            model=model,
+            model=str(draft.get("model") or ""),
             ref_id=int(draft["id"]),
         )
         png_bytes, report = generate.render_image_bytes(
@@ -3259,11 +3263,13 @@ def _do_studio_regenerate_image(
     img_plan = None
     try:
         brand = resolve_brand_guidelines(company)
+        from services.usage_tracker import record_usage
+
         record_usage(
             company_id=int(company["id"]),
             resource_type="image",
             provider=provider,
-            model=model,
+            model=str(draft.get("model") or ""),
             ref_id=int(draft["id"]),
         )
         if not edited_prompt:
@@ -3545,11 +3551,6 @@ def _callback_host_url(request: Request, redirect: str, extra_query: str = "") -
             if can.scheme.lower() == target.scheme.lower() and can.netloc.lower() == target_netloc:
                 return None
     return f"{target.scheme}://{target.netloc}{request.url.path}?hostfix=1{extra_query}"
-
-
-def _linkedin_callback_host_url(request: Request) -> str | None:
-    """Kept for compatibility: host check against the LinkedIn redirect URL."""
-    return _callback_host_url(request, linkedin.redirect_uri())
 
 
 def _connect_path(app: str) -> str:

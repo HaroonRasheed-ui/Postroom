@@ -50,9 +50,17 @@ KLING_AVATAR_PRO_MODEL = "fal-ai/kling-video/ai-avatar/v2/pro"
 # Inputs: image_url, audio_url (>= 5 s), resolution. No prompt; output length == audio length.
 H3_LIPSYNC_MODEL = "minimax/h3-max/lip-sync/image-to-video"
 H3_LIPSYNC_MIN_AUDIO_SECONDS = 5.0
-TALKING_AVATAR_MODELS = (H3_LIPSYNC_MODEL, KLING_AVATAR_MODEL, KLING_AVATAR_PRO_MODEL)
+# ByteDance OmniHuman 2.0: photo + audio -> presenter with gestures driven by what is said, natural body
+# language and prompt-controlled camera/background motion. Audio 4-300 s, output == audio length, $0.105/s.
+OMNIHUMAN2_MODEL = "fal-ai/bytedance/omnihuman/v2"
+TALKING_AVATAR_MODELS = (OMNIHUMAN2_MODEL, H3_LIPSYNC_MODEL, KLING_AVATAR_MODEL, KLING_AVATAR_PRO_MODEL)
 # Models whose output is exactly as long as the audio (no 5/10/15 s duration buckets).
-AUDIO_LENGTH_AVATAR_MODELS = (H3_LIPSYNC_MODEL,)
+AUDIO_LENGTH_AVATAR_MODELS = (H3_LIPSYNC_MODEL, OMNIHUMAN2_MODEL)
+OMNIHUMAN_SCENE_PROMPT = (
+    " Natural hand gestures that follow the meaning of the speech, relaxed shoulders and posture shifts, "
+    "a very slow subtle camera push-in, gentle natural movement in the softly blurred background "
+    "(light and people far behind), photoreal, stable identity and clothing."
+)
 
 FAL_STORAGE_DELETE_URL = "https://rest.fal.ai/storage/files/delete"
 MAX_IMAGE_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB per Hailuo-02 / fal media limits
@@ -168,6 +176,19 @@ CAPABILITIES: dict[str, ProviderCapabilities] = {
         default_duration=5,
         supported_resolutions=("480P", "768P", "1080P"),
         default_resolution="768P",
+        supported_aspect_ratios=("16:9", "9:16", "1:1"),
+        inherits_image_aspect_ratio=True,
+        supports_end_image=False,
+        supports_cancel=True,
+    ),
+    OMNIHUMAN2_MODEL: ProviderCapabilities(
+        provider="fal",
+        model=OMNIHUMAN2_MODEL,
+        mode="talking_avatar",
+        supported_durations=tuple(range(5, 301)),
+        default_duration=5,
+        supported_resolutions=("720P",),
+        default_resolution="720P",
         supported_aspect_ratios=("16:9", "9:16", "1:1"),
         inherits_image_aspect_ratio=True,
         supports_end_image=False,
@@ -489,6 +510,13 @@ class FalVideoProvider:
             res = wanted if wanted in caps.supported_resolutions else caps.default_resolution
             # enable_transcription (default on) guides mouth shapes from the words; leave it on for speech.
             return {"image_url": image_url, "audio_url": audio_url, "resolution": res}
+        if req.model == OMNIHUMAN2_MODEL:
+            text = (req.prompt or "Presenter speaking to camera.").strip()
+            return {
+                "image_url": image_url,
+                "audio_url": audio_url,
+                "prompt": _validate_prompt((text + OMNIHUMAN_SCENE_PROMPT)[:1500], max(caps.max_prompt_length, 1500)),
+            }
         prompt = _validate_prompt(req.prompt, caps.max_prompt_length)
         return {
             "image_url": image_url,

@@ -158,13 +158,6 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def app_for(key: str) -> str | None:
-    key = (key or "").strip().lower()
-    if key in apps.SPECS:
-        return key
-    return apps.PLATFORM_APP.get(key)
-
-
 # --- start -----------------------------------------------------------------------------------
 
 def linkedin_scopes(creds: apps.AppCredentials) -> tuple[str, ...]:

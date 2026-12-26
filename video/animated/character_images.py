@@ -67,10 +67,6 @@ def gemini_image_configured() -> bool:
     return bool(os.getenv("GEMINI_API_KEY", "").strip())
 
 
-def character_images_configured() -> bool:
-    return bool(os.getenv("OPENAI_API_KEY", "").strip()) or gemini_image_configured()
-
-
 def _sniff_mime(blob: bytes) -> str:
     if blob[:3] == b"\xff\xd8\xff":
         return "image/jpeg"

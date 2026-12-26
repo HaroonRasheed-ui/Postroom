@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from guidelines.brand_guidelines import BrandGuidelines
 
 from guidelines.brand_guidelines import resolve_brand_guidelines
 from video.providers.fal_provider import CAPABILITIES, H3_T2V_MODEL

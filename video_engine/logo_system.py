@@ -254,7 +254,59 @@ def resolve_company_transparent_logo(company_id: int | None, explicit_path: str 
     return str(prepare_transparent_logo(candidate, trans))
 
 
+def make_watermark(
+    logo_path: str | Path,
+    dest: str | Path,
+    *,
+    max_w: int,
+    max_h: int,
+    opacity: float = 0.92,
+) -> Path | None:
+    """Transparent corner watermark from any uploaded logo (PNG/JPG, with or without a background).
+
+    * The background is removed (prepare_transparent_logo) so there is never a box behind the logo.
+    * A soft shadow (for light logos) or glow (for dark logos) built from the logo's own shape keeps it
+      readable on any picture without covering anything.
+    * Slightly see-through (``opacity``) so it reads as a watermark, not a sticker.
+    """
+    from PIL import Image, ImageFilter, ImageStat
+
+    try:
+        src = resolve_company_transparent_logo(None, str(logo_path)) or str(logo_path)
+        with Image.open(src) as raw:
+            logo = raw.convert("RGBA")
+        bbox = logo.getbbox()
+        if bbox:
+            logo = logo.crop(bbox)
+        scale = min(max_w / max(1, logo.width), max_h / max(1, logo.height))
+        logo = logo.resize((max(1, int(logo.width * scale)), max(1, int(logo.height * scale))), Image.Resampling.LANCZOS)
+        alpha = logo.getchannel("A")
+        gray = logo.convert("L")
+        lum = ImageStat.Stat(gray, alpha).mean[0] if alpha.getbbox() else 128
+        pad = max(6, int(min(logo.size) * 0.18))
+        canvas = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), (0, 0, 0, 0))
+        halo_rgb = (0, 0, 0) if lum >= 110 else (255, 255, 255)
+        halo = Image.new("RGBA", canvas.size, halo_rgb + (0,))
+        mask = Image.new("L", canvas.size, 0)
+        mask.paste(alpha, (pad, pad))
+        mask = mask.filter(ImageFilter.GaussianBlur(max(2, pad * 0.45))).point(lambda v: int(v * (0.55 if lum >= 110 else 0.8)))
+        halo.putalpha(mask)
+        canvas.alpha_composite(halo)
+        canvas.alpha_composite(logo, (pad, pad))
+        if opacity < 1:
+            a = canvas.getchannel("A").point(lambda v: int(v * opacity))
+            canvas.putalpha(a)
+        out = Path(dest)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        canvas.save(out, format="PNG")
+        return out
+    except Exception as exc:  # noqa: BLE001 - a missing logo never blocks a render
+        logger.info("Watermark skipped for %s: %s", logo_path, exc)
+        return None
+
+
 __all__ = [
+    "make_watermark",
     "build_ffmpeg_logo_overlay_filter",
     "composite_logo_on_image",
     "composite_logo_on_image_bytes",

@@ -143,36 +143,3 @@ def build_evergreen_hashtags(company: dict[str, Any] | None, platform: str) -> d
     }
 
 
-def build_platform_package(
-    *,
-    company: dict[str, Any] | None,
-    platform: str,
-    topic: str = "",
-    script: str = "",
-    objective: str = "",
-) -> dict[str, Any]:
-    """Generate a distinct platform-specific strategy package."""
-    from video.intelligence import generate_platform_caption
-
-    profile = get_platform_profile(platform)
-    hashtag_bundle = build_evergreen_hashtags(company, profile.platform)
-    cap_res = generate_platform_caption(
-        company=company or {},
-        platform=profile.platform,
-        prompt=script or topic or objective,
-    )
-    return {
-        "platform": profile.platform,
-        "profile": profile.to_dict(),
-        "video_config": {
-            "aspect_ratio": profile.default_aspect_ratio,
-            "recommended_duration_range": list(profile.recommended_duration_range),
-            "subtitle_safe_zone": profile.subtitle_safe_zone,
-        },
-        "caption": cap_res.get("caption", ""),
-        "hashtags": hashtag_bundle,
-        "hook_strategy": profile.hook_style,
-        "cta_strategy": profile.cta_style,
-        "direct_publishing_implemented": profile.direct_publishing_implemented,
-        "publishing_note": profile.publishing_note,
-    }

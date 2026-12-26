@@ -94,6 +94,8 @@ class ComposeOptions:
     burn_subtitles: bool = True
     subtitle_fonts_dir: Path | None = None
     logo_path: Path | None = None
+    # Which top corner holds the logo watermark: "tr" (default) or "tl" (Arabic / right-side headlines).
+    logo_corner: str = "tr"
 
 
 @dataclass(frozen=True)
@@ -296,7 +298,16 @@ def build_ffmpeg_command(
         next_idx += 1
 
     if opts.logo_path is not None and opts.logo_path.is_file():
-        cmd.extend(["-i", str(opts.logo_path)])
+        # Transparent watermark (background removed, soft shadow, slightly see-through), never a box.
+        from video_engine.logo_system import make_watermark
+
+        wm = make_watermark(
+            opts.logo_path,
+            output_path.parent / f".{output_path.stem}_logo_wm.png",
+            max_w=max(96, int(round(tw * 0.15))),
+            max_h=max(48, int(round(th * 0.07))),
+        )
+        cmd.extend(["-i", str(wm or opts.logo_path)])
         logo_idx = next_idx
         next_idx += 1
 
@@ -323,14 +334,15 @@ def build_ffmpeg_command(
             sub_filter = f"subtitles='{esc}'"
 
     if logo_idx is not None:
-        logo_w = max(84, int(round(tw * 0.13)))
+        mx, my = max(16, int(round(tw * 0.03))), max(16, int(round(th * 0.025)))
+        pos = f"{mx}:{my}" if opts.logo_corner == "tl" else f"W-w-{mx}:{my}"
         filter_chains = [
             base_chain,
-            f"[{logo_idx}:v]scale={logo_w}:-1[vlogo]",
+            f"[{logo_idx}:v]format=rgba[vlogo]",
             (
-                f"[vbase][vlogo]overlay=W-w-28:24,{sub_filter}[vout]"
+                f"[vbase][vlogo]overlay={pos}:format=auto,{sub_filter}[vout]"
                 if sub_filter
-                else "[vbase][vlogo]overlay=W-w-28:24[vout]"
+                else f"[vbase][vlogo]overlay={pos}:format=auto[vout]"
             ),
         ]
     else:
@@ -742,15 +754,17 @@ def apply_banner_to_clip(
 
     y_pos = int(round(th * (0.045 if th > tw else 0.05)))
     margin = int(round(tw * 0.035))
-    if corner not in ("tl", "tr"):
+    if corner not in ("tl", "tr", "ml", "mr"):
         corner = _pick_banner_corner(clip_path, rtl=rtl)
+    if corner in ("ml", "mr"):
+        y_pos = int(round(th * 0.34))
     seconds = float(trim_seconds) if trim_seconds and trim_seconds > 1.0 else 5.0
     t_in = 0.3
     t_out = max(t_in + 1.2, min(t_in + float(hold_seconds), seconds - 0.55))
     travel = int(round(tw * 0.12))
     ease_in = f"pow(1-min(1,max(0,(t-{t_in})/0.45)),3)"
     ease_out = f"pow(min(1,max(0,(t-{t_out})/0.4)),2)"
-    if corner == "tr":
+    if corner in ("tr", "mr"):
         x_expr = f"W-w-{margin}+{travel}*{ease_in}+{travel}*{ease_out}"
     else:
         x_expr = f"{margin}-{travel}*{ease_in}-{travel}*{ease_out}"
@@ -784,8 +798,9 @@ def apply_banner_to_clip(
 
 
 def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:
-    """Top corner ("tl" | "tr") whose area has no detected face / person (best effort, OpenCV optional)."""
-    order = ["tr", "tl"] if rtl else ["tl", "tr"]
+    """Where the scene headline goes: top or middle of the reading side ("tl"/"ml", or "tr"/"mr" for Arabic),
+    whichever has no detected face / person. The opposite top corner is kept free for the logo watermark."""
+    order = ["tr", "mr"] if rtl else ["tl", "ml"]
     try:
         from video.safe_zones import analyze_media_safe_zones
 
@@ -793,11 +808,19 @@ def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:
         people = [b for b in (res.get("raw_boxes") or []) if getattr(b, "kind", "") in ("face", "person")]
     except Exception:  # noqa: BLE001
         return order[0]
-    regions = {"tl": (0.0, 0.0, 0.5, 0.22), "tr": (0.5, 0.0, 1.0, 0.22)}
+    regions = {
+        "tl": (0.0, 0.0, 0.5, 0.22), "tr": (0.5, 0.0, 1.0, 0.22),
+        "ml": (0.0, 0.3, 0.5, 0.52), "mr": (0.5, 0.3, 1.0, 0.52),
+    }
+    weight = {"face": 10.0, "person": 1.0}
 
     def _hit(c: str) -> float:
         x0, y0, x1, y1 = regions[c]
-        return sum(max(0.0, min(x1, b.x2) - max(x0, b.x)) * max(0.0, min(y1, b.y2) - max(y0, b.y)) for b in people)
+        return sum(
+            weight.get(getattr(b, "kind", ""), 1.0)
+            * max(0.0, min(x1, b.x2) - max(x0, b.x)) * max(0.0, min(y1, b.y2) - max(y0, b.y))
+            for b in people
+        )
 
     return min(order, key=_hit)
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import urllib.parse
 from typing import Any
 
 import httpx
@@ -72,22 +71,6 @@ def configured() -> bool:
     return _credentials() is not None
 
 
-def authorization_url(state: str) -> str:
-    creds = _credentials()
-    if creds is None:
-        raise LinkedInError("LinkedIn isn't set up yet. An admin can add it under Platform setup.")
-    from video.social.oauth import linkedin_scopes
-
-    params = {
-        "response_type": "code",
-        "client_id": creds.client_id,
-        "redirect_uri": creds.redirect_uri,
-        "state": state,
-        "scope": " ".join(linkedin_scopes(creds)),
-    }
-    return "https://www.linkedin.com/oauth/v2/authorization?" + urllib.parse.urlencode(params)
-
-
 def _headers(token: str, *, json_body: bool = True) -> dict[str, str]:
     headers = {
         "Authorization": f"Bearer {token}",
@@ -123,17 +106,6 @@ async def exchange_code(code: str) -> dict[str, Any]:
     if not payload.get("access_token"):
         raise LinkedInError("LinkedIn did not return an access token")
     return payload
-
-
-async def fetch_userinfo(access_token: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.get(
-            "https://api.linkedin.com/v2/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-    if response.status_code != 200:
-        raise LinkedInError(f"LinkedIn profile failed: {response.text[:400]}")
-    return response.json()
 
 
 async def _initialize_upload(client: httpx.AsyncClient, token: str, owner: str) -> tuple[str, str]:

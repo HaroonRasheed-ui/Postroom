@@ -1837,14 +1837,14 @@ class VideoWorker:
                     **banner_kwargs,
                 )
                 _, ban_dest = self.storage.asset_path(job_id, f"scene_{idx + 1}_ban.mp4")
-                head_txt = str(sc.get("headline") or "")
                 apply_banner_to_clip(
                     raw_clip,
                     banner_png,
                     ban_dest,
                     aspect_ratio=aspect,
                     trim_seconds=scene_seconds,
-                    rtl=any("\u0600" <= ch <= "\u06ff" for ch in head_txt),
+                    # Same rule as the logo corner in _auto_postprocess, so headline and logo never share a side.
+                    rtl=vo_lang == "ar" or str(settings.get("subtitle_language") or "").lower() == "ar",
                 )
                 bannered_clips.append(ban_dest)
 
@@ -2998,9 +2998,8 @@ class VideoWorker:
         target_dur_s = float(settings.get("target_duration") or settings.get("duration") or 15.0)
         company_obj = db.get_company(company_id) or {}
         official_logo = self._resolve_official_logo_path(company_obj)
-        if str(job.get("generation_mode") or "") == "animated" or settings.get("multi_scene"):
-            # Animated frames and multi-scene banners already carry the logo badge; a corner watermark
-            # on top of them showed the logo twice.
+        if str(job.get("generation_mode") or "") == "animated":
+            # Animated frames draw the logo themselves; a second watermark would show it twice.
             official_logo = None
         script_lang = vo_lang if vo_lang in ("en", "ar") else ("ar" if sub_lang == "ar" else "en")
         # Script length follows the real picture length (not the nominal target) so narration fits.
@@ -3133,6 +3132,8 @@ class VideoWorker:
                     duck_music=bool(settings.get("duck_music", True)),
                     burn_subtitles=sub_path is not None,
                     logo_path=official_logo,
+                    # Headlines sit on the reading side (left, or right for Arabic); the logo takes the other top corner.
+                    logo_corner="tl" if vo_lang == "ar" or sub_lang == "ar" else "tr",
                 ),
             )
             out_bytes = comp.output_path.read_bytes()

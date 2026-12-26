@@ -13,8 +13,10 @@ import FlashBanner from "../FlashBanner";
 import { UiIcon } from "../Icons";
 import { useAuth } from "../../context/AuthContext";
 
-// Kling Avatar Standard first: real lip sync and natural gestures at the lowest price (about $0.06/s).
+// OmniHuman 2.0 first: lip sync plus gestures that follow the speech, body language and natural
+// camera/background motion (about $0.105/s). Kling Avatar Standard is the budget choice (about $0.056/s).
 const AVATAR_MODEL_IDS = [
+  "fal-ai/bytedance/omnihuman/v2",
   "fal-ai/kling-video/ai-avatar/v2/standard",
   "minimax/h3-max/lip-sync/image-to-video",
   "fal-ai/kling-video/ai-avatar/v2/pro",
@@ -185,7 +187,8 @@ export default function VideoWorkspace({
   const [videoSubmitting, setVideoSubmitting] = useState(false);
 
   const [activeJob, setActiveJob] = useState(null);
-  const { impersonating } = useAuth();
+  const { impersonating, isAdmin } = useAuth();
+  const isAdminUser = Boolean(isAdmin && !impersonating);
   const [sendingApproval, setSendingApproval] = useState(false);
   const [progressStage, setProgressStage] = useState(0);
   const [cancelling, setCancelling] = useState(false);
@@ -631,7 +634,7 @@ export default function VideoWorkspace({
     setBanner({
       message: online
         ? `Video #${job.id} is still waiting in the queue behind other videos. It starts automatically, so you can keep this page open or come back later.`
-        : `Video #${job.id} has been waiting for over a minute because the video worker isn't running. Start it with python -m video.worker (or set VIDEO_WORKER_EMBEDDED=true in .env and restart the app). The video starts automatically once the worker is running.`,
+        : `Video #${job.id} is waiting to start. It begins automatically as soon as the video service is back. You can leave this page; it will appear in Content history.`,
       kind: online ? "ok" : "error",
     });
   }, []);
@@ -859,10 +862,11 @@ export default function VideoWorkspace({
       onTestModeChange?.(data.test_mode === true);
       const wOnline = data.worker_online !== false;
       setWorkerOnline(wOnline);
-      if (!wOnline) {
+      if (!wOnline && isAdminUser) {
+        // Clients only hear about the queue if their own video waits (see the per-job notice).
         setBanner({
           message:
-            "The video worker isn't running, so new videos will wait in the queue. Start it with python -m video.worker, or set VIDEO_WORKER_EMBEDDED=true in .env and restart.",
+            "Admin note: the video worker isn't running, so new videos wait in the queue. Set VIDEO_WORKER_EMBEDDED=true in .env and restart (or run python -m video.worker).",
           kind: "error",
         });
       }
@@ -1537,6 +1541,13 @@ export default function VideoWorkspace({
               >
                 {suggesting ? "Suggesting…" : "Suggest an idea"}
               </button>
+            </div>
+            <details className="group mt-2.5">
+              <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+                <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
+                More options
+              </summary>
+              <div className="flex flex-wrap gap-2 items-center mt-2.5">
               <button
                 type="button"
                 className={BTN_GHOST}
@@ -1599,6 +1610,7 @@ export default function VideoWorkspace({
                 <span>Add highlight chips</span>
               </label>
             </div>
+            </details>
             {validatedPlan && (
               <div
                 id="planValidationBox"
@@ -1847,6 +1859,13 @@ export default function VideoWorkspace({
                 </span>
               </button>
 
+            </div>
+            <details className="group mt-3" open={selectedStyle === "glass_promo" || selectedStyle === "commercial_3d"}>
+              <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+                <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
+                More styles (Glass promo, Commercial 3D)
+              </summary>
+              <div className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-3 mt-3">
               <button
                 type="button"
                 id="styleCardGlassPromo"
@@ -1910,7 +1929,8 @@ export default function VideoWorkspace({
                   4-beat storyboard with 3D scenes, glassmorphism KPI cards, brand end card, voiceover and subtitles. Free.
                 </span>
               </button>
-            </div>
+              </div>
+            </details>
 
             {!freeMode && falVideoReady && (selectedStyle === "realistic" || selectedStyle === "talking_avatar") && (
               <fieldset className="mt-4 grid gap-2 border-0 p-0 m-0">
@@ -1920,7 +1940,7 @@ export default function VideoWorkspace({
                     {
                       key: "presenter",
                       title: "A presenter (lip-sync)",
-                      hint: "One person talks to camera in a setting that fits your topic, cut with B-roll. About $0.09 per second.",
+                      hint: "One person talks to camera with real lip sync and natural gestures, in a setting that fits your topic, cut with B-roll. About $0.13 per second.",
                       tag: "Recommended",
                       active: selectedStyle === "talking_avatar",
                       pick: () => handleSelectStyle("talking_avatar"),
@@ -2101,6 +2121,32 @@ export default function VideoWorkspace({
                 </select>
               </label>
               <label>
+                Subtitles on the video
+                <select value={subtitles} onChange={(e) => setSubtitles(e.target.value)}>
+                  <option value="none">Off (no subtitles)</option>
+                  <option value="en">English</option>
+                  <option value="ar">Arabic</option>
+                  <option value="both">English and Arabic</option>
+                </select>
+              </label>
+              <label>
+                Background music
+                <select value={music} onChange={(e) => setMusic(e.target.value)}>
+                  <option value="none">None</option>
+                  {musicTracks.map((t) => (
+                    <option key={t.filename} value={t.filename}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <details className="group col-span-full">
+                <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+                  <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
+                  Voice details (optional: gender, age, personality)
+                </summary>
+                <div className="grid grid-cols-3 max-[720px]:grid-cols-1 gap-3 mt-3">
+              <label>
                 Voice gender
                 <select value={voiceGender} onChange={(e) => setVoiceGender(e.target.value)}>
                   <option value="auto">Auto (match presenter or content)</option>
@@ -2131,26 +2177,8 @@ export default function VideoWorkspace({
                   <option value="inspiring">Inspiring</option>
                 </select>
               </label>
-              <label>
-                Subtitles
-                <select value={subtitles} onChange={(e) => setSubtitles(e.target.value)}>
-                  <option value="none">None</option>
-                  <option value="en">English</option>
-                  <option value="ar">Arabic</option>
-                  <option value="both">English and Arabic</option>
-                </select>
-              </label>
-              <label className="col-span-full">
-                Background music
-                <select value={music} onChange={(e) => setMusic(e.target.value)}>
-                  <option value="none">None</option>
-                  {musicTracks.map((t) => (
-                    <option key={t.filename} value={t.filename}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                </div>
+              </details>
             </div>
             <p className={`${HINT_CLS} mt-3 mb-0`}>
               On Auto, the voice follows the presenter's gender, age and personality. Without a
@@ -2200,8 +2228,11 @@ export default function VideoWorkspace({
                     <option value="minimax/h3-max/lip-sync/image-to-video">
                       Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)
                     </option>
+                    <option value="fal-ai/bytedance/omnihuman/v2">
+                      Talking presenter, natural body language and moving background (OmniHuman 2.0, about $0.53 per 5 s) - recommended
+                    </option>
                     <option value="fal-ai/kling-video/ai-avatar/v2/standard">
-                      Talking presenter, lip sync and gestures (about $0.28 per 5 s) - recommended
+                      Talking presenter, budget (Kling Avatar, lip sync and small gestures, about $0.28 per 5 s)
                     </option>
                     <option value="fal-ai/kling-video/ai-avatar/v2/pro">
                       Talking presenter, most realistic (about $0.58 per 5 s)

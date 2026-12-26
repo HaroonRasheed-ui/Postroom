@@ -289,13 +289,6 @@ def _ensure_worker_control_row(conn: Any) -> None:
     )
 
 
-def is_worker_paused() -> bool:
-    """Return True when database-backed video worker claim pause is active."""
-    with db.session() as conn:
-        row = conn.execute("SELECT video_worker_paused FROM worker_control WHERE id = 1").fetchone()
-    return bool(row and row["video_worker_paused"])
-
-
 def set_worker_paused(paused: bool, actor: str = "") -> dict[str, Any]:
     """Atomically set DB-backed worker pause state and return current worker queue status."""
     now = _now_iso()
@@ -341,24 +334,6 @@ def get_worker_queue_counts() -> dict[str, Any]:
         "active_count": int(active_row["cnt"] if active_row else 0),
         "queued_count": int(queued_row["cnt"] if queued_row else 0),
     }
-
-
-def pause_and_drain(timeout_seconds: float = 60.0, actor: str = "deploy.bat") -> int:
-    """Pause new claims in DB and wait up to timeout_seconds for active jobs to finish.
-
-    Returns 0 if active_count == 0, else 1.
-    """
-    import time
-
-    set_worker_paused(True, actor=actor)
-    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
-    while True:
-        counts = get_worker_queue_counts()
-        if counts["active_count"] == 0:
-            return 0
-        if time.monotonic() >= deadline:
-            return 1
-        time.sleep(2.0)
 
 
 def begin_scene_submission(job_id: int, scene_index: int, provider: str) -> dict[str, Any]:
@@ -437,28 +412,6 @@ def mark_scene_completed(job_id: int, scene_index: int, local_asset_path: str = 
             """,
             ((local_asset_path or "")[:500] or None, now, job_id, scene_index),
         )
-
-
-def get_job_submissions(job_id: int) -> list[dict[str, Any]]:
-    with db.session() as conn:
-        rows = conn.execute(
-            "SELECT * FROM video_job_submissions WHERE job_id = ? ORDER BY scene_index ASC",
-            (job_id,),
-        ).fetchall()
-    return [
-        {
-            "id": int(r["id"]),
-            "job_id": int(r["job_id"]),
-            "scene_index": int(r["scene_index"]),
-            "provider": str(r["provider"]),
-            "idempotency_key": str(r["idempotency_key"]),
-            "provider_request_id": r["provider_request_id"],
-            "status": str(r["status"]),
-            "local_asset_path": r["local_asset_path"],
-            "error_message": r["error_message"],
-        }
-        for r in rows
-    ]
 
 
 def claim_next_job(worker_id: str) -> dict[str, Any] | None:

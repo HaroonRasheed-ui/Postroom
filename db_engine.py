@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
-import random
-import time
 import urllib.parse
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, TypeVar
+from typing import Any, Iterator, TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy import event
@@ -44,33 +42,6 @@ def is_mssql_url(url: str) -> bool:
     return (url or "").lower().startswith("mssql")
 
 
-def build_mssql_url(
-    *,
-    server: str = "localhost",
-    database: str = "PostroomDB",
-    driver: str = "ODBC Driver 17 for SQL Server",
-    trusted_connection: bool = True,
-    username: str = "",
-    password: str = "",
-    encrypt: str = "yes",
-    trust_server_certificate: str = "yes",
-) -> str:
-    """Build a safe SQLAlchemy ``mssql+pyodbc`` URL using ``odbc_connect`` quoting."""
-    parts = [
-        f"DRIVER={{{driver}}}",
-        f"SERVER={server}",
-        f"DATABASE={database}",
-        f"Encrypt={encrypt}",
-        f"TrustServerCertificate={trust_server_certificate}",
-    ]
-    if trusted_connection:
-        parts.append("Trusted_Connection=yes")
-    else:
-        parts.append(f"UID={username}")
-        parts.append(f"PWD={password}")
-    return "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(";".join(parts))
-
-
 def create_postroom_engine(url: str) -> Engine:
     """Create a configured SQLAlchemy Engine for SQL Server."""
     if is_mssql_url(url):
@@ -97,10 +68,6 @@ def create_postroom_engine(url: str) -> Engine:
     raise ValueError("Postroom needs a SQL Server URL (mssql+pyodbc://...). Set POSTROOM_DB_URL in .env.")
 
 
-def make_session_factory(engine: Engine) -> sessionmaker[Session]:
-    return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False, future=True)
-
-
 @contextmanager
 def session_scope(factory: sessionmaker[Session]) -> Iterator[Session]:
     session = factory()
@@ -123,21 +90,6 @@ def _is_transient_db_error(exc: Exception) -> bool:
             return True
     msg = str(exc).lower()
     return "deadlock" in msg or "lock request time out" in msg
-
-
-def run_with_deadlock_retry(fn: Callable[[], T], *, max_attempts: int = 3, base_delay: float = 0.05) -> T:
-    """Retry transient SQL Server deadlock (1205 / 40001) or lock timeout (1222) errors."""
-    attempt = 0
-    while True:
-        attempt += 1
-        try:
-            return fn()
-        except Exception as exc:
-            if attempt >= max_attempts or not _is_transient_db_error(exc):
-                raise
-            delay = base_delay * (2 ** (attempt - 1)) + random.uniform(0.0, 0.03)
-            logger.warning("Transient DB lock/deadlock on attempt %d/%d; retrying in %.3fs: %s", attempt, max_attempts, delay, exc)
-            time.sleep(delay)
 
 
 class CompatRow(dict):
