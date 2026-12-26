@@ -798,9 +798,9 @@ def apply_banner_to_clip(
 
 
 def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:
-    """Where the scene headline goes: top or middle of the reading side ("tl"/"ml", or "tr"/"mr" for Arabic),
-    whichever has no detected face / person. The opposite top corner is kept free for the logo watermark."""
-    order = ["tr", "mr"] if rtl else ["tl", "ml"]
+    """Where the scene headline goes: top-left or middle-left ("mr"/"tl" for Arabic), whichever has no detected
+    face / person. The top-right corner is always kept free for the logo watermark."""
+    order = ["mr", "tl"] if rtl else ["tl", "ml"]  # top-right is always the logo
     try:
         from video.safe_zones import analyze_media_safe_zones
 

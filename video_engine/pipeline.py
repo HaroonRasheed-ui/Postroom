@@ -97,6 +97,7 @@ def render_scene_video(
     seconds: float = 30.0,
     language: str = "en",
     voice_gender: str = "male",
+    voice_personality: str = "auto",
     style: str = "realistic",
     character: str | None = None,
     work_dir: Path | None = None,
@@ -281,6 +282,8 @@ def render_scene_video(
             gender=voice_gender,
             company=company,
             prompt=brief,
+            # "auto" picks the tone from the brief (e.g. calm for legal, energetic for a product launch).
+            personality=voice_personality or "auto",
             dialogue_segments=pkg.character_dialogue or None,
         )
         words, loudness, method = word_timings(voice, plan.script, language=language)

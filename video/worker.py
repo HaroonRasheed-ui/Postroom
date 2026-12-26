@@ -467,6 +467,28 @@ class VideoWorker:
             seconds = 0.0
         return vo_dest, seconds
 
+    @staticmethod
+    def _saudi_context(job: dict[str, Any], company: dict[str, Any] | None) -> bool:
+        from guidelines.brand_guidelines import resolve_brand_guidelines
+
+        raw_prompt = str(job.get("prompt") or "").lower()
+        return bool(getattr(resolve_brand_guidelines(company), "require_saudi_context", False)) or any(
+            w in raw_prompt for w in ("saudi", "riyadh", "jeddah", "ksa", "السعودية", "الرياض"))
+
+    def _presenter_motion_prompt(self, job: dict[str, Any], base: str) -> str:
+        """Lip-sync motion prompt plus the scene from the brief, so body language and background movement
+        match what the video is about (e.g. a law office with colleagues passing behind)."""
+        company = db.get_company(int(job["company_id"])) or {}
+        try:
+            setting = self._presenter_setting(job, company, saudi=self._saudi_context(job, company))
+        except Exception:  # noqa: BLE001
+            setting = ""
+        topic = " ".join(str(job.get("prompt") or "").split())[:220]
+        extra = f" The scene is {setting}, with subtle natural movement in the background that fits this place." if setting else ""
+        if topic:
+            extra += f" They are explaining: {topic}. Gestures and expressions follow what they say."
+        return (base + extra)[:1400]
+
     def _presenter_setting(self, job: dict[str, Any], company: dict[str, Any] | None, *, saudi: bool) -> str:
         """One-line on-camera location that fits this video's topic (cached per job; never blocks a render)."""
         import json as _json
@@ -526,11 +548,7 @@ class VideoWorker:
         company_name = str(company.get("company_name") or "Business")
         import hashlib as _hl
 
-        from guidelines.brand_guidelines import resolve_brand_guidelines
-
-        raw_prompt = str(job.get("prompt") or "").lower()
-        saudi = bool(getattr(resolve_brand_guidelines(company), "require_saudi_context", False)) or any(
-            w in raw_prompt for w in ("saudi", "riyadh", "jeddah", "ksa", "السعودية", "الرياض"))
+        saudi = self._saudi_context(job, company)
         # A setting that fits THIS video (law office, site office, clinic...): each topic gets its own scene.
         setting = self._presenter_setting(job, company, saudi=saudi)
         scene_tag = _hl.sha1(f"{setting}|{saudi}".encode()).hexdigest()[:8]
@@ -710,9 +728,9 @@ class VideoWorker:
             # Cast first (single decision), then portrait + voice in parallel both read the cached cast.
             cast = self._voice_cast(job)
             img_bytes, img_ctype, vo_bytes, vo_ctype = self._prepare_talking_avatar_inputs(job)
-            avatar_prompt = avatar_motion_prompt(
+            avatar_prompt = self._presenter_motion_prompt(job, avatar_motion_prompt(
                 resolve_persona(cast.gender, cast.age_group), personality=cast.personality
-            )
+            ))
             sub = self.provider.submit_talking_avatar(
                 TalkingAvatarRequest(
                     model=model,
@@ -1178,6 +1196,7 @@ class VideoWorker:
                 seconds=float(plan.requirements.duration),
                 language=plan.language,
                 voice_gender=character,
+                voice_personality=str(settings.get("voice_personality") or settings.get("voice_tone") or "auto"),
                 style=style,
                 character=character,
                 work_dir=job_dir / "free_work",
@@ -1843,7 +1862,7 @@ class VideoWorker:
                     ban_dest,
                     aspect_ratio=aspect,
                     trim_seconds=scene_seconds,
-                    # Same rule as the logo corner in _auto_postprocess, so headline and logo never share a side.
+                    # Arabic headlines use middle-right / top-left; top-right always belongs to the logo.
                     rtl=vo_lang == "ar" or str(settings.get("subtitle_language") or "").lower() == "ar",
                 )
                 bannered_clips.append(ban_dest)
@@ -2498,7 +2517,8 @@ class VideoWorker:
             # presenter (~30 s), and a voiceover failure no longer leaves paid clips behind.
             broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
             logger.info("Job %s voiceover ready (%.1fs audio) at %.1fs", job_id, vo_s, time.monotonic() - t0)
-            avatar_prompt = avatar_motion_prompt(resolve_persona(cast.gender, cast.age_group), personality=cast.personality)
+            avatar_prompt = self._presenter_motion_prompt(
+                job, avatar_motion_prompt(resolve_persona(cast.gender, cast.age_group), personality=cast.personality))
 
             def _launch_avatar(spans: list[tuple[float, float]]) -> list[Any]:
                 img_bytes, img_type = portrait_f.result()
@@ -3132,8 +3152,7 @@ class VideoWorker:
                     duck_music=bool(settings.get("duck_music", True)),
                     burn_subtitles=sub_path is not None,
                     logo_path=official_logo,
-                    # Headlines sit on the reading side (left, or right for Arabic); the logo takes the other top corner.
-                    logo_corner="tl" if vo_lang == "ar" or sub_lang == "ar" else "tr",
+                    logo_corner="tr",  # logo always top-right; headlines keep clear of it
                 ),
             )
             out_bytes = comp.output_path.read_bytes()

@@ -499,8 +499,24 @@ def _admin_event_meta(kind: str) -> dict[str, str]:
 @router.get("/api/admin/inbox")
 def admin_inbox(request: Request, admin: dict[str, Any] = Depends(require_admin)):
     rows = db.list_admin_notifications(unread_only=False, limit=150)
-    items = [{**r, **_admin_event_meta(r.get("event_type"))} for r in rows]
-    return {"ok": True, "items": items, "unread": sum(1 for r in rows if not int(r.get("is_read") or 0))}
+    # Context per client so the bell popup can show details and act in place (no page change).
+    ctx: dict[int, dict[str, Any]] = {}
+    pending_plans = {int(r["company_id"]): r for r in gov.list_plan_requests(status="pending")}
+    for cid in {int(r["company_id"]) for r in rows}:
+        c = db.get_company(cid) or {}
+        lic = gov.license_summary(cid)
+        pr = pending_plans.get(cid)
+        ctx[cid] = {
+            "approval_status": c.get("approval_status"),
+            "license": {k: lic.get(k) for k in ("has_license", "status", "tier", "tier_label", "period", "period_label",
+                                                 "starts_at", "expires_at", "days_remaining", "total_days")},
+            "plan_request": (
+                {"id": pr["id"], "tier_label": pr.get("tier_label"), "period_label": pr.get("period_label")} if pr else None
+            ),
+        }
+    items = [{**r, **_admin_event_meta(r.get("event_type")), "context": ctx.get(int(r["company_id"]), {})} for r in rows]
+    return {"ok": True, "items": items, "unread": sum(1 for r in rows if not int(r.get("is_read") or 0)),
+            "catalog": _catalog()}
 
 
 @router.get("/api/admin/inbox/unread-count")

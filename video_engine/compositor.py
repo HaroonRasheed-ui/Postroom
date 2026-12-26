@@ -40,12 +40,26 @@ def encode(tl: Any, output_path: Path, *, feeder: Any = None, cancel_check: Call
             feeder.close()
 
 
-def mix_audio(silent: Path, voice: Path, output_path: Path, *, voice_seconds: float, music: Path | None = None,
+def mix_audio(silent: Path, voice: Path | None, output_path: Path, *, voice_seconds: float, music: Path | None = None,
               music_volume: float = 0.13) -> Path:
     """Voice + looped background music, ducked under the voice (sidechain) and faded out after the last
-    word; video stream copied. Without a music file the voice alone is used."""
+    word; video stream copied. Without a music file the voice alone is used. Without a voice (voiceover
+    off) the music plays alone at a comfortable level, or the video keeps a silent track."""
     music = music or MUSIC_FILE
     fade_at = max(0.0, float(voice_seconds) + 0.9)
+    if voice is None or not Path(voice).is_file():
+        cmd = [ffmpeg_exe(), "-v", "error", "-y", "-i", str(silent)]
+        if music.is_file():
+            cmd += ["-stream_loop", "-1", "-i", str(music), "-filter_complex",
+                    f"[1:a]volume={max(music_volume * 2.2, 0.28):.2f},afade=t=out:st={max(0.0, voice_seconds - 1.2):.2f}:d=1.2[a]",
+                    "-map", "0:v", "-map", "[a]"]
+        else:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-map", "0:v", "-map", "1:a"]
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-threads", str(limits().ffmpeg_threads), "-shortest",
+                "-movflags", "+faststart", str(output_path)]
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(cmd, check=True, timeout=600)
+        return output_path
     cmd = [ffmpeg_exe(), "-v", "error", "-y", "-i", str(silent), "-i", str(voice)]
     if music.is_file():
         cmd += ["-stream_loop", "-1", "-i", str(music), "-filter_complex",

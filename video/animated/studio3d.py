@@ -773,7 +773,8 @@ class Studio3DTimeline:
 
     def _corner_candidates(self) -> list[str]:
         # Reading side first (left for English, right for Arabic), then the other top corner, then mid-height.
-        return ["tr", "tl", "mr", "ml"] if self.arabic else ["tl", "tr", "ml", "mr"]
+        # The logo watermark always sits top-right, so text never uses that corner.
+        return ["mr", "tl", "ml"] if self.arabic else ["tl", "ml", "mr"]
 
     def _corner_rect(self, corner: str, bw: int, bh: int) -> tuple[int, int, int, int]:
         W, H = self.W, self.H
@@ -1546,9 +1547,8 @@ class Studio3DTimeline:
         # Global overlays: logo badge and captions.
         if self._logo is not None and st.beat.kind != "cta":
             unit = min(self.W, self.H)
-            on_right = (self.portrait or st.panel_side == "left") if not st.corner else (
-                self.portrait or st.corner in ("tl", "ml"))
-            lx = self.W - self._logo.width - int(unit * 0.02) + 14 if on_right else int(unit * 0.02) - 14
+            # Transparent logo, always top-right (text cards and panels keep clear of it).
+            lx = self.W - self._logo.width - int(unit * 0.02) + 14
             img.alpha_composite(self._logo, (max(0, lx), max(0, int(unit * 0.02) - 14)))
         if self.show_captions:
             self._draw_captions(img, t, st.panel_side)

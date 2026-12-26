@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { apiError, apiGet, apiPost } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { UiIcon } from "./Icons";
@@ -38,9 +38,9 @@ export default function NotificationsPopover({ buttonClass }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [expanded, setExpanded] = useState(null);
   const wrapRef = useRef(null);
   const location = useLocation();
-  const navigate = useNavigate();
 
   const loadCount = useCallback(async () => {
     const { data: d, ok } = await apiGet(staff ? "/api/admin/inbox/unread-count" : "/api/notifications/unread-count", {
@@ -53,7 +53,7 @@ export default function NotificationsPopover({ buttonClass }) {
     const { data: d, ok } = await apiGet(staff ? "/api/admin/inbox" : "/api/notifications", { cache: "no-store" });
     if (!ok) return;
     if (staff) {
-      setData({ items: d.items || [] });
+      setData({ items: d.items || [], catalog: d.catalog || null });
     } else {
       setData({
         items: (d.notifications || []).map((n) => ({ ...n, label: n.title, group: n.kind === "license" ? "licenses" : "other" })),
@@ -124,11 +124,117 @@ export default function NotificationsPopover({ buttonClass }) {
     }
   }
 
-  function openItem(n) {
+  // Clicking a notification opens its details right here (no page change) and marks it read.
+  function toggleItem(n) {
+    setMsg(null);
+    setExpanded((cur) => (cur === n.id ? null : n.id));
     if (!Number(n.is_read)) markRead([n.id]);
-    const link = n.link || (staff ? "/admin" : "");
-    setOpen(false);
-    if (link && link !== "/notifications") navigate(link);
+  }
+
+  async function adminAction(key, url, body, okText) {
+    setBusy(key);
+    setMsg(null);
+    try {
+      const { resp, data: d, ok } = await apiPost(url, body);
+      setMsg({ ok, text: ok ? okText : apiError(resp, d, "That didn't work.") });
+      if (ok) await Promise.all([loadList(), loadCount()]);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function renewSamePlan(n) {
+    const lic = n.context?.license || {};
+    const tier = (data?.catalog?.tiers || []).find((t) => t.code === lic.tier);
+    const period = (data?.catalog?.periods || []).find((p) => p.code === lic.period);
+    if (!tier || !period) return;
+    const end = new Date(lic.expires_at);
+    const now = new Date();
+    const base = end > now ? end : now;
+    const next = new Date(base.getTime() + period.days * 86400000);
+    adminAction(
+      `renew${n.id}`,
+      `/api/admin/licenses/${n.company_id}`,
+      {
+        package_id: tier.id,
+        billing_period: period.code,
+        starts_at: end > now ? String(lic.starts_at).slice(0, 10) : now.toISOString().slice(0, 10),
+        expires_at: next.toISOString().slice(0, 10),
+        note: "Renewed from notifications",
+      },
+      `Renewed: ${tier.label} · ${period.label}, until ${next.toLocaleDateString()}.`
+    );
+  }
+
+  function Details({ n }) {
+    const c = n.context || {};
+    const lic = c.license || {};
+    const pr = c.plan_request;
+    return (
+      <div className="mt-2 ml-5 grid gap-2 rounded-[12px] border border-line bg-surface p-3 text-[0.8125rem]">
+        {staff ? (
+          <>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+              <span className="text-muted">Client</span>
+              <span className="font-semibold text-ink">{n.company_name}</span>
+              <span className="text-muted">Account</span>
+              <span className="text-ink">{String(c.approval_status || "").replace("_", " ") || "—"}</span>
+              <span className="text-muted">License</span>
+              <span className="text-ink">
+                {lic.has_license ? `${lic.tier_label} · ${lic.period_label}` : "No plan"}
+              </span>
+              {lic.has_license && (
+                <>
+                  <span className="text-muted">Ends</span>
+                  <span className="text-ink">
+                    {String(lic.expires_at || "").slice(0, 10)}
+                    {lic.status === "active" ? ` · ${lic.days_remaining} days left` : ` · ${lic.status}`}
+                  </span>
+                </>
+              )}
+              {pr && (
+                <>
+                  <span className="text-muted">Requested</span>
+                  <span className="text-ink">{pr.tier_label} · {pr.period_label}</span>
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {c.approval_status === "pending_approval" && !pr && (
+                <button type="button" disabled={busy === `acc${n.id}`}
+                  onClick={() => adminAction(`acc${n.id}`, `/api/admin/users/${n.company_id}/approve`, {}, "Account approved.")}
+                  className="gold-fill border rounded-[9px] px-3 py-1.5 font-semibold">
+                  Approve account
+                </button>
+              )}
+              {pr && (
+                <>
+                  <button type="button" disabled={busy === `plan${n.id}`}
+                    onClick={() => adminAction(`plan${n.id}`, `/api/admin/plan-requests/${pr.id}/decide`, { approve: true },
+                      `Approved: ${pr.tier_label} · ${pr.period_label}.`)}
+                    className="gold-fill border rounded-[9px] px-3 py-1.5 font-semibold">
+                    Approve {pr.tier_label} · {pr.period_label}
+                  </button>
+                  <button type="button" disabled={busy === `plan${n.id}`}
+                    onClick={() => adminAction(`plan${n.id}`, `/api/admin/plan-requests/${pr.id}/decide`, { approve: false }, "Request declined.")}
+                    className="rounded-[9px] border border-line-strong bg-surface px-3 py-1.5 font-semibold text-ink">
+                    Decline
+                  </button>
+                </>
+              )}
+              {n.group === "licenses" && lic.has_license && lic.period && (
+                <button type="button" disabled={busy === `renew${n.id}`} onClick={() => renewSamePlan(n)}
+                  className="gold-fill border rounded-[9px] px-3 py-1.5 font-semibold">
+                  Renew same plan
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="m-0 text-ink leading-snug">{n.message}</p>
+        )}
+      </div>
+    );
   }
 
   const items = data?.items || [];
@@ -262,7 +368,8 @@ export default function NotificationsPopover({ buttonClass }) {
                     <li key={n.id}>
                       <button
                         type="button"
-                        onClick={() => openItem(n)}
+                        onClick={() => toggleItem(n)}
+                        aria-expanded={expanded === n.id}
                         className={`w-full text-left flex gap-3 rounded-[12px] px-2.5 py-2.5 transition-colors hover:bg-surface-2 ${isNew ? "bg-brand-soft/50" : "bg-transparent"}`}
                       >
                         <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${isNew ? "bg-[var(--sec)]" : "bg-transparent"}`} />
@@ -274,9 +381,11 @@ export default function NotificationsPopover({ buttonClass }) {
                               {fmtWhen(n.created_at)}
                             </span>
                           </span>
-                          <span className="block mt-1 text-[0.8125rem] text-ink leading-snug">{n.message}</span>
+                          <span className={`block mt-1 text-[0.8125rem] text-ink leading-snug ${expanded === n.id ? "" : "line-clamp-2"}`}>{n.message}</span>
                         </span>
+                        <span aria-hidden="true" className={`mt-1 text-muted transition-transform ${expanded === n.id ? "rotate-180" : ""}`}>▾</span>
                       </button>
+                      {expanded === n.id && <Details n={n} />}
                     </li>
                   );
                 })}
