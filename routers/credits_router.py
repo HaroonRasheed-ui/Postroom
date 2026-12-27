@@ -220,6 +220,17 @@ def admin_health(admin: dict[str, Any] = Depends(require_admin)):
         add("voice", "Voiceover", "ok" if ok_vo else "warn", "Ready." if ok_vo else (why or "Not configured."))
     except Exception as exc:  # noqa: BLE001
         add("voice", "Voiceover", "warn", str(exc)[:120])
+    try:
+        from video.safe_zones import detectors_available
+
+        import cv2 as _cv2
+
+        ok_det = detectors_available()
+        add("faces", "Face detection (titles avoid people)", "ok" if ok_det else "warn",
+            f"OpenCV {_cv2.__version__}." if ok_det else
+            f"OpenCV {_cv2.__version__} has no face detector: pip install \"opencv-python-headless>=4.9,<5\".")
+    except Exception:  # noqa: BLE001
+        add("faces", "Face detection (titles avoid people)", "warn", "OpenCV not installed: pip install \"opencv-python-headless>=4.9,<5\".")
     add("ffmpeg", "Video assembly (FFmpeg)", "ok" if shutil.which("ffmpeg") else "error",
         "Installed." if shutil.which("ffmpeg") else "FFmpeg not found on PATH.")
     add("email", "Email (reminders, alerts)", "ok" if env("SMTP_HOST") else "warn",

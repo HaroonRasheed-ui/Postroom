@@ -11,6 +11,8 @@ python-multipart>=0.0.9
 itsdangerous>=2.1
 pillow>=10.0
 numpy>=1.26
+# Face / person detection keeps titles and chips off people (OpenCV 5 removed the detectors used here).
+opencv-python-headless>=4.9,<5
 fal-client>=0.5
 piper-tts
 faster-whisper>=1.0

@@ -1252,7 +1252,9 @@ def build_overlay_ass(
     ]
     ev: list[str] = []
     # Hook headline: a small corner card placed away from the presenter's face, sliding in from its side.
-    corner = corner_headline_block(width, height, headline, avoid=avoid, rtl=is_ar, top_offset=top_offset)
+    from video.animated.studio3d import _title_case
+
+    corner = corner_headline_block(width, height, _title_case(headline), avoid=avoid, rtl=is_ar, top_offset=top_offset)
     if corner is not None and headline_end > 0.6:
         hb, side = corner
         bx, by, bw, bh = hb.box

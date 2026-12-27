@@ -33,12 +33,34 @@ class Box:
 
 _ANALYSIS_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 
-_FACE_CASCADE: cv2.CascadeClassifier | None = None
-_HOG: cv2.HOGDescriptor | None = None
+_FACE_CASCADE: "cv2.CascadeClassifier | None" = None
+_HOG: "cv2.HOGDescriptor | None" = None
 
 
-def _get_face_cascade() -> cv2.CascadeClassifier | None:
+_WARNED = False
+
+
+def detectors_available() -> bool:
+    """False on OpenCV 5+, which dropped the Haar face cascade and the HOG people detector."""
+    return hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "HOGDescriptor")
+
+
+def _warn_once() -> None:
+    global _WARNED
+    if not _WARNED:
+        _WARNED = True
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Face/person detection unavailable (OpenCV %s). Install opencv-python-headless>=4.9,<5 so video titles "
+            "avoid people; layouts fall back to picking the calmest area of the shot.", getattr(cv2, "__version__", "?"))
+
+
+def _get_face_cascade() -> "cv2.CascadeClassifier | None":
     global _FACE_CASCADE
+    if not detectors_available():
+        _warn_once()
+        return None
     if _FACE_CASCADE is None:
         xml = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
         if xml.is_file():
@@ -46,7 +68,7 @@ def _get_face_cascade() -> cv2.CascadeClassifier | None:
     return _FACE_CASCADE
 
 
-def _get_hog() -> cv2.HOGDescriptor:
+def _get_hog() -> "cv2.HOGDescriptor":
     global _HOG
     if _HOG is None:
         hog = cv2.HOGDescriptor()
