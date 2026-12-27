@@ -73,6 +73,8 @@ class Footage:
 def available_sources() -> list[str]:
     """Online visual sources whose keys are configured."""
     out = []
+    if has_keys("PEXELS_API_KEY"):
+        out.append("pexels")
     if has_keys("PIXABAY_API_KEY"):
         out.append("pixabay")
     if has_keys("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"):
@@ -212,6 +214,44 @@ def _pick_file(files: list[dict[str, Any]], aspect: str, *, w_key: str, h_key: s
         return None
     ok.sort(key=lambda x: x[0])
     return ok[0][1]
+
+
+def search_pexels_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None) -> Footage | None:
+    """Best Pexels clip for ``query`` (downloaded and cached), or None. Needs PEXELS_API_KEY (free).
+
+    Pexels has the most realistic business footage (offices, meetings, people at work). Its search is relevance
+    ranked; each hit's page slug ("/video/man-signing-a-contract-123/") is checked against the off-topic and
+    other-industry words, like Pixabay tags."""
+    key = secret("PEXELS_API_KEY")
+    if not key:
+        return None
+    orientation = {"9:16": "portrait", "16:9": "landscape", "1:1": "square"}.get(aspect, "landscape")
+    r = httpx.get("https://api.pexels.com/videos/search", timeout=30.0,
+                  params={"query": query[:100], "orientation": orientation, "per_page": 15, "size": "medium"},
+                  headers={"Authorization": key, "User-Agent": USER_AGENT})
+    r.raise_for_status()
+    want = query_words(query)
+    blocked = OFF_TOPIC_TAGS | business_off_topic()
+    for allow_crop in (False, True):
+        for v in r.json().get("videos", []) or []:
+            vid = f"pexels:{v.get('id')}"
+            if skip and vid in skip:
+                continue
+            if float(v.get("duration") or 0) < min_seconds:
+                continue
+            slug = query_words(re.sub(r"[-/0-9]+", " ", str(v.get("url") or "")))
+            if (slug & blocked) - want:
+                continue
+            files = [f for f in (v.get("video_files") or []) if isinstance(f, dict) and f.get("link")
+                     and str(f.get("file_type") or "video/mp4") == "video/mp4"]
+            f = _pick_file(files, aspect, w_key="width", h_key="height", allow_crop=allow_crop)
+            if not f:
+                continue
+            dest = _download(f["link"], _cache_path("pexels", vid, ".mp4"))
+            user = (v.get("user") or {}).get("name") or "a Pexels creator"
+            return Footage(dest, "video", "pexels", f"Video by {user} on Pexels", v.get("url", ""),
+                           float(v.get("duration") or 0), uid=vid)
+    return None
 
 
 def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None) -> Footage | None:
@@ -489,5 +529,5 @@ def synthesize_voice(
 __all__ = [
     "CACHE_DIR", "CLOUDFLARE_IMAGE_MODELS", "CLOUDFLARE_LLM_MODELS", "ChatFn", "Footage", "STOPWORDS",
     "available_sources", "cloudflare_chat", "cloudflare_image", "cloudflare_image_models", "cloudflare_models",
-    "free_chat", "query_words", "retry_after", "safe_error", "search_pixabay_video", "stem", "synthesize_voice",
+    "free_chat", "query_words", "retry_after", "safe_error", "search_pexels_video", "search_pixabay_video", "stem", "synthesize_voice",
 ]

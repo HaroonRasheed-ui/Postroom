@@ -10,6 +10,7 @@ import {
   statusPillClass,
 } from "../../ui/classes";
 import FlashBanner from "../FlashBanner";
+import FootagePanel from "./FootagePanel";
 import { UiIcon } from "../Icons";
 import { useAuth } from "../../context/AuthContext";
 
@@ -176,6 +177,7 @@ export default function VideoWorkspace({
   const [validatingPlan, setValidatingPlan] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [selectedStyle, setSelectedStyle] = useState("realistic");
+  const [footageSource, setFootageSource] = useState("auto");
   const [animationStyle, setAnimationStyle] = useState("anim_3d");
   const [cartoonCharacter, setCartoonCharacter] = useState("auto");
 
@@ -1301,6 +1303,7 @@ export default function VideoWorkspace({
         voice_tone: voiceStyle || "auto",
         idempotency_key: idempotencyKey,
         subtitle_language: subtitles,
+        footage_source: footageSource,
         subtitle_font_size: Number(subtitleSize || 20),
         subtitle_position: subtitlePos || "bottom",
         background_music: music,
@@ -1906,7 +1909,7 @@ export default function VideoWorkspace({
                 <CostPill paid={videoCostKind("realistic") !== "free"} />
                 <span className={HINT_CLS}>
                   {freeMode
-                    ? "Stock footage and AI images for each scene, with voiceover, captions and your logo. Free."
+                    ? "Real moving footage (yours or stock) cut every few seconds, with voiceover, captions and your logo. Free."
                     : "Three fast, cinematic scenes with headline overlays, your logo and voiceover."}
                 </span>
               </button>
@@ -2259,6 +2262,9 @@ export default function VideoWorkspace({
               </label>
             </div>
 
+            {selectedStyle === "realistic" && videoCostKind("realistic") === "free" && (
+              <FootagePanel value={footageSource} onChange={setFootageSource} />
+            )}
             {engine && <p className={`${HINT_CLS} mt-2 mb-0`}>{freeEngineHint}</p>}
             {providerStatusHint && <p className={`${HINT_CLS} mt-3 mb-0`}>{providerStatusHint}</p>}
             {!planAllowsPaid && (

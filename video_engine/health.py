@@ -40,6 +40,21 @@ def _gemini() -> str:
     return f"ok ({len(names)} models; TTS: {', '.join(tts[:4]) or 'none listed'})"
 
 
+def _pexels() -> str:
+    key = secret("PEXELS_API_KEY")
+    if not key:
+        return "not set (free key, most realistic business footage: https://www.pexels.com/api/)"
+    try:
+        r = httpx.get("https://api.pexels.com/videos/search", params={"query": "office meeting", "per_page": 1},
+                      headers={"Authorization": key, "User-Agent": USER_AGENT}, timeout=20.0)
+        r.raise_for_status()
+    except httpx.HTTPError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", type(exc).__name__)
+        return f"FAILED: {status}"
+    left = r.headers.get("x-ratelimit-remaining", "?")
+    return f"ok ({r.json().get('total_results', 0)} 'office meeting' clips; {left} requests left this month)"
+
+
 def _pixabay() -> str:
     key = secret("PIXABAY_API_KEY")
     if not key:
@@ -138,7 +153,7 @@ def check_services(*, deep: bool = False) -> dict[str, str]:
     3D frame - all inside the free allowances."""
     from video_engine.renderers.realistic import library_images
 
-    out: dict[str, str] = {"ffmpeg": _ffmpeg(), "gemini": _gemini(), "pixabay": _pixabay()}
+    out: dict[str, str] = {"ffmpeg": _ffmpeg(), "gemini": _gemini(), "pexels": _pexels(), "pixabay": _pixabay()}
     out.update(_cloudflare(deep))
     out["voice backups"] = _voice_backups()
     out["3d browser"] = _browser(deep)

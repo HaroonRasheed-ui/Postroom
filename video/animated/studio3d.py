@@ -776,17 +776,36 @@ class Studio3DTimeline:
         try:
             from video.safe_zones import analyze_media_safe_zones
 
+            from video_engine.framing import map_box
+
             res = analyze_media_safe_zones(path, fps_sample=1.5, max_frames=6)
+            sw, sh = self._src_size(path)
             for b in res.get("raw_boxes") or []:
                 if getattr(b, "kind", "") in ("face", "person"):
                     pad = 0.05 if b.kind == "face" else 0.02
-                    boxes.append((max(0.0, b.x - pad), max(0.0, b.y - pad), min(1.0, b.x2 + pad), min(1.0, b.y2 + pad)))
+                    raw = (max(0.0, b.x - pad), max(0.0, b.y - pad), min(1.0, b.x2 + pad), min(1.0, b.y2 + pad))
+                    # The clip is cropped (or shown whole with blurred sides) in the frame: move the box with it.
+                    m = map_box(raw, sw, sh, self.W, self.H) if (sw and sh) else raw
+                    if m is not None:
+                        boxes.append(m)
         except Exception:  # noqa: BLE001 - OpenCV missing or unreadable clip: fall back to the default corner
             boxes = []
         Studio3DTimeline._SUBJECT_CACHE[key] = boxes
         return boxes
 
     _SAMPLE_CACHE: dict[str, Any] = {}
+
+    def _src_size(self, path: Any) -> tuple[int, int]:
+        src = Path(path)
+        if src.suffix.lower() in (".mp4", ".mov", ".webm", ".m4v"):
+            from video_engine.renderers.realistic import clip_size
+
+            return clip_size(src)
+        try:
+            with Image.open(src) as im:
+                return im.size
+        except OSError:
+            return (0, 0)
 
     def _bg_sample(self, set_name: str) -> Any:
         """Small grayscale samples (numpy, 160 px wide) of a beat's background, several moments of a clip, for
@@ -815,13 +834,30 @@ class Studio3DTimeline:
                             imgs.append(Image.open(png).convert("L"))
             else:
                 imgs.append(Image.open(src).convert("L"))
+            from video_engine.framing import fit_mode
+
+            is_video = src.suffix.lower() in (".mp4", ".mov", ".webm", ".m4v")
             for img in imgs:
-                # Same framing as the output (cover crop), so regions line up with the frame.
+                # Same framing as the output, so regions line up with the frame.
                 sw, sh = img.size
-                k = max(self.W / sw, self.H / sh)
-                cw, ch = self.W / k, self.H / k
-                img = img.crop((int((sw - cw) / 2), int((sh - ch) / 2), int((sw + cw) / 2), int((sh + ch) / 2)))
-                img = img.resize((160, max(1, int(160 * self.H / self.W))), Image.Resampling.BILINEAR)
+                ow, oh = 160, max(1, int(160 * self.H / self.W))
+                if is_video and fit_mode(sw, sh, self.W, self.H) == "fit":
+                    # whole clip in the middle, blurred copy on the sides (calm areas for the overlays)
+                    from PIL import ImageFilter
+
+                    k = max(ow / sw, oh / sh)
+                    bg = img.resize((max(1, int(sw * k)), max(1, int(sh * k))), Image.Resampling.BILINEAR)
+                    bg = bg.crop(((bg.width - ow) // 2, (bg.height - oh) // 2, (bg.width - ow) // 2 + ow,
+                                  (bg.height - oh) // 2 + oh)).filter(ImageFilter.GaussianBlur(6))
+                    k2 = min(ow / sw, oh / sh)
+                    fg = img.resize((max(1, int(sw * k2)), max(1, int(sh * k2))), Image.Resampling.BILINEAR)
+                    bg.paste(fg, ((ow - fg.width) // 2, (oh - fg.height) // 2))
+                    img = bg
+                else:
+                    k = max(self.W / sw, self.H / sh)
+                    cw, ch = self.W / k, self.H / k
+                    img = img.crop((int((sw - cw) / 2), int((sh - ch) / 2), int((sw + cw) / 2), int((sh + ch) / 2)))
+                    img = img.resize((ow, oh), Image.Resampling.BILINEAR)
                 frames.append(np.asarray(img, dtype=np.float32))
         except Exception:  # noqa: BLE001 - unreadable media: no busyness signal
             frames = []
@@ -832,7 +868,9 @@ class Studio3DTimeline:
     def _busyness(self, set_name: str, r: tuple[float, float, float, float]) -> float:
         """0..1: edge energy inside the normalised rect, the worst moment of the clip (faces, people, text and
         objects are busy; walls, sky and empty desk space are calm)."""
-        samples = self._bg_sample(set_name)
+        samples = list(self._bg_sample(set_name) or [])
+        if f"{set_name}#2" in self.video_bgs:
+            samples += list(self._bg_sample(f"{set_name}#2") or [])
         if not samples:
             return 0.0
         worst = 0.0
@@ -853,7 +891,10 @@ class Studio3DTimeline:
         """(x0, y0, x1, y1, weight): faces grow into the whole person below them (detectors often catch only the
         face or the upper body), people reach down to the bottom of the frame."""
         out: list[tuple[float, float, float, float, float]] = []
-        for (x0, y0, x1, y1) in self._subject_boxes(set_name):
+        boxes = list(self._subject_boxes(set_name))
+        if f"{set_name}#2" in self.video_bgs:  # the scene's second shot must stay clear too
+            boxes += self._subject_boxes(f"{set_name}#2")
+        for (x0, y0, x1, y1) in boxes:
             w = x1 - x0
             if w < 0.35 and (y1 - y0) < 0.4:  # a face (or a small person): add the body column
                 out.append((max(0.0, x0 - 0.9 * w), max(0.0, y0 - 0.25 * w), min(1.0, x1 + 0.9 * w), 1.0, 4.0))

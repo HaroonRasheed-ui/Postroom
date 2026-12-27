@@ -1211,6 +1211,7 @@ class VideoWorker:
                 production_plan=plan,
                 voiceover_enabled=voiceover_enabled,
                 subtitle_language=sub_lang,
+                footage_source=str(settings.get("footage_source") or "stock"),
             )
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")

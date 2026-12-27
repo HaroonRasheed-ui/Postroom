@@ -99,6 +99,9 @@ class CreateVideoJobPayload(BaseModel):
     model: str
     generation_mode: str  # "text_to_video" | "image_to_video" | "talking_avatar"
     prompt: str = Field(default="", max_length=10000)
+    # Free realistic videos: "auto" (the client's own clips when they uploaded any, plus stock), "stock",
+    # "mine" (only their clips) or "mix" (their clip, then a stock shot, in every scene).
+    footage_source: str = "auto"
     duration: int | None = Field(default=None, ge=1, le=120)
     resolution: str | None = None
     aspect_ratio: str = "16:9"
@@ -1061,6 +1064,99 @@ def list_jobs(request: Request):
     return {"ok": True, "jobs": payload}
 
 
+def _resolve_footage_source(company_id: int, requested: str) -> str:
+    from video_engine.client_footage import list_clips
+
+    req = (requested or "auto").lower()
+    has_clips = bool(list_clips(company_id))
+    if req in ("mine", "mix"):
+        return req if has_clips else "stock"
+    if req == "stock":
+        return "stock"
+    return "mix" if has_clips else "stock"
+
+
+# ------------------------------------------------------------------ the client's own footage (realistic videos)
+
+def _public_clip(c: dict[str, Any]) -> dict[str, Any]:
+    return {k: c.get(k) for k in ("id", "label", "duration", "width", "height", "size", "uploaded_at")}
+
+
+@router.get("/footage")
+def list_footage(request: Request):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    from video_engine.client_footage import MAX_CLIPS, list_clips
+
+    return {"ok": True, "clips": [_public_clip(c) for c in list_clips(company_id)], "max_clips": MAX_CLIPS}
+
+
+@router.post("/footage")
+async def upload_footage(request: Request):
+    """Upload one or more clips (multipart field ``files``). Each is checked with ffprobe; bad ones are reported
+    and skipped, the rest are kept."""
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    import tempfile
+
+    from starlette.concurrency import run_in_threadpool
+
+    from video_engine.client_footage import MAX_CLIP_BYTES, FootageError, list_clips, save_clip
+
+    form = await request.form()
+    uploads = [f for f in form.getlist("files") if hasattr(f, "read")]
+    if not uploads:
+        return JSONResponse({"ok": False, "message": "Choose at least one video clip."}, status_code=400)
+    saved, errors = [], []
+    for up in uploads:
+        name = str(getattr(up, "filename", "") or "clip.mp4")
+        tmp = Path(tempfile.mkstemp(suffix=Path(name).suffix or ".mp4")[1])
+        try:
+            size = 0
+            with tmp.open("wb") as fh:
+                while chunk := await up.read(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_CLIP_BYTES:
+                        raise FootageError("Each clip must be under 200 MB.")
+                    fh.write(chunk)
+            clip = await run_in_threadpool(save_clip, company_id, name, tmp)
+            saved.append(_public_clip(clip))
+        except FootageError as exc:
+            errors.append({"file": name, "message": str(exc)})
+        finally:
+            tmp.unlink(missing_ok=True)
+    return {"ok": bool(saved), "saved": saved, "errors": errors,
+            "clips": [_public_clip(c) for c in list_clips(company_id)],
+            "message": (f"{len(saved)} clip(s) added." if saved else "No clip could be added.")}
+
+
+@router.delete("/footage/{clip_id}")
+def delete_footage(request: Request, clip_id: str):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    from video_engine.client_footage import delete_clip, list_clips
+
+    if not delete_clip(company_id, clip_id):
+        return JSONResponse({"ok": False, "message": "Clip not found."}, status_code=404)
+    return {"ok": True, "clips": [_public_clip(c) for c in list_clips(company_id)]}
+
+
+@router.get("/footage/{clip_id}/file")
+def footage_file(request: Request, clip_id: str):
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    from video_engine.client_footage import list_clips
+
+    for c in list_clips(company_id):
+        if c.get("id") == clip_id:
+            return FileResponse(c["path"])
+    return JSONResponse({"ok": False, "message": "Clip not found."}, status_code=404)
+
+
 def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVideoJobPayload) -> JSONResponse:
     """Queue a $0 video for the free engine (realistic footage, 2D or 3D character)."""
     company = db.get_company(company_id)
@@ -1104,6 +1200,7 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         "target_platform": norm_platform,
         "captions_in_picture": sub_lang != "none",
         "requested_style": body.generation_mode if body.generation_mode == "talking_avatar" else body.video_mode,
+        "footage_source": _resolve_footage_source(company_id, body.footage_source) if style == "realistic" else "stock",
     }
     try:
         job, estimate, created = jobs.create_video_job(

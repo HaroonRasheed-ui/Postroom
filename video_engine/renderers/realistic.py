@@ -95,9 +95,9 @@ def library_images(aspect: str = "") -> list[Path]:
 
 def find_footage(query: str, aspect: str, *, image_prompt: str = "", skip: set[str] | None = None,
                  min_seconds: float = 4.0, allow_ai: bool = True) -> Footage | None:
-    """Real footage first (Pixabay - one retry on rate limits - then ``assets/footage``), then a free AI still
+    """Real footage first (Pexels, then Pixabay - one retry on rate limits - then ``assets/footage``), then a free AI still
     (Cloudflare) when ``allow_ai``. None if no source works."""
-    for fn in (ai_clients.search_pixabay_video,):
+    for fn in (ai_clients.search_pexels_video, ai_clients.search_pixabay_video):
         hit = None
         for attempt in range(2):
             try:
@@ -161,56 +161,160 @@ def stock_queries(plan: Any, chat: ChatFn | None = None) -> list[list[str]]:
     return out
 
 
-def realistic_visuals(plan: Any, aspect_ratio: str, work: Path) -> tuple[list[Footage], dict[str, Path]]:
-    """Per scene: tag-matched stock footage (every query), else a free FLUX still, else a library photo.
-    Returns (footage per scene, ``set_name -> file``). Cached in ``work/visuals.json`` / ``queries.json``."""
+SECOND_SHOT_SECONDS = 4.2  # scenes at least this long (estimated) get a second shot: a cut every ~2-3 s
+
+
+def _est_seconds(beat: Any) -> float:
+    return len(str(getattr(beat, "say", "") or "").split()) / 2.5
+
+
+def _client_shot(clips: list[Path], n: int) -> tuple[Path, float]:
+    """Clip number ``n`` of the client's clips in their order; once all are used, the same clips again from a
+    later start point, so a repeat never shows the exact same seconds."""
+    clip = clips[n % len(clips)]
+    rounds = n // len(clips)
+    start = 0.0
+    if rounds:
+        try:
+            from video_engine.client_footage import probe
+
+            dur = float(probe(clip)["duration"])
+        except Exception:  # noqa: BLE001 - unknown length: start from the top
+            dur = 0.0
+        if dur > 4.0:
+            start = round((rounds * 2.7) % max(0.5, dur - 3.0), 2)
+    return clip, start
+
+
+def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_source: str = "stock",
+                      company_id: int | None = None) -> tuple[list[Footage], dict[str, Path]]:
+    """Per scene: one or two shots (a second shot for scenes over ~4 s, so the picture cuts every 2-3 seconds
+    like an edited ad). ``footage_source``:
+
+    * "stock" - tag-matched stock video (Pexels, Pixabay, then hand-downloaded clips), else a free AI still,
+      else a library photo;
+    * "mine"  - the client's own uploaded clips, in their upload order;
+    * "mix"   - the client's clip first in each scene, a matching stock clip as the second shot.
+
+    Returns (main footage per scene, ``set_name -> file``; second shots are ``"<set_name>#2"``). Clip start
+    points are kept in ``work/visuals.json`` (see :func:`clip_starts`)."""
     vis_file = work / "visuals.json"
     cached = json.loads(vis_file.read_text(encoding="utf-8")) if vis_file.is_file() else {}
+    source = (footage_source or "stock").lower()
+    mine: list[Path] = []
+    if source in ("mine", "mix") and company_id is not None:
+        from video_engine.client_footage import clip_paths
+
+        mine = clip_paths(company_id)
+        if not mine:
+            logger.info("No client clips uploaded for company %s: using stock footage", company_id)
+            source = "stock"
     used: set[str] = set()
     footage: list[Footage] = []
     backdrops: dict[str, Path] = {}
     library = library_images(aspect_ratio)
     q_file = work / "queries.json"
     queries: list[list[str]] | None = None
-    if any(f"scene{i}" not in cached for i in range(len(plan.beats))):
-        if q_file.is_file():
-            queries = json.loads(q_file.read_text(encoding="utf-8"))
-        else:
-            queries = stock_queries(plan)
-            q_file.write_text(json.dumps(queries, indent=1), encoding="utf-8")
-        logger.info("Stock queries: %s", queries)
+    mine_n = 0
+
+    def _store(key: str, f: Footage, start: float = 0.0) -> None:
+        cached[key] = {"path": str(f.path), "kind": f.kind, "source": f.source, "credit": f.credit, "uid": f.key(),
+                       "start": start}
+        vis_file.write_text(json.dumps(cached, indent=1), encoding="utf-8")
+
+    def _cached(key: str) -> Footage | None:
+        c = cached.get(key)
+        if c and Path(c["path"]).is_file():
+            return Footage(Path(c["path"]), c["kind"], c["source"], c["credit"], uid=c.get("uid", ""))
+        return None
+
+    def _queries() -> list[list[str]]:
+        nonlocal queries
+        if queries is None:
+            if q_file.is_file():
+                queries = json.loads(q_file.read_text(encoding="utf-8"))
+            else:
+                queries = stock_queries(plan)
+                q_file.write_text(json.dumps(queries, indent=1), encoding="utf-8")
+            logger.info("Stock queries: %s", queries)
+        return queries
+
+    def _stock(i: int, desc: str, *, videos_only: bool) -> Footage | None:
+        qs = _queries()
+        qlist = qs[i] if i < len(qs) else [search_terms(desc, max_words=3), "business office"]
+        for q in qlist:  # real footage for every query first; only then a free AI still for niche scenes
+            f = find_footage(q, aspect_ratio, skip=used, allow_ai=False)
+            if f is not None:
+                return f
+        if videos_only:
+            return None
+        try:
+            return ai_clients.cloudflare_image(f"Photorealistic cinematic film still, {desc}. Modern office, "
+                                               "natural light, real people at work. No text, no logos, no watermark.",
+                                               aspect_ratio)
+        except Exception as exc:  # noqa: BLE001 - fall through to the photo library
+            logger.warning("Cloudflare still failed for scene %d: %s", i, ai_clients.safe_error(exc))
+        return None
+
+    def _mine_footage() -> tuple[Footage, float]:
+        nonlocal mine_n
+        clip, start = _client_shot(mine, mine_n)
+        mine_n += 1
+        return Footage(clip, "video", "client", "", uid=f"client:{clip.stem}:{start}"), start
+
     for i, b in enumerate(plan.beats):
         key = f"scene{i}"
-        if key in cached and Path(cached[key]["path"]).is_file():
-            c = cached[key]
-            f = Footage(Path(c["path"]), c["kind"], c["source"], c["credit"], uid=c.get("uid", ""))
-        else:
-            desc = b.visual or b.say
-            f = None
-            qs = queries[i] if queries and i < len(queries) else [search_terms(desc, max_words=3), "business office"]
-            for q in qs:  # real footage for every query first; only then a free AI still for niche scenes
-                f = find_footage(q, aspect_ratio, skip=used, allow_ai=False)
-                if f is not None:
-                    break
-            if f is None:
-                try:
-                    f = ai_clients.cloudflare_image(f"Photorealistic cinematic film still, {desc}. Saudi Arabia, modern "
-                                                    "Riyadh setting, natural light. No text, no logos, no watermark.",
-                                                    aspect_ratio)
-                except Exception as exc:  # noqa: BLE001 - fall through to the photo library
-                    logger.warning("Cloudflare still failed for scene %d: %s", i, ai_clients.safe_error(exc))
+        desc = b.visual or b.say
+        f = _cached(key)
+        if f is None:
+            start = 0.0
+            if source in ("mine", "mix"):
+                f, start = _mine_footage()
+            else:
+                f = _stock(i, desc, videos_only=False)
             if f is None and library:
                 f = Footage(library[i % len(library)], "image", "library", "")
             if f is None:
-                raise FreeVideoError("No visual source: add a free PIXABAY_API_KEY (or Cloudflare keys) to .env, "
-                                     "or put clips in assets/footage / photos in assets/scenes.")
-            cached[key] = {"path": str(f.path), "kind": f.kind, "source": f.source, "credit": f.credit, "uid": f.key()}
-            vis_file.write_text(json.dumps(cached, indent=1), encoding="utf-8")
+                raise FreeVideoError("No visual source: add a free PEXELS_API_KEY or PIXABAY_API_KEY (or Cloudflare "
+                                     "keys) to .env, upload your own clips, or put clips in assets/footage.")
+            _store(key, f, start)
+        elif source in ("mine", "mix"):
+            mine_n += 1
         used.add(f.key())
         footage.append(f)
         backdrops[key] = f.path
-    logger.info("Free scene visuals: %s", [f.source for f in footage])
+        # Second shot: only when the first is moving footage (a still stays one calm shot).
+        if f.kind != "video" or _est_seconds(b) < SECOND_SHOT_SECONDS:
+            continue
+        k2 = f"{key}#2"
+        f2 = _cached(k2)
+        if f2 is None:
+            start2 = 0.0
+            if source == "mine":
+                f2, start2 = _mine_footage()
+            else:
+                f2 = _stock(i, desc, videos_only=True)
+                if f2 is None and source == "mix":
+                    f2, start2 = _mine_footage()
+            if f2 is None or f2.key() == f.key():
+                continue
+            _store(k2, f2, start2)
+        elif source == "mine":
+            mine_n += 1
+        used.add(f2.key())
+        backdrops[k2] = f2.path
+    logger.info("Free scene visuals (%s): %s", source, [f.source for f in footage])
     return footage, backdrops
+
+
+def clip_starts(work: Path) -> dict[str, float]:
+    """``set_name -> seconds into the clip`` for shots that do not start at the beginning."""
+    vis_file = work / "visuals.json"
+    try:
+        data = json.loads(vis_file.read_text(encoding="utf-8")) if vis_file.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v.get("start") or 0.0) for k, v in data.items() if isinstance(v, dict) and v.get("start")}
 
 
 def credits_line(items: list[Footage]) -> str:
@@ -282,21 +386,57 @@ class ImageStream:
         pass
 
 
+_SIZE_CACHE: dict[str, tuple[int, int]] = {}
+
+
+def clip_size(clip: Path) -> tuple[int, int]:
+    """(width, height) of a clip's picture, rotation applied; (0, 0) when unknown."""
+    key = str(clip)
+    if key in _SIZE_CACHE:
+        return _SIZE_CACHE[key]
+    size = (0, 0)
+    try:
+        from video.composer import check_ffmpeg_available
+
+        _, ffprobe = check_ffmpeg_available()
+        out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height:stream_side_data=rotation", "-of", "json", str(clip)],
+                             capture_output=True, text=True, timeout=30, check=False)
+        st = (json.loads(out.stdout or "{}").get("streams") or [{}])[0]
+        w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+        rot = 0
+        for sd in st.get("side_data_list") or []:
+            rot = int(abs(float(sd.get("rotation") or 0)))
+        size = (h, w) if rot in (90, 270) else (w, h)
+    except Exception:  # noqa: BLE001 - unknown size: treated as "cover"
+        size = (0, 0)
+    _SIZE_CACHE[key] = size
+    return size
+
+
 class VideoStream:
     """Sequential FFmpeg decode of a clip (looped if shorter than the scene) + a gentle camera move."""
 
     def __init__(self, clip: Path, ffmpeg_exe: str, W: int, H: int, fps: int, t0: float, t1: float, index: int,
-                 overscan: float = 1.08) -> None:
+                 overscan: float = 1.08, start: float = 0.0) -> None:
         self.W, self.H = W, H
         self.sw = int(math.ceil(W * overscan / 2) * 2)
         self.sh = int(math.ceil(H * overscan / 2) * 2)
         self.kb = KenBurns(W, H, t0, t1, index, strength=0.5)
         dur = max(0.5, t1 - t0 + XFADE + 0.5)
+        from video_engine.framing import ffmpeg_fit_filter, fit_mode
+
+        cw, ch = clip_size(clip)
+        if fit_mode(cw, ch, W, H) == "fit":  # e.g. a portrait phone clip in a landscape video: no face-cutting crop
+            vf = ffmpeg_fit_filter(self.sw, self.sh, fps)
+        else:
+            vf = (f"scale={self.sw}:{self.sh}:force_original_aspect_ratio=increase:flags=bicubic,"
+                  f"crop={self.sw}:{self.sh},fps={fps},eq=saturation=1.05:contrast=1.03")
         self.proc: subprocess.Popen | None = subprocess.Popen(
-            [ffmpeg_exe, "-v", "error", "-threads", str(limits().ffmpeg_threads), "-stream_loop", "-1", "-i", str(clip),
+            [ffmpeg_exe, "-v", "error", "-threads", str(limits().ffmpeg_threads), "-stream_loop", "-1",
+             *(["-ss", f"{start:.2f}"] if start > 0 else []), "-i", str(clip),
              "-t", f"{dur:.2f}", "-an",
-             "-vf", f"scale={self.sw}:{self.sh}:force_original_aspect_ratio=increase:flags=bicubic,"
-                    f"crop={self.sw}:{self.sh},fps={fps},eq=saturation=1.05:contrast=1.03",
+             "-vf", vf,
              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.last: Image.Image | None = None
@@ -321,14 +461,51 @@ class VideoStream:
             self.proc = None
 
 
+class CutStream:
+    """Two shots in one scene: a hard cut with a very short dissolve (0.18 s) at ``t_cut``, like an editor's cut."""
+
+    def __init__(self, a: Any, b: Any, t_cut: float, blend: float = 0.18) -> None:
+        self.a, self.b, self.t_cut, self.blend = a, b, t_cut, blend
+
+    def get(self, t: float) -> Image.Image | None:
+        if t < self.t_cut:
+            return self.a.get(t)
+        if t < self.t_cut + self.blend:
+            fa, fb = self.a.get(t), self.b.get(t)
+            if fa is None or fb is None:
+                return fb or fa
+            return Image.blend(fa, fb, (t - self.t_cut) / self.blend)
+        if self.a is not None:
+            self.a.close()
+            self.a = None  # type: ignore[assignment]
+        return self.b.get(t)
+
+    def close(self) -> None:
+        for s in (self.a, self.b):
+            if s is not None:
+                s.close()
+
+
 def realistic_opener(tl: Any, ffmpeg_exe: str) -> Opener:
-    """Per scene: footage (VideoStream) or a still (ImageStream); None = the timeline's own gradient."""
+    """Per scene: footage (VideoStream, two shots with a cut when the scene has a second clip) or a still
+    (ImageStream); None = the timeline's own gradient."""
+    starts: dict[str, float] = getattr(tl, "bg_starts", {}) or {}
+
     def open_beat(bi: int) -> BgStream | None:
         st = tl.beats[bi]
         name = st.beat.set_name
         clip = tl.video_bgs.get(name)
         if clip is not None:
-            return VideoStream(clip, ffmpeg_exe, tl.W, tl.H, tl.fps, st.t0, st.t1, bi)
+            second = tl.video_bgs.get(f"{name}#2")
+            dur = st.t1 - st.t0
+            if second is not None and dur >= 3.4:
+                t_cut = st.t0 + dur * 0.5
+                a = VideoStream(clip, ffmpeg_exe, tl.W, tl.H, tl.fps, st.t0, t_cut, bi, start=starts.get(name, 0.0))
+                b = VideoStream(second, ffmpeg_exe, tl.W, tl.H, tl.fps, t_cut, st.t1, bi + 1,
+                                start=starts.get(f"{name}#2", 0.0))
+                # The second clip's decoder only advances once it is read, so it starts at its own beginning.
+                return CutStream(a, b, t_cut)
+            return VideoStream(clip, ffmpeg_exe, tl.W, tl.H, tl.fps, st.t0, st.t1, bi, start=starts.get(name, 0.0))
         path = tl._backdrops.get(name)
         if path is not None:
             return ImageStream(Path(path), tl.W, tl.H, st.t0, st.t1, bi)
@@ -344,7 +521,7 @@ def realistic_feeder(tl: Any, ffmpeg_exe: str) -> SceneFeeder:
 
 
 __all__ = [
-    "ImageStream", "KenBurns", "VideoStream", "XFADE", "credits_line", "find_footage", "ken_burns_params",
+    "CutStream", "ImageStream", "KenBurns", "VideoStream", "XFADE", "clip_starts", "credits_line", "find_footage", "ken_burns_params",
     "library_images", "local_footage", "realistic_feeder", "realistic_opener", "realistic_visuals", "search_terms",
     "stock_queries",
 ]

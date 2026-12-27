@@ -29,7 +29,7 @@ USER_AGENT = "Postroom/1.0 (video composer)"
 
 # Keys by purpose (all free tiers). Values are never exposed by this module.
 REQUIRED_KEYS = ("GEMINI_API_KEY",)  # script + voice
-OPTIONAL_KEYS = ("PIXABAY_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")
+OPTIONAL_KEYS = ("PEXELS_API_KEY", "PIXABAY_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")
 PAID_KEYS = ("OPENAI_API_KEY", "FAL_KEY")
 
 # 8 GB RAM, no GPU: one video at a time, two frame-render threads, two FFmpeg threads.

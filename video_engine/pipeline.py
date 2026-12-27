@@ -109,6 +109,7 @@ def render_scene_video(
     production_plan: Any = None,
     voiceover_enabled: bool = True,
     subtitle_language: str | None = None,
+    footage_source: str = "stock",
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -251,7 +252,8 @@ def render_scene_video(
             from video_engine import ai_clients as _aic
 
             _aic.set_business_context(" ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer")))
-            footage, backdrops = realistic_visuals(plan, aspect_ratio, work)
+            footage, backdrops = realistic_visuals(plan, aspect_ratio, work, footage_source=footage_source,
+                                                   company_id=(company or {}).get("id"))
         except FreeVideoError as exc:
             if strict_style:
                 raise FreeVideoError(
@@ -297,6 +299,10 @@ def render_scene_video(
         tl = build_scene_timeline(plan=plan, words=words, loudness=loudness, audio_seconds=voice_seconds,
                                   company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
                                   target_seconds=float(seconds), show_captions=show_captions and bool(words))
+        if style == "realistic":
+            from video_engine.renderers.realistic import clip_starts
+
+            tl.bg_starts = clip_starts(work)
         feeder = make_feeder(style, tl, character=character or voice_gender, ffmpeg_exe=compositor.ffmpeg_exe(),
                              print_seconds=PRINT_SECONDS)
         write_timeline_json(tl, output_path.with_name(f"{output_path.stem}_timeline.json"))
