@@ -27,6 +27,7 @@ const TONE = {
   approvals: "bg-[rgba(99,102,241,0.12)] text-[#4338ca]",
   content: "bg-[#e7f6ee] text-[#0f7a4d]",
   access: "bg-[rgba(244,63,94,0.12)] text-[#be123c]",
+  credits: "bg-[rgba(245,158,11,0.14)] text-[#a16207]",
   other: "bg-[rgba(100,116,139,0.14)] text-[#475569]",
 };
 
@@ -59,6 +60,7 @@ export default function NotificationsPopover({ buttonClass }) {
         items: (d.notifications || []).map((n) => ({ ...n, label: n.title, group: n.kind === "license" ? "licenses" : "other" })),
         approvals: (d.approvals || []).filter((a) => a.status === "pending"),
         access: (d.data_access || []).filter((a) => a.status === "pending"),
+        changes: (d.change_requests || []).filter((a) => a.status === "pending"),
       });
     }
   }, [staff]);
@@ -106,7 +108,12 @@ export default function NotificationsPopover({ buttonClass }) {
     setBusy(`${kind}${id}`);
     setMsg(null);
     try {
-      const url = kind === "post" ? `/api/approvals/${id}/decide` : `/api/data-access/${id}/decide`;
+      const url =
+        kind === "post"
+          ? `/api/approvals/${id}/decide`
+          : kind === "change"
+            ? `/api/change-requests/${id}/decide`
+            : `/api/data-access/${id}/decide`;
       const { resp, data: d, ok } = await apiPost(url, { approve, note: "" });
       setMsg({
         ok,
@@ -115,7 +122,9 @@ export default function NotificationsPopover({ buttonClass }) {
             ? approve
               ? d.status === "published" ? "Approved and published." : "Approved."
               : "Rejected."
-            : approve ? "Access allowed for 24 hours." : "Access denied."
+            : kind === "change"
+              ? approve ? "Change approved and saved." : "Change declined."
+              : approve ? "Access allowed for 24 hours." : "Access denied."
           : apiError(resp, d, "That didn't work."),
       });
       await Promise.all([loadList(), loadCount()]);
@@ -169,7 +178,8 @@ export default function NotificationsPopover({ buttonClass }) {
   function Details({ n }) {
     const c = n.context || {};
     const lic = c.license || {};
-    const pr = c.plan_request;
+    const pr = n.group === "credits" ? null : c.plan_request;
+    const crq = n.group === "credits" ? c.credit_request : null;
     return (
       <div className="mt-2 ml-5 grid gap-2 rounded-[12px] border border-line bg-surface p-3 text-[0.8125rem]">
         {staff ? (
@@ -198,7 +208,47 @@ export default function NotificationsPopover({ buttonClass }) {
                   <span className="text-ink">{pr.tier_label} · {pr.period_label}</span>
                 </>
               )}
+              {c.credits && !c.credits.exempt && (
+                <>
+                  <span className="text-muted">AI credits</span>
+                  <span className="text-ink tabular-nums">
+                    {c.credits.available} left{c.credits.plan_allowance ? ` · plan gives ${c.credits.plan_allowance}/month` : ""}
+                  </span>
+                </>
+              )}
+              {crq && (
+                <>
+                  <span className="text-muted">Asks for</span>
+                  <span className="text-ink">{crq.amount} credits{crq.note ? ` · ${crq.note}` : ""}</span>
+                </>
+              )}
             </div>
+            {crq && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type="number"
+                  min={1}
+                  defaultValue={crq.amount}
+                  id={`crq-amt-${n.id}`}
+                  aria-label="Credits to give"
+                  className="w-24 rounded-[9px] border border-line-strong bg-surface px-2 py-1.5"
+                />
+                <button type="button" disabled={busy === `crq${n.id}`}
+                  onClick={() => {
+                    const amt = Number(document.getElementById(`crq-amt-${n.id}`)?.value || crq.amount);
+                    adminAction(`crq${n.id}`, `/api/admin/credit-requests/${crq.id}/decide`, { approve: true, amount: amt },
+                      `${amt} credits added for ${n.company_name}.`);
+                  }}
+                  className="gold-fill border rounded-[9px] px-3 py-1.5 font-semibold">
+                  Give credits
+                </button>
+                <button type="button" disabled={busy === `crq${n.id}`}
+                  onClick={() => adminAction(`crq${n.id}`, `/api/admin/credit-requests/${crq.id}/decide`, { approve: false }, "Request declined.")}
+                  className="rounded-[9px] border border-line-strong bg-surface px-3 py-1.5 font-semibold text-ink">
+                  Decline
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2 pt-1">
               {c.approval_status === "pending_approval" && !pr && (
                 <button type="button" disabled={busy === `acc${n.id}`}
@@ -240,8 +290,9 @@ export default function NotificationsPopover({ buttonClass }) {
   const items = data?.items || [];
   const approvals = data?.approvals || [];
   const access = data?.access || [];
+  const changes = data?.changes || [];
   const unreadIds = items.filter((n) => !Number(n.is_read)).map((n) => n.id);
-  const empty = data && !items.length && !approvals.length && !access.length;
+  const empty = data && !items.length && !approvals.length && !access.length && !changes.length;
 
   return (
     <div ref={wrapRef} className="relative">
@@ -353,6 +404,37 @@ export default function NotificationsPopover({ buttonClass }) {
                       <button type="button" disabled={busy === `access${r.id}`} onClick={() => decide("access", r.id, false)}
                         className="rounded-[9px] border border-line-strong bg-surface px-3 py-1.5 text-[0.8125rem] font-semibold text-ink">
                         Deny
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
+
+            {changes.length > 0 && (
+              <section className="px-3 pt-3">
+                <p className="m-0 px-1 mb-2 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-muted">Account changes to approve</p>
+                {changes.map((r) => (
+                  <div key={`c${r.id}`} className="mb-2 rounded-[14px] border border-line bg-surface p-3 grid gap-2">
+                    <p className="m-0 text-[0.8125rem] text-ink">
+                      <strong>{r.admin_name}</strong> wants to change:
+                    </p>
+                    <ul className="m-0 pl-4 text-[0.8125rem] text-ink">
+                      {(r.changes || []).map((ch) => (
+                        <li key={ch.field}>
+                          {ch.label} → <strong>{String(ch.value || "(empty)")}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="m-0 text-[0.75rem] text-muted">Nothing changes until you approve.</p>
+                    <div className="flex gap-2">
+                      <button type="button" disabled={busy === `change${r.id}`} onClick={() => decide("change", r.id, true)}
+                        className="gold-fill border rounded-[9px] px-3 py-1.5 text-[0.8125rem] font-semibold flex-1">
+                        Approve change
+                      </button>
+                      <button type="button" disabled={busy === `change${r.id}`} onClick={() => decide("change", r.id, false)}
+                        className="rounded-[9px] border border-line-strong bg-surface px-3 py-1.5 text-[0.8125rem] font-semibold text-ink">
+                        Decline
                       </button>
                     </div>
                   </div>

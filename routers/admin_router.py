@@ -156,6 +156,7 @@ class AdminPackagePayload(BaseModel):
     allow_free_generation: bool = True
     allow_paid_ai: bool = False
     is_active: bool = True
+    monthly_credits: int | None = None  # AI credits granted every month on this plan
 
 
 def _enrich_user(c: dict[str, Any]) -> dict[str, Any]:
@@ -289,7 +290,20 @@ def admin_update_user(
         if existing and int(existing["id"]) != int(company_id):
             raise HTTPException(status_code=409, detail="Username is already taken.")
         updates["username"] = str(updates["username"]).strip().lower()
-    after = db.admin_update_company_fields(company_id, updates)
+    # Confidential account details (login username, contact number) of a client change only after the client
+    # approves: the admin's edit becomes a request the client answers from the bell.
+    from services import credits as _credits
+
+    pending_change = None
+    if not int(before.get("is_admin") or 0) and int(company_id) != int(admin["id"]):
+        conf = {k: updates.pop(k) for k in list(updates) if k in _credits.CONFIDENTIAL_FIELDS
+                and str(updates[k] or "") != str(before.get(k) or "")}
+        for k in [k for k in list(updates) if k in _credits.CONFIDENTIAL_FIELDS]:
+            updates.pop(k)  # unchanged confidential values: nothing to do
+        if conf:
+            pending_change = _credits.request_change(company_id=int(company_id), admin=admin, changes=conf,
+                                                     reason="Account update by your admin")
+    after = db.admin_update_company_fields(company_id, updates) if updates else before
     if "brand_colors" in updates or "company_name" in updates:
         try:
             bk = db.get_brand_kit(company_id) or {}
@@ -308,7 +322,11 @@ def admin_update_user(
         after=updates,
         ip_address=_client_ip(request),
     )
-    return {"user": _enrich_user(after or before)}
+    out: dict[str, Any] = {"user": _enrich_user(after or before)}
+    if pending_change:
+        out["pending_change_request"] = pending_change
+        out["message"] = "Saved. Username / contact number changes were sent to the client for approval."
+    return out
 
 
 class AdminSetCompanyPasswordPayload(BaseModel):
@@ -350,6 +368,14 @@ def admin_set_company_password(
         after={"generated_temporary": bool(payload.generate_temporary or not payload.new_password.strip())},
         ip_address=_client_ip(request),
     )
+    try:
+        from services import governance as _gov
+
+        _gov.notify_client(int(company_id), "security", "Your password was reset by your admin",
+                           "Your admin set a new password for your account. If you didn't ask for this, contact them.",
+                           link="/settings", ref_type="security")
+    except Exception:
+        pass
     return {
         "ok": True,
         "message": f"Password updated for {before.get('email')}.",
@@ -492,6 +518,12 @@ def admin_assign_or_renew_subscription(
         after={"package_id": payload.package_id, "expires_at": sub.get("expires_at"), "note": payload.note.strip()},
         ip_address=_client_ip(request),
     )
+    try:
+        from services import credits
+
+        credits.apply_plan(int(company_id), actor_id=int(admin["id"]))
+    except Exception:
+        pass
     return {"subscription": get_subscription_summary(company_id)}
 
 
@@ -685,6 +717,13 @@ def admin_impersonate_company(company_id: int, request: Request, admin: dict[str
     target = db.get_company(company_id)
     if not target:
         raise HTTPException(status_code=404, detail="Company not found.")
+    # Working on a client's behalf opens their confidential data: the client must have granted access.
+    if not int(target.get("is_admin") or 0) and not bool(int(target.get("is_internal") or 0)):
+        from services import governance as _gov
+
+        if not _gov.data_access_state(int(company_id)).get("granted"):
+            raise HTTPException(status_code=403, detail="Ask the client for access first (Control Center › Clients › "
+                                                        "Request access). You can work as the client once they approve.")
     request.session["impersonator_id"] = int(admin["id"])
     request.session["impersonator_email"] = str(admin.get("email") or "")
     request.session["company_id"] = int(company_id)

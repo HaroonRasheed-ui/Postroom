@@ -29,6 +29,7 @@ REQUIRED = [
     "video_assets", "social_connections", "video_publications", "publications", "platform_apps", "admin_notifications", "admin_audit_logs",
     "usage_events", "brand_kits", "content_items", "plan_requests", "content_approvals",
     "client_notifications", "data_access_requests", "two_factor", "license_reminders",
+    "credit_wallets", "credit_ledger", "credit_holds", "credit_requests", "client_change_requests", "platform_settings",
 ]
 
 
@@ -47,7 +48,7 @@ def main() -> int:
         try:
             rev = conn.execute("SELECT version_num FROM alembic_version").fetchone()
             print(f"[ok] Alembic revision: {rev[0] if rev else 'none'}")
-            if not rev or not str(rev[0]).startswith("0009"):
+            if not rev or not str(rev[0]).startswith("0010"):
                 print("     Run: alembic upgrade head")
                 ok = False
         except Exception as exc:  # noqa: BLE001

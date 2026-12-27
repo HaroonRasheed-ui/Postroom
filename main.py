@@ -138,6 +138,9 @@ app.include_router(admin_router)
 from routers.governance_router import router as governance_router  # noqa: E402
 
 app.include_router(governance_router)
+from routers.credits_router import router as credits_router  # noqa: E402
+
+app.include_router(credits_router)
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),

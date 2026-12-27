@@ -1044,6 +1044,7 @@ def create_or_update_package(
     allow_paid_ai: bool = False,
     is_active: bool = True,
     package_id: int | None = None,
+    monthly_credits: int | None = None,
 ) -> dict[str, Any]:
     now = _now()
     clean_code = code.strip().lower()
@@ -1060,6 +1061,8 @@ def create_or_update_package(
                 (clean_code, name.strip(), int(max_platforms), int(duration_days), 1 if allow_free_generation else 0, 1 if allow_paid_ai else 0, 1 if is_active else 0, now, now),
             )
             pid = int(cur.lastrowid)
+        if monthly_credits is not None:
+            conn.execute("UPDATE packages SET monthly_credits = ? WHERE id = ?", (max(0, int(monthly_credits)), pid))
     pkg = get_package(pid)
     if not pkg:
         raise RuntimeError("Package save failed")
@@ -1067,7 +1070,7 @@ def create_or_update_package(
 
 
 def get_latest_subscription(company_id: int) -> dict[str, Any] | None:
-    top_sql = "SELECT TOP (1) s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC"
+    top_sql = "SELECT TOP (1) s.*, p.code AS package_code, p.name AS package_name, p.max_platforms, p.duration_days, p.allow_free_generation, p.allow_paid_ai, p.monthly_credits FROM subscriptions s JOIN packages p ON s.package_id = p.id WHERE s.company_id = ? ORDER BY s.id DESC"
     with session() as conn:
         row = conn.execute(top_sql, (int(company_id),)).fetchone()
     return dict(row) if row else None

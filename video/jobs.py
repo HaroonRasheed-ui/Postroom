@@ -184,6 +184,15 @@ def create_video_job(
             ),
         )
         job_id = int(cur.lastrowid)
+        if provider in ("fal", "openai_video") and estimate.estimated_total_usd > 0:
+            # Reserve the client's AI credits in the same transaction: no credits, no job.
+            from services import credits
+
+            try:
+                credits.hold_for_job(conn, company_id=int(company_id), job_id=job_id,
+                                     cost_usd=float(estimate.estimated_total_usd))
+            except credits.InsufficientCredits as exc:
+                raise CompanyQuotaError(str(exc)) from exc
         row = conn.execute("SELECT * FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
     job = _row_to_job(row)
     if job is None:
@@ -642,6 +651,7 @@ def mark_completed(
             row = conn.execute("SELECT status FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
     if committed_completed:
         _persist_completed_video_to_storage(job_id)
+        _settle_credits(job_id)
         return STATUS_COMPLETED
     status = str(row["status"]) if row is not None else STATUS_FAILED
     if status == STATUS_CANCEL_REQUESTED:
@@ -778,6 +788,7 @@ def mark_failed_or_retry(
             """,
             (STATUS_FAILED, error_code, error_message[:500], now_iso, job_id),
         )
+    _settle_credits(job_id)
     return STATUS_FAILED
 
 
@@ -813,6 +824,8 @@ def request_cancel(job_id: int, company_id: int) -> dict[str, Any] | None:
                 (STATUS_CANCEL_REQUESTED, now, job_id),
             )
         updated = conn.execute("SELECT * FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+    if updated is not None and str(updated["status"]) == STATUS_CANCELLED:
+        _settle_credits(job_id)
     return _row_to_job(updated)
 
 
@@ -841,7 +854,19 @@ def mark_cancelled(job_id: int, reason: str = "Cancelled by user.") -> bool:
             """,
             (STATUS_CANCELLED, reason[:500], now, job_id, STATUS_COMPLETED),
         )
+    if cur.rowcount == 1:
+        _settle_credits(job_id)
     return cur.rowcount == 1
+
+
+def _settle_credits(job_id: int) -> None:
+    """Charge / return the job's held AI credits once it reached a final state."""
+    try:
+        from services import credits
+
+        credits.settle_job(int(job_id))
+    except Exception:
+        logger.warning("Could not settle credits for job %s (the sweep will retry).", job_id, exc_info=True)
 
 
 def recover_interrupted_jobs(stale_after_seconds: int = 300) -> dict[str, int]:

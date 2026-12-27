@@ -131,18 +131,16 @@ export default function AdminDashboardPage() {
     setSubModalUser(null);
   }
 
-  async function handleUpdatePackage(pkg) {
-    const days = pkg.duration_days;
-    const plats = window.prompt(`Max platforms for ${pkg.name}:`, String(pkg.max_platforms));
-    if (plats === null) return;
+  async function handleUpdatePackage(pkg, edits) {
     const { resp, data, ok } = await apiPatch(`/api/admin/packages/${pkg.id}`, {
       code: pkg.code,
       name: pkg.name,
-      max_platforms: Number(plats),
-      duration_days: Number(days),
+      max_platforms: Number(edits.max_platforms),
+      duration_days: Number(pkg.duration_days),
       allow_free_generation: Boolean(pkg.allow_free_generation),
-      allow_paid_ai: Boolean(pkg.allow_paid_ai),
+      allow_paid_ai: Boolean(edits.allow_paid_ai),
       is_active: Boolean(pkg.is_active),
+      monthly_credits: Number(edits.monthly_credits || 0),
     });
     if (!ok) {
       showFlash(apiError(resp, data, "Failed to update package."), "error");
@@ -634,13 +632,14 @@ export default function AdminDashboardPage() {
               <div className="text-sm text-muted">
                 Channels: <strong>{p.max_platforms}</strong> <span className="text-[11px]">(duration is chosen per client: Demo, Quarterly, Semi-annual or Annual)</span>
               </div>
+              <div className="text-sm text-muted">
+                AI credits every month: <strong>{Number(p.monthly_credits || 0)}</strong>
+              </div>
               <div className="text-xs text-muted">
-                Free Gen: {p.allow_free_generation ? "Yes" : "No"} &middot; Paid AI: {p.allow_paid_ai ? "Yes" : "No"}
+                Free styles: {p.allow_free_generation ? "Yes" : "No"} &middot; AI videos: {p.allow_paid_ai ? "Yes" : "No"}
               </div>
               {isSuperAdmin ? (
-                <button type="button" className={BTN_GHOST} onClick={() => handleUpdatePackage(p)}>
-                  Edit limits
-                </button>
+                <PackageEditor pkg={p} onSave={(edits) => handleUpdatePackage(p, edits)} />
               ) : (
                 <span className="text-[11px] text-muted">Master settings editable by Super Admin only.</span>
               )}
@@ -995,6 +994,48 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+/** Inline editor for one tier: channels, monthly AI credits and whether AI (paid) videos are allowed. */
+function PackageEditor({ pkg, onSave }) {
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({
+    max_platforms: String(pkg.max_platforms),
+    monthly_credits: String(pkg.monthly_credits || 0),
+    allow_paid_ai: Boolean(pkg.allow_paid_ai),
+  });
+  if (!open) {
+    return (
+      <button type="button" className={BTN_GHOST} onClick={() => setOpen(true)}>
+        Edit limits
+      </button>
+    );
+  }
+  return (
+    <div className="grid gap-2 text-sm">
+      <label>
+        Channels
+        <input type="number" min={1} max={10} value={f.max_platforms} onChange={(e) => setF({ ...f, max_platforms: e.target.value })} />
+      </label>
+      <label>
+        AI credits every month
+        <input type="number" min={0} value={f.monthly_credits} onChange={(e) => setF({ ...f, monthly_credits: e.target.value })} />
+      </label>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={f.allow_paid_ai} onChange={(e) => setF({ ...f, allow_paid_ai: e.target.checked })} />
+        Allow AI videos (spend credits)
+      </label>
+      <div className="flex gap-2">
+        <button type="button" className={BTN_PRIMARY} onClick={async () => { await onSave(f); setOpen(false); }}>
+          Save
+        </button>
+        <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
     </div>
   );
 }

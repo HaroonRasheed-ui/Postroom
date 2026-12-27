@@ -121,7 +121,17 @@ def my_notifications(request: Request):
         "unread": gov.unread_client_count(cid),
         "approvals": gov.list_content_approvals(company_id=cid),
         "data_access": gov.list_data_access_requests(cid),
+        "change_requests": _change_requests(cid),
     }
+
+
+def _change_requests(cid: int) -> list[dict[str, Any]]:
+    try:
+        from services import credits
+
+        return credits.list_change_requests(cid)
+    except Exception:
+        return []
 
 
 @router.get("/api/notifications/unread-count")
@@ -130,6 +140,7 @@ def my_unread_count(request: Request):
     if not cid:
         return {"ok": True, "unread": 0, "pending_approvals": 0}
     pending = len(gov.list_content_approvals(company_id=int(cid), status="pending"))
+    pending += len([r for r in _change_requests(int(cid)) if r.get("status") == "pending"])
     return {"ok": True, "unread": gov.unread_client_count(int(cid)), "pending_approvals": pending}
 
 
@@ -489,6 +500,10 @@ def _admin_event_meta(kind: str) -> dict[str, str]:
         return {"group": "content", "label": "Client decision", "link": "/admin#approvals"}
     if k.startswith("data_access"):
         return {"group": "access", "label": "Data access", "link": "/admin#clients"}
+    if k.startswith("credit") or k == "ai_budget":
+        return {"group": "credits", "label": "AI credits", "link": "/admin#credits"}
+    if k.startswith("change_"):
+        return {"group": "access", "label": "Account change", "link": "/admin#clients"}
     if k in ("plan_request",):
         return {"group": "approvals", "label": "Plan request", "link": "/admin#approvals"}
     if "regist" in k or "signup" in k:
@@ -502,6 +517,9 @@ def admin_inbox(request: Request, admin: dict[str, Any] = Depends(require_admin)
     # Context per client so the bell popup can show details and act in place (no page change).
     ctx: dict[int, dict[str, Any]] = {}
     pending_plans = {int(r["company_id"]): r for r in gov.list_plan_requests(status="pending")}
+    from services import credits
+
+    pending_credit = {int(r["company_id"]): r for r in credits.list_requests(status="pending")}
     for cid in {int(r["company_id"]) for r in rows}:
         c = db.get_company(cid) or {}
         lic = gov.license_summary(cid)
@@ -513,6 +531,11 @@ def admin_inbox(request: Request, admin: dict[str, Any] = Depends(require_admin)
             "plan_request": (
                 {"id": pr["id"], "tier_label": pr.get("tier_label"), "period_label": pr.get("period_label")} if pr else None
             ),
+            "credit_request": (
+                {"id": pending_credit[cid]["id"], "amount": pending_credit[cid]["amount"], "note": pending_credit[cid]["note"]}
+                if cid in pending_credit else None
+            ),
+            "credits": {k: v for k, v in credits.wallet(cid).items() if k in ("available", "plan_allowance", "exempt")},
         }
     items = [{**r, **_admin_event_meta(r.get("event_type")), "context": ctx.get(int(r["company_id"]), {})} for r in rows]
     return {"ok": True, "items": items, "unread": sum(1 for r in rows if not int(r.get("is_read") or 0)),
@@ -553,6 +576,9 @@ def admin_expiring(days: int = 30, admin: dict[str, Any] = Depends(require_admin
 
 @router.post("/api/admin/license-reminders/run")
 def admin_run_reminders(admin: dict[str, Any] = Depends(require_admin)):
+    from services import credits
     from services import license_reminders as rem
 
-    return rem.run_once()
+    out = rem.run_once()
+    out["credits"] = credits.sweep()
+    return out

@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
 import { UiIcon } from "./Icons";
 import NotificationsPopover from "./NotificationsPopover";
+import CreditsChip from "./CreditsChip";
 import Sidebar from "./Sidebar";
 
 // Route -> section mood (colours live in index.css under html[data-section]).
@@ -135,6 +136,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <CreditsChip buttonClass={TOPBAR_BTN} />
             <NotificationsPopover buttonClass={TOPBAR_BTN} />
             <button
               type="button"

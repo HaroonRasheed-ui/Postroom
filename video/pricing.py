@@ -261,12 +261,12 @@ class CostEstimate:
 
 
 def default_max_spend_usd() -> float:
-    raw = os.getenv("VIDEO_MAX_SPEND_USD", "1.00").strip()
+    raw = os.getenv("VIDEO_MAX_SPEND_USD", "5.00").strip()
     try:
         val = float(raw)
         return max(0.01, round(val, 4))
     except ValueError:
-        return 1.00
+        return 5.00
 
 
 def _load_pricing_overrides() -> dict[str, dict[str, float]]:

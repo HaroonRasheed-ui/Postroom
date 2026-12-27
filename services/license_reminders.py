@@ -258,7 +258,10 @@ async def reminder_loop(stop_event: Any) -> None:
         interval = max(0.25, float(os.getenv("LICENSE_REMINDER_INTERVAL_HOURS", "6") or 6)) * 3600
     except ValueError:
         interval = 6 * 3600
+    # Ticks every 15 minutes: AI credit settlement / monthly refills each tick, licence reminders every interval.
+    tick = min(900.0, interval)
     delay = 60.0
+    since_reminders = interval  # run reminders on the first tick
     while not stop_event.is_set():
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=delay)
@@ -266,7 +269,16 @@ async def reminder_loop(stop_event: Any) -> None:
         except asyncio.TimeoutError:
             pass
         try:
-            await run_in_threadpool(run_once)
+            from services import credits
+
+            await run_in_threadpool(credits.sweep)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("License reminder run failed: %s", exc)
-        delay = interval
+            logger.warning("Credits sweep failed: %s", exc)
+        since_reminders += delay
+        if since_reminders >= interval:
+            since_reminders = 0.0
+            try:
+                await run_in_threadpool(run_once)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("License reminder run failed: %s", exc)
+        delay = tick

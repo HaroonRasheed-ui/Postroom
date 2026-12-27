@@ -33,6 +33,28 @@ export function jobCreditsText(job) {
   return `Uses AI credits: estimate $${est.toFixed(2)}`;
 }
 
+/** Credits a provider cost is billed at (same rule as the server: cost x markup / credit price, rounded up). */
+export function creditsForUsd(usd, info) {
+  const u = Number(usd || 0);
+  if (!info || !info.enabled || u <= 0) return 0;
+  return Math.max(1, Math.ceil(Number((u * Number(info.markup || 2)) / Number(info.credit_usd || 0.1)).toFixed(6)));
+}
+
+/** Quality choices per paid style: cheaper to better, each with its model. Credits are worked out per length. */
+const QUALITY_OPTIONS = {
+  talking_avatar: [
+    { id: "fal-ai/kling-video/ai-avatar/v2/standard", title: "Budget", hint: "Lip sync and small gestures." },
+    { id: "fal-ai/bytedance/omnihuman/v2", title: "Recommended", hint: "Natural body language, moving background." },
+    { id: "minimax/h3-max/lip-sync/image-to-video", title: "Fastest", hint: "Ready in about a minute." },
+    { id: "fal-ai/kling-video/ai-avatar/v2/pro", title: "Best", hint: "Most realistic face and lips." },
+  ],
+  realistic: [
+    { id: "minimax/h3-max-turbo/text-to-video", title: "Budget", hint: "Dynamic scenes at the lowest cost." },
+    { id: "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", title: "Recommended", hint: "Cinematic people and camera moves." },
+    { id: "fal-ai/veo3.1/fast", title: "Premium", hint: "People speak on camera with lip sync." },
+  ],
+};
+
 /** Small badge that says up front whether a choice spends AI credits. */
 function CostPill({ paid }) {
   return (
@@ -204,6 +226,12 @@ export default function VideoWorkspace({
   const [costApproved, setCostApproved] = useState(false);
   const [estimateState, setEstimateState] = useState("loading");
   const [estimateMeta, setEstimateMeta] = useState("Checking the cost estimate…");
+  // Credits: rates per model, credit price, markup and this client's balance (from /api/video/capabilities).
+  const [creditInfo, setCreditInfo] = useState(null);
+  const creditRef = useRef(null);
+  const [needMoreCredits, setNeedMoreCredits] = useState(0);
+  const [estimateCredits, setEstimateCredits] = useState(0); // exact credits of the current estimate
+  const [creditAsk, setCreditAsk] = useState({ open: false, amount: "", note: "", msg: null, busy: false });
   const estimateSeqRef = useRef(0);
   const estimateTimerRef = useRef(null);
 
@@ -364,10 +392,12 @@ export default function VideoWorkspace({
       setEstimateState("loading");
       setEstimateMeta("Checking the cost estimate…");
 
-      const finish = (ok, text) => {
+      const finish = (ok, text, short = 0, exact = 0) => {
         if (seq !== estimateSeqRef.current) return;
         setEstimateState(ok ? "ok" : "error");
         setEstimateMeta(text);
+        setNeedMoreCredits(short);
+        setEstimateCredits(exact);
       };
 
       estimateTimerRef.current = setTimeout(async () => {
@@ -503,9 +533,32 @@ export default function VideoWorkspace({
               : !isPresenter && requested && Math.round(requested) !== dur
                 ? `a ${dur}-second AI clip at ${resLabel}, extended to ${Math.round(requested)} seconds`
                 : `${dur} seconds at ${resLabel}`;
+        const ci = creditRef.current;
+        if (ci && ci.enabled && !ci.exempt) {
+          const need = creditsForUsd(usdTotal, ci);
+          const have = Number(ci.available || 0);
+          if (need > have) {
+            finish(
+              false,
+              `This video needs about ${need} AI credits and you have ${have}. Pick a cheaper quality, a shorter length or a free style, or ask for more credits.`,
+              need - have,
+              need
+            );
+            return;
+          }
+          finish(
+            true,
+            `This video uses about ${need} AI credits, you have ${have} (${desc}, with voiceover, captions and music). Unused credits come back, and a failed video costs nothing.`,
+            0,
+            need
+          );
+          return;
+        }
         finish(
           true,
-          `Estimated cost: about $${usdTotal.toFixed(2)} (${desc}, plus voiceover, captions and music).`
+          `Estimated cost: about $${usdTotal.toFixed(2)} (${desc}, plus voiceover, captions and music).${
+            ci && ci.exempt ? " Admin account: no client credits are used." : ""
+          }`
         );
       }, delay);
     },
@@ -926,6 +979,8 @@ export default function VideoWorkspace({
       setOpenaiVideoReady(oaiR);
       setRealisticReady(realR);
       setPresenterReady(presR);
+      creditRef.current = data.credits || null;
+      setCreditInfo(data.credits || null);
 
       const voiceReady = Boolean(data.tts_providers?.local_tts?.available);
       setVoReady(voiceReady);
@@ -1952,6 +2007,53 @@ export default function VideoWorkspace({
               </div>
             )}
 
+            {costKind === "fal" && QUALITY_OPTIONS[selectedStyle] && (
+              <div className="mt-3 rounded-xl border border-line bg-surface p-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+                  <p className="m-0 text-[0.875rem] font-semibold">Quality and credits</p>
+                  {creditInfo && creditInfo.enabled && !creditInfo.exempt && (
+                    <span className="text-[0.8125rem] text-muted tabular-nums">You have {creditInfo.available} credits</span>
+                  )}
+                </div>
+                <div className="grid gap-2 grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Quality">
+                  {QUALITY_OPTIONS[selectedStyle]
+                    .filter((o) => !creditInfo || !creditInfo.usd_per_second || creditInfo.usd_per_second[o.id] !== undefined)
+                    .map((o) => {
+                      const secs = Number(resolvedDurationValue(durationSelect, customDuration) || 15);
+                      const rate = Number(creditInfo?.usd_per_second?.[o.id] || 0);
+                      const active = falModel === o.id;
+                      const cr = active && estimateCredits ? estimateCredits : creditsForUsd(rate * secs, creditInfo);
+                      const tooMuch =
+                        creditInfo && creditInfo.enabled && !creditInfo.exempt && cr > Number(creditInfo.available || 0);
+                      return (
+                        <button
+                          key={o.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setFalModel(o.id);
+                            if (o.id === VEO_DIALOGUE_MODEL && voiceover === "none" && voReady) setVoiceover("en");
+                            refreshEstimate({ modelId: o.id });
+                          }}
+                          className={`text-left flex flex-col gap-1 rounded-lg border p-3 transition-colors ${
+                            active
+                              ? "border-accent-strong bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent-strong)]"
+                              : "border-line bg-surface hover:border-line-strong"
+                          }`}
+                        >
+                          <strong className="text-[0.875rem]">{o.title}</strong>
+                          <span className={`text-[0.8125rem] font-semibold tabular-nums ${tooMuch ? "text-danger" : "text-ink-2"}`}>
+                            {cr ? (active && estimateCredits ? `≈ ${cr} credits` : `from ≈ ${cr} credits`) : "Credits shown below"}
+                          </span>
+                          <span className={HINT_CLS}>{o.hint}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
             <details className="group mt-3" open={selectedStyle === "glass_promo" || selectedStyle === "commercial_3d"}>
               <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
                 <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
@@ -2428,8 +2530,71 @@ export default function VideoWorkspace({
                   disabled={estimateState !== "ok"}
                   onChange={(e) => setCostApproved(e.target.checked)}
                 />
-                <span>I approve the estimated cost for this video.</span>
+                <span>I approve the credits for this video.</span>
               </label>
+              {needMoreCredits > 0 && (
+                <div className="mt-3 grid gap-2">
+                  {!creditAsk.open ? (
+                    <button
+                      type="button"
+                      className={`${BTN_GHOST} w-fit`}
+                      onClick={() =>
+                        setCreditAsk((c) => ({ ...c, open: true, amount: String(Math.max(needMoreCredits, 20)), msg: null }))
+                      }
+                    >
+                      Ask my admin for more credits
+                    </button>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-[8rem_1fr_auto] items-end">
+                      <label className="text-[0.8125rem]">
+                        Credits
+                        <input
+                          type="number"
+                          min={1}
+                          value={creditAsk.amount}
+                          onChange={(e) => setCreditAsk((c) => ({ ...c, amount: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-[0.8125rem]">
+                        Note (optional)
+                        <input
+                          type="text"
+                          value={creditAsk.note}
+                          placeholder="e.g. Eid campaign videos"
+                          onChange={(e) => setCreditAsk((c) => ({ ...c, note: e.target.value }))}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className={BTN_PRIMARY}
+                        disabled={creditAsk.busy}
+                        onClick={async () => {
+                          setCreditAsk((c) => ({ ...c, busy: true, msg: null }));
+                          const { resp, data: d, ok } = await apiPost("/api/me/credit-request", {
+                            amount: Number(creditAsk.amount || 0),
+                            note: creditAsk.note,
+                          });
+                          setCreditAsk((c) => ({
+                            ...c,
+                            busy: false,
+                            open: !ok,
+                            msg: ok
+                              ? { ok: true, text: "Request sent. You'll get a notification when your admin adds the credits." }
+                              : { ok: false, text: apiError(resp, d, "The request couldn't be sent.") },
+                          }));
+                        }}
+                      >
+                        Send request
+                      </button>
+                    </div>
+                  )}
+                  {creditAsk.msg && (
+                    <p className={`m-0 text-[0.8125rem] ${creditAsk.msg.ok ? "text-accent-text" : "text-danger"}`}>
+                      {creditAsk.msg.text}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
             <p
               className="m-0 mb-4 flex gap-2 items-center py-2.5 px-3 rounded-lg bg-accent-soft text-accent-text font-semibold text-[0.8125rem]"

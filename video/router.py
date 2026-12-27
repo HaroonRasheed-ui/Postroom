@@ -431,6 +431,32 @@ def video_studio_page(request: Request):
     return RedirectResponse("/create?platform=facebook_page", status_code=303)
 
 
+_QUALITY_MODELS = (
+    "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", "fal-ai/veo3.1/fast", "minimax/h3-max-turbo/text-to-video",
+    "minimax/h3-max/lip-sync/image-to-video", "fal-ai/bytedance/omnihuman/v2", "fal-ai/kling-video/ai-avatar/v2/standard",
+    "fal-ai/kling-video/ai-avatar/v2/pro", "fal-ai/ltx-video",
+)
+
+
+def _credits_payload(company_id: int) -> dict[str, Any]:
+    from services import credits as cr
+    from video.pricing import estimate_cost
+
+    rates: dict[str, float] = {}
+    for m in _QUALITY_MODELS:
+        try:
+            rates[m] = round(float(estimate_cost(m, duration_seconds=10.0).estimated_total_usd) / 10.0, 4)
+        except Exception:
+            continue
+    try:
+        s = cr.get_settings()
+        w = cr.wallet(int(company_id))
+    except Exception:
+        return {"enabled": False, "usd_per_second": rates}
+    return {"enabled": True, "usd_per_second": rates, "credit_usd": s["credit_usd"], "markup": s["markup"],
+            "available": w["available"], "exempt": w["exempt"], "plan_allowance": w["plan_allowance"]}
+
+
 def _plan_allows_paid_ai(company_id: int) -> bool:
     """Admins and plans with allow_paid_ai may order paid AI video; everyone else uses the free engine."""
     try:
@@ -500,6 +526,9 @@ def get_capabilities(request: Request):
         # False when this client's plan has no paid AI (Starter / Grow): the page then offers the free
         # versions of every style and explains which plan unlocks AI-credit videos.
         "plan_allows_paid_ai": _plan_allows_paid_ai(company_id),
+        # Credits: price per second of each paid model and the credit settings, so the page can show
+        # "about 21 credits" on every option; plus this client's balance.
+        "credits": _credits_payload(company_id),
         "modes": {
             "realistic": {
                 "available": True,

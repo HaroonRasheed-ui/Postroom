@@ -144,9 +144,18 @@ def set_license(*, company_id: int, package_id: int, billing_period: str, starts
             "actor_admin_id, note, created_at) VALUES (?, ?, 'license_set', NULL, ?, ?, ?, ?)",
             (sub_id, int(company_id), end.isoformat(timespec="seconds"), int(admin_id), f"{period}: {note}"[:500], now),
         )
+    credit_note = ""
+    try:
+        from services import credits
+
+        w = credits.apply_plan(int(company_id), actor_id=int(admin_id))
+        if w.get("plan_allowance"):
+            credit_note = f" Includes {w['plan_allowance']} AI credits" + ("." if period == "demo" else " every month.")
+    except Exception:
+        pass
     notify_client(
         company_id, "license", f"Your plan: {tier_label(pkg.get('code'))} · {BILLING_PERIODS[period]['label']}",
-        f"Active from {start.date().isoformat()} to {end.date().isoformat()}.", link="/profile#plan",
+        f"Active from {start.date().isoformat()} to {end.date().isoformat()}.{credit_note}", link="/profile#plan",
     )
     return license_summary(company_id)
 

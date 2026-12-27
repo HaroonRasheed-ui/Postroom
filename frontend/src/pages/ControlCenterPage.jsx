@@ -18,12 +18,14 @@ import {
 
 const AdminToolsPage = lazy(() => import("./AdminDashboardPage"));
 const AnalyticsPage = lazy(() => import("./SuperAdminDashboardPage"));
+const CreditsTab = lazy(() => import("./CreditsTab"));
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "dashboard" },
   { id: "clients", label: "Clients", icon: "users" },
   { id: "licenses", label: "Licenses", icon: "license" },
   { id: "approvals", label: "Approvals", icon: "check" },
+  { id: "credits", label: "Credits", icon: "sparkle" },
   { id: "analytics", label: "Analytics", icon: "sparkle", superOnly: true },
   { id: "tools", label: "Team & system", icon: "sliders" },
 ];
@@ -36,6 +38,41 @@ const PLATFORM_LABEL = {
   tiktok: "TikTok",
   twitter_x: "X",
 };
+
+/** Super admin: every integration at a glance (green ready, amber optional or limited, red broken). */
+function HealthPanel() {
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    apiGet("/api/admin/health", { cache: "no-store" }).then(({ data, ok }) => alive && ok && setD(data));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!d) return null;
+  const dot = { ok: "bg-[#10b981]", warn: "bg-[#f59e0b]", error: "bg-[#ef4444]" };
+  return (
+    <section className={`${PANEL_CLS} grid gap-3 content-start`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className={SECTION_TITLE_CLS}>System health</h2>
+        <span className="text-[0.8125rem] text-muted">
+          {d.summary.ok} ready · {d.summary.warn} limited · {d.summary.error} broken
+        </span>
+      </div>
+      <div className="grid grid-cols-2 max-[800px]:grid-cols-1 gap-x-5 gap-y-2">
+        {d.checks.map((c) => (
+          <div key={c.key} className="flex gap-2.5 items-start text-[0.8125rem]">
+            <span className={`mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 ${dot[c.state] || dot.warn}`} />
+            <span className="min-w-0">
+              <strong className="text-ink">{c.label}</strong>
+              <span className="block text-muted">{c.detail}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 /** Super admin: what paid AI video cost in the last 30 days, per client and per model. */
 function AiSpendPanel() {
@@ -289,7 +326,7 @@ function AccountPanel({ clientId, profile, onBanner, onChanged }) {
     try {
       const { resp, data, ok } = await fn();
       if (!ok || okMsg !== null) {
-        onBanner({ message: ok ? okMsg || data.message || "Done." : apiError(resp, data, "That didn't work."), kind: ok ? "ok" : "error" });
+        onBanner({ message: ok ? data.message || okMsg || "Done." : apiError(resp, data, "That didn't work."), kind: ok ? "ok" : "error" });
       }
       if (ok) onChanged?.();
       return ok ? data : null;
@@ -1125,6 +1162,7 @@ export default function ControlCenterPage() {
             </section>
           </div>
           {isSuperAdmin && <AiSpendPanel />}
+          {isSuperAdmin && <HealthPanel />}
         </div>
       )}
 
@@ -1229,6 +1267,12 @@ export default function ControlCenterPage() {
       )}
 
       {tab === "approvals" && <ApprovalsTab catalog={catalog} onBanner={setBanner} refreshAll={refreshAll} />}
+
+      {tab === "credits" && (
+        <Suspense fallback={<div className={SPINNER_CLS} />}>
+          <CreditsTab isSuper={isSuperAdmin} onBanner={setBanner} />
+        </Suspense>
+      )}
 
       {(tab === "analytics" || tab === "tools") && (
         <Suspense
