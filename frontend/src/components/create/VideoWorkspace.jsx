@@ -797,7 +797,16 @@ export default function VideoWorkspace({
     }
     if (job.status === "COMPLETED") {
       if (job.assets && job.assets.length) {
+        const smart = job.settings?.caption || "";
+        if (Array.isArray(job.settings?.caption_variants) && job.settings.caption_variants.length > 1) {
+          setCaptionVariants(job.settings.caption_variants);
+        }
         setPublishCaption((cur) => {
+          if (smart && (!cur.trim() || cur === lastAutoCaptionRef.current)) {
+            // Written from what the finished video says, for this platform.
+            lastAutoCaptionRef.current = smart;
+            return smart;
+          }
           if (!cur.trim()) {
             if (lastPlanRef.current?.platform_caption) {
               lastAutoCaptionRef.current = lastPlanRef.current.platform_caption;
@@ -888,8 +897,12 @@ export default function VideoWorkspace({
             const j = jData.job;
             setActiveJob(j);
             if (j.prompt) setPrompt(j.prompt);
-            const cap = j.settings?.caption || j.caption || j.prompt || "";
+            // The caption the worker wrote from the finished video (never the generation prompt).
+            const cap = j.settings?.caption || j.caption || "";
             if (cap) setPublishCaption(cap);
+            if (Array.isArray(j.settings?.caption_variants) && j.settings.caption_variants.length > 1) {
+              setCaptionVariants(j.settings.caption_variants);
+            }
             if (!TERMINAL_STATUSES.includes(j.status)) {
               startPolling(j.id);
             }
@@ -1084,6 +1097,8 @@ export default function VideoWorkspace({
         aspect_ratio: aspectRatio,
         duration: isCustomDurationInvalid() ? 15 : resolvedDurationValue() || 15,
         use_ai: false,
+        platform: selectedPlatformRef.current || selectedPlatform || "",
+        language,
       });
       if (!resp.ok || !data.ok) {
         return {
@@ -1850,6 +1865,14 @@ export default function VideoWorkspace({
             <p className={STEP_TITLE_CLS}>
               <span className={STEP_NUM_CLS}>2</span>Choose a style
             </p>
+            {freeMode && planAllowsPaid && (
+              <p className="m-0 mb-3 py-2.5 px-3 rounded-lg bg-accent-soft text-accent-text text-[0.8125rem]">
+                Free mode is on, so every style below is made by the built-in engine at no cost: stock footage,
+                a 3D presenter and 3D characters. AI models (real people, a lip-synced human presenter and modern 3D
+                animation, which use credits) appear here when your administrator turns free mode off
+                (VIDEO_FREE_MODE=0 with a fal.ai key).
+              </p>
+            )}
             <div className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-2.5" id="styleCards">
               <button
                 type="button"
@@ -2775,6 +2798,7 @@ export default function VideoWorkspace({
                       try {
                         const { ok, data } = await apiPost("/api/video/captions", {
                           prompt,
+                          job_id: activeJob?.status === "COMPLETED" ? activeJob.id : null,
                           platform: selectedPlatformRef.current || "facebook_page",
                           language,
                           script_plan: lastPlanRef.current?.script_plan || null,

@@ -15,6 +15,7 @@ in the video; API users are asked to credit it (``<name>_credits.txt``).
 
 from __future__ import annotations
 
+import threading
 import base64
 import hashlib
 import logging
@@ -105,6 +106,37 @@ def stem(word: str) -> str:
 
 
 OFF_TOPIC_TAGS = frozenset(stem(w) for w in OFF_TOPIC_TAGS)
+
+# Scenes that do not belong to a business unless it is in that field (an IT company once got doctors and lab
+# scientists from a query like "computer analysis"). Set per job with set_business_context().
+_FIELD_TAGS = {
+    "medical": ("doctor hospital nurse surgeon surgery medical medicine laboratory lab scientist science microscope "
+                "patient clinic dentist dental pharmacy pharmacist vaccine syringe chemistry chemical dna virus "
+                "covid xray ambulance", "health medic hospital clinic pharma doctor dental nurse care lab science biotech"),
+    "school": ("classroom student students pupil teacher school kids children", "school education academy tutor training"),
+    "industrial": ("factory welding welder construction excavator mining oil refinery", "construction factory industrial "
+                   "manufactur oil gas mining engineering contractor"),
+}
+_ctx = threading.local()
+
+
+def set_business_context(industry: str) -> None:
+    """Remember the client's business for this render thread: clips from unrelated fields are skipped."""
+    low = (industry or "").lower()
+    extra: set[str] = set()
+    for tags, allow in _FIELD_TAGS.values():
+        if not any(a in low for a in allow.split()):
+            extra |= {stem(w) for w in tags.split()}
+    _ctx.off_topic = frozenset(extra)
+    _ctx.industry = industry or ""
+
+
+def business_off_topic() -> frozenset[str]:
+    return getattr(_ctx, "off_topic", frozenset())
+
+
+def business_industry() -> str:
+    return getattr(_ctx, "industry", "")
 
 
 def query_words(text: str) -> set[str]:
@@ -201,7 +233,7 @@ def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, s
     scored = []
     for v in r.json().get("hits", []):
         tags = query_words(str(v.get("tags") or ""))
-        if (tags & OFF_TOPIC_TAGS) - want:
+        if (tags & (OFF_TOPIC_TAGS | business_off_topic())) - want:
             continue
         overlap = len(want & tags)
         if overlap >= need or not want or "tags" not in v:

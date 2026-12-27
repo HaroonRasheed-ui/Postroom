@@ -254,6 +254,30 @@ def resolve_company_transparent_logo(company_id: int | None, explicit_path: str 
     return str(prepare_transparent_logo(candidate, trans))
 
 
+def company_logo_path(company_id: int | None) -> str:
+    """This client's own logo as a transparent PNG: the uploaded brand asset, else the brand kit logo. Empty when
+    the client has none (never another tenant's)."""
+    if company_id is None:
+        return ""
+    p = resolve_company_transparent_logo(int(company_id))
+    if p:
+        return p
+    try:
+        import db
+
+        kit = db.get_brand_kit(int(company_id)) or {}
+        for key in ("logo_path", "logo_light_path", "logo_dark_path"):
+            raw = str(kit.get(key) or "").strip()
+            if not raw:
+                continue
+            cand = Path(raw) if Path(raw).is_file() else (_REPO_ROOT / raw)
+            if cand.is_file():
+                return resolve_company_transparent_logo(None, str(cand))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("brand kit logo lookup failed for %s: %s", company_id, exc)
+    return ""
+
+
 def make_watermark(
     logo_path: str | Path,
     dest: str | Path,

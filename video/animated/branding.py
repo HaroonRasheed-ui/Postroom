@@ -183,8 +183,22 @@ def resolve_animated_brand(
         accent=palette["accent"],
         text_color=palette["text"],
         muted_color=palette["muted"],
-        logo_path=brand.logo_path if brand.logo_available else None,
+        logo_path=(brand.logo_path if brand.logo_available else None) or _tenant_logo(company),
     )
+
+
+def _tenant_logo(company: dict[str, Any] | None) -> Path | None:
+    """The client's own uploaded logo (transparent PNG), never another tenant's. Unregistered brands used to get
+    no logo at all, so client videos showed none."""
+    if not company or not company.get("id"):
+        return None
+    try:
+        from video_engine.logo_system import company_logo_path
+
+        p = company_logo_path(int(company["id"]))
+        return Path(p) if p and Path(p).is_file() else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 _FONT_DIRS = (Path(r"C:\Windows\Fonts"), Path("/usr/share/fonts/truetype/dejavu"), Path("/usr/share/fonts/truetype"))

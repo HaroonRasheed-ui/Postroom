@@ -1260,7 +1260,7 @@ def build_overlay_ass(
         bx, by, bw, bh = hb.box
         s, e = 0.2, headline_end
         dx = -(bx + bw + 20) if side == "left" else (width - bx + 20)
-        sl = (int(dx), 380)
+        sl = (int(dx), 620)
         ev.append(_ass_panel(1, s, e, bx + 3, by + 5, bw, bh, hb.fs * 0.42, _BLACK, alpha=0xA8,
                              fade=(0, 260), slide_x=sl, blur=6))
         ev.append(_ass_panel(2, s, e, bx, by, bw, bh, hb.fs * 0.42, style.primary, alpha=0x08, fade=(0, 260), slide_x=sl))
@@ -1287,7 +1287,7 @@ def build_overlay_ass(
         fade = (0, 220)
         # Slide in from the nearest edge (left for LTR, right for Arabic), fade out.
         dx = int(width - bx + 20) if rtl else int(-(bx + bw + 20))
-        sl = (dx, 360)
+        sl = (dx, 600)
         ev.append(_ass_panel(1, st, en, bx + 2, by + 4, bw, bh, fs * 0.3, _BLACK, alpha=0xA8, fade=fade, blur=5, slide_x=sl))
         ev.append(_ass_panel(2, st, en, bx, by, bw, bh, fs * 0.3, _WHITE, alpha=0x0A, fade=fade, slide_x=sl))
         ev.append(_ass_panel(3, st, en, bar_x, by + py * 0.8, bar, bh - py * 1.6, bar / 2, style.accent, fade=fade, slide_x=sl))

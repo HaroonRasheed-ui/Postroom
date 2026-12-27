@@ -141,8 +141,12 @@ def stock_queries(plan: Any, chat: ChatFn | None = None) -> list[list[str]]:
     fallback = [[search_terms(b.visual or b.say, max_words=3), search_terms(b.visual or b.say, max_words=2),
                  "business office"] for b in plan.beats]
     lines = "\n".join(f"{i + 1}. shows: {b.visual or '-'} | narration: {b.say}" for i, b in enumerate(plan.beats))
+    industry = ai_clients.business_industry()
+    context = (f"The business is: {industry}. Every query must show this kind of business and its customers at "
+               "work (people, places and tools of THIS field); never hospitals, labs, doctors or scientists unless "
+               "the business itself is medical or scientific.\n" if industry else "")
     try:
-        raw = (chat or ai_clients.free_chat())(_QUERY_SYSTEM, f"Scenes:\n{lines}")
+        raw = (chat or ai_clients.free_chat())(_QUERY_SYSTEM, f"{context}Scenes:\n{lines}")
         m = re.search(r"\{.*\}", raw or "", re.DOTALL)
         scenes = json.loads(m.group(0)).get("scenes") if m else None
     except (FreeVideoError, ValueError, AttributeError) as exc:

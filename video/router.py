@@ -165,6 +165,7 @@ class CaptionVariantsPayload(BaseModel):
     platform: str = "facebook_page"
     language: str = "en"
     script_plan: dict[str, Any] | None = None
+    job_id: int | None = None  # a finished video: captions are written from what it actually says
 
 
 class RegenerateScenePayload(BaseModel):
@@ -183,6 +184,8 @@ class EstimateCostPayload(BaseModel):
 
 class PromptSuggestPayload(BaseModel):
     brief: str = ""
+    platform: str = ""
+    language: str = "en"
     generation_mode: str = "text_to_video"
     aspect_ratio: str = "16:9"
     duration: int = Field(default=5, ge=1, le=120)
@@ -909,25 +912,34 @@ def plan_video_content(request: Request, body: PlanVideoPayload):
 @router.post("/captions")
 def generate_video_captions(request: Request, body: CaptionVariantsPayload):
     from video.script_parser import detect_structured_script, parse_script
-    from video.social.caption_writer import generate_caption_variants
 
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
     company = db.get_company(company_id)
-    brand_kit = db.get_brand_kit(company_id)
     plan_obj = body.script_plan
     if plan_obj is None and detect_structured_script(body.prompt):
         plan_obj = parse_script(body.prompt, default_language=body.language or "en")
-    variants = generate_caption_variants(
-        plan=plan_obj,
-        brand_kit=brand_kit,
-        company=company,
-        platform=body.platform,
-        language=body.language,
-        fallback_description=body.prompt,
-    )
-    return {"ok": True, "variants": variants}
+    from video.social.smart_caption import build_caption_package
+
+    narration = ""
+    if body.job_id:
+        job = jobs.get_job_for_company(int(body.job_id), company_id)
+        if job is not None:
+            from video.storage import get_video_storage
+
+            jd = get_video_storage().job_dir(int(body.job_id))
+            for f in sorted(jd.glob("spoken_script_*.txt")) + [jd / "dialogue_script.txt"]:
+                if f.is_file() and f.read_text(encoding="utf-8", errors="ignore").strip():
+                    narration = f.read_text(encoding="utf-8", errors="ignore").strip()
+                    break
+    if not narration and isinstance(plan_obj, dict):
+        narration = " ".join(str(sc.get("voiceover") or "") for sc in plan_obj.get("scenes") or [])
+    elif not narration and plan_obj is not None and hasattr(plan_obj, "scenes"):
+        narration = " ".join(str(getattr(sc, "voiceover", "") or "") for sc in plan_obj.scenes)
+    pkg = build_caption_package(company=company, platform=body.platform, language=body.language,
+                                narration=narration, brief=body.prompt)
+    return {"ok": True, "variants": pkg["variants"][:3]}
 
 
 @router.post("/jobs/{job_id}/qa")
@@ -994,19 +1006,16 @@ def suggest_video_prompt(request: Request, body: PromptSuggestPayload):
     company = db.get_company(company_id)
     if company is None:
         return JSONResponse({"ok": False, "message": "Company not found."}, status_code=404)
+    # A real idea in plain words (popular format for the platform, about this business), not a technical prompt:
+    # the brand, culture and camera details are added by the video pipeline itself.
+    from video.prompt_helper import suggest_video_idea
+
     try:
-        result = build_video_prompt(
-            company,
-            brief=body.brief,
-            generation_mode=body.generation_mode,
-            aspect_ratio=body.aspect_ratio,
-            duration=body.duration,
-            use_ai=body.use_ai,
-            ai_provider=body.ai_provider,
-        )
+        idea = suggest_video_idea(company, platform=body.platform, duration=int(body.duration or 15),
+                                  language=body.language, brief=body.brief, style=body.generation_mode)
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse({"ok": False, "message": f"Could not draft prompt: {exc}"}, status_code=400)
-    return {"ok": True, **result}
+        return JSONResponse({"ok": False, "message": f"Could not suggest an idea: {exc}"}, status_code=400)
+    return {"ok": True, "prompt": idea, "idea": idea}
 
 
 @router.get("/source-images")

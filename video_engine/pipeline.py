@@ -248,6 +248,9 @@ def render_scene_video(
         from video_engine.renderers.realistic import realistic_visuals
 
         try:
+            from video_engine import ai_clients as _aic
+
+            _aic.set_business_context(" ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer")))
             footage, backdrops = realistic_visuals(plan, aspect_ratio, work)
         except FreeVideoError as exc:
             if strict_style:

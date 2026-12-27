@@ -276,7 +276,7 @@ def generate_caption_variants(
             ),
             (
                 "Benefit list",
-                f"How {brand_name} helps your team:\n- {p1}\n- {p2}\n- {p3}",
+                f"How {brand_name} helps your team:\n• {p1}\n• {p2}\n• {p3}",
             ),
         ]
         variants = [

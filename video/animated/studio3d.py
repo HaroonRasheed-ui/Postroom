@@ -941,9 +941,9 @@ class Studio3DTimeline:
         dur = max(0.8, st.t1 - st.t0)
         st.corner_in = min(0.25, dur * 0.15)
         n = len(chips)
-        first = st.corner_in + 0.45
-        slot = max(0.9, min(1.6, (dur - first - 0.7) / max(1, n))) if n else 0.0
-        st.chip_windows = [(first + k * slot, first + (k + 1) * slot - 0.12) for k in range(n)]
+        first = st.corner_in + 0.55
+        slot = max(1.2, min(1.9, (dur - first - 0.8) / max(1, n))) if n else 0.0
+        st.chip_windows = [(first + k * slot, first + (k + 1) * slot - 0.5) for k in range(n)]
         end = (st.chip_windows[-1][1] + 0.6) if n else st.corner_in + 2.4
         st.corner_out = max(st.corner_in + 1.2, min(end, dur - 0.45))
         if n:  # the last chip stays with the title until the block leaves
@@ -961,7 +961,8 @@ class Studio3DTimeline:
         navy = self.brand.bg_top
         accent = self.brand.accent
         if st.beat.kind == "cta":
-            card_w = int(W * 0.74) if self.portrait else (int(W * 0.50) if self.corner_overlays else max_w)
+            card_w = (int(W * 0.60) if self.corner_overlays else int(W * 0.74)) if self.portrait else (
+                int(W * 0.34) if self.corner_overlays else max_w)
             card = self._end_card(card_w)
             room = self._caption_top() - y + 14
             if card.height > room > 40:
@@ -1218,14 +1219,14 @@ class Studio3DTimeline:
             except OSError:
                 logo = None
         web = self.plan.website
-        f_web = self._font(unit * 0.034, "semibold")
+        f_web = self._font(unit * (0.027 if self.corner_overlays else 0.034), "semibold")
         if web:  # the website is never cut: the pill text shrinks until it fits
             while f_web.size > 12 and text_width(f_web, shape_for_pillow(web)) + f_web.size * 2.0 > inner:
                 f_web = self._font(f_web.size * 0.92, "semibold")
         f_cta, cta_lines = _fit_wrap(
             _title_case(self.plan.cta or self.plan.beats[-1].headline),
             lambda sz: self._font(sz, "display" if not self.arabic else "bold"),
-            unit * (0.054 if self.corner_overlays else 0.062),
+            unit * (0.042 if self.corner_overlays else 0.062),
             inner,
             3,
             min_scale=0.5,
@@ -1263,13 +1264,31 @@ class Studio3DTimeline:
         if not self.brand.logo_path:
             return None
         unit = min(self.W, self.H)
+        max_w, max_h = int(unit * 0.22), int(unit * 0.075)
+        logo = None
         try:
-            lp = _transparent_logo_path(self.brand.logo_path)
-            if lp is None:
+            # Same watermark as every other video: background removed, soft shadow / glow from the logo's own
+            # shape so it reads on light and dark shots, no box behind it.
+            import hashlib
+            import tempfile
+
+            from video_engine.logo_system import make_watermark
+
+            src = Path(self.brand.logo_path)
+            key = hashlib.sha1(f"{src}:{src.stat().st_mtime}:{max_w}x{max_h}".encode()).hexdigest()[:12]
+            wm = make_watermark(src, Path(tempfile.gettempdir()) / f"postroom_wm_{key}.png", max_w=max_w, max_h=max_h)
+            if wm and Path(wm).is_file():
+                logo = Image.open(wm).convert("RGBA")
+        except Exception:  # noqa: BLE001 - fall back to the plain transparent logo
+            logo = None
+        if logo is None:
+            try:
+                lp = _transparent_logo_path(self.brand.logo_path)
+                if lp is None:
+                    return None
+                logo = load_scaled_logo(lp, max_w, max_h)
+            except OSError:
                 return None
-            logo = load_scaled_logo(lp, int(unit * 0.28), int(unit * 0.085))
-        except OSError:
-            return None
         # Render transparent logo directly with NO opaque white rectangular box.
         pad = 14
         out = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), (0, 0, 0, 0))
@@ -1612,24 +1631,28 @@ class Studio3DTimeline:
         if p_in <= 0 or p_out >= 1:
             return frame
 
-        def _place(spr: Image.Image, x: int, y: int, t_in: float, t_out: float) -> None:
-            k_in = _ease_back(min(1.0, max(0.0, (lt - t_in) / 0.42)))
-            k_out = _ease(min(1.0, max(0.0, (lt - t_out) / 0.36)))
+        unit = min(W, H)
+
+        def _place(spr: Image.Image, x: int, y: int, t_in: float, t_out: float, k: int = 0) -> None:
+            # Clearly visible motion: glides all the way in from the frame edge (0.7 s, soft landing), floats
+            # gently while on screen, and glides all the way back out (0.5 s).
+            k_in = _ease(min(1.0, max(0.0, (lt - t_in) / 0.7)))
+            k_out = _ease(min(1.0, max(0.0, (lt - t_out) / 0.5)))
             if k_in <= 0 or k_out >= 1:
                 return
-            # Slides all the way in from (and back out to) the nearest frame edge.
-            travel = (W - x) if right else (x + spr.width)
-            alpha = min(1.0, k_in * 1.8) * (1.0 - k_out)
-            dx = int(sign * ((1.0 - min(1.0, k_in)) * travel * 0.55 + k_out * travel * 0.55))
+            travel = (W - x + 20) if right else (x + spr.width + 20)
+            alpha = min(1.0, k_in * 1.4) * (1.0 - k_out * 0.6)
+            dx = int(sign * ((1.0 - k_in) * travel + k_out * travel))
+            dy = int(math.sin((lt + k * 0.9) * 2.4) * unit * 0.0035) if k_in >= 1.0 and k_out <= 0 else 0
             sp = spr if alpha >= 0.999 else _fade(spr, alpha)
-            frame.alpha_composite(sp, _clip_xy(x + dx, y, sp, W, H))
+            _paste_partial(frame, sp, x + dx, y + dy)  # may be partly off-frame while sliding
 
         if st.headline_sprite is not None:
-            _place(st.headline_sprite, st.panel_xy[0], st.panel_xy[1], st.corner_in, st.corner_out)
+            _place(st.headline_sprite, st.panel_xy[0], st.panel_xy[1], st.corner_in, st.corner_out, 0)
         windows = getattr(st, "chip_windows", None) or []
         for k, (spr, (x, y)) in enumerate(zip(st.callout_sprites, st.callout_xy)):
             t_in, t_out = windows[k] if k < len(windows) else (st.corner_in + 0.16 * (k + 1), st.corner_out)
-            _place(spr, x, y, t_in, min(t_out, st.corner_out))
+            _place(spr, x, y, t_in, min(t_out, st.corner_out), k + 1)
         return frame
 
     def _draw_panel(self, frame: Image.Image, st: _BeatState, t: float, lt: float) -> Image.Image:
@@ -1708,6 +1731,17 @@ def _fade(img: Image.Image, a: float) -> Image.Image:
     alpha = out.getchannel("A").point(lambda v: int(v * a))
     out.putalpha(alpha)
     return out
+
+
+def _paste_partial(frame: Image.Image, spr: Image.Image, x: int, y: int) -> None:
+    """alpha_composite that allows the sprite to hang off the frame edge (needed for real slide-ins);
+    _clip_xy would pin it to the edge and kill the motion."""
+    W, H = frame.size
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + spr.width), min(H, y + spr.height)
+    if x1 <= x0 or y1 <= y0:
+        return
+    frame.alpha_composite(spr.crop((x0 - x, y0 - y, x1 - x, y1 - y)), (x0, y0))
 
 
 def _clip_xy(x: int, y: int, spr: Image.Image, W: int, H: int) -> tuple[int, int]:

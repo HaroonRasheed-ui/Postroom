@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import generate
@@ -108,3 +109,81 @@ def build_video_prompt(
         "applied_rules": applied_rules,
         "cultural_validation": report.to_dict(),
     }
+
+
+# ------------------------------------------------------------------------------------------- idea suggestions
+
+# Short-video formats that perform well right now, per platform (the model picks one that suits the business).
+_TREND_FORMATS: dict[str, tuple[str, ...]] = {
+    "linkedin": ("3 signs your business has outgrown its current tools", "Before vs after", "Myth vs fact",
+                 "One problem, one fix, one result", "What we see every week at our clients", "A quick client win"),
+    "instagram": ("POV: the moment it finally works", "Before vs after transformation", "3 quick tips in 15 seconds",
+                  "Things nobody tells you about", "Watch this if you still", "Day in the life"),
+    "tiktok": ("POV: the moment it finally works", "Stop doing this, do this instead", "3 quick tips",
+               "Things nobody tells you about", "Before vs after"),
+    "facebook": ("A quick client story", "Before vs after", "3 quick tips", "Ask the expert"),
+    "x": ("One bold fact and the fix", "Before vs after"),
+}
+
+
+def suggest_video_idea(company: dict[str, Any], *, platform: str = "", duration: int = 15, language: str = "en",
+                       brief: str = "", style: str = "realistic") -> str:
+    """A plain-language video idea for this business on this platform, in a currently popular format, with a
+    voiceover that fits the length. Never camera jargon, colour codes or generic office filler."""
+    import random
+    import re as _re
+
+    from video.social.smart_caption import platform_key
+
+    pk = platform_key(platform)
+    name = str(company.get("company_name") or "our company").strip()
+    what = str(company.get("what_they_do") or "").strip()
+    offer = str(company.get("offer") or "").strip()
+    audience = str(company.get("audience") or "").strip()
+    cta = str(company.get("cta") or "").strip() or (f"Visit {company.get('website')}" if company.get("website") else "Talk to us today")
+    words = max(12, int(duration * 2.3))
+    fmts = _TREND_FORMATS.get(pk, _TREND_FORMATS["linkedin"])
+    lang = {"ar": "Arabic", "ur": "Urdu"}.get((language or "en")[:2], "English")
+    system = (
+        "You are a social video strategist. Suggest ONE short video idea for this company that would do well on "
+        f"{pk} right now, using one of these popular formats: {', '.join(fmts)}. The idea must be about what the "
+        "company actually sells and the problems of its real customers (never unrelated scenes such as doctors, "
+        "labs or classrooms unless that is the business). Write in plain words for a business owner, as one short "
+        f"paragraph describing what we see, then a line 'Voiceover:' with about {words} words in {lang} that fits "
+        f"{duration} seconds, ending with the call to action. No colour codes, no camera or lens jargon, no hashtags. "
+        'Reply as JSON: {"idea": "..."}'
+    )
+    user = (f"Company: {name}\nWhat they do: {what}\nOffer: {offer}\nAudience: {audience}\nCall to action: {cta}\n"
+            f"Video length: {duration} seconds\nStyle: {style}\n" + (f"Owner's note: {brief}\n" if brief.strip() else ""))
+    try:
+        from video_engine import ai_clients
+
+        raw = ai_clients.free_chat()(system, user)
+        m = _re.search(r"\{.*\}", raw or "", _re.DOTALL)
+        idea = str((json.loads(m.group(0)) if m else {}).get("idea") or "").strip()
+        if idea and not _re.search(r"#[0-9a-fA-F]{6}", idea):
+            return idea
+    except Exception:  # noqa: BLE001 - no model: a solid template below
+        pass
+    # Template idea from the company's own services (rotates format so repeated clicks differ).
+    services = [s.strip() for s in _re.split(r",| and |\n", what) if 2 < len(s.strip()) < 60][:3] or [what or "our services"]
+    fmt = random.choice(fmts)
+    main = services[0]
+    if fmt.startswith("Before vs after") or "transformation" in fmt:
+        scene = (f"Before: a business owner struggling with slow, manual work and scattered information. After: the "
+                 f"same team working smoothly with {main} from {name}, clear dashboards and happy customers.")
+        vo = (f"Still running your business on manual work? With {name}, {main} brings everything into one "
+              f"place, so your team moves faster. {cta}.")
+    elif "3 " in fmt or "signs" in fmt:
+        scene = (f"Three quick moments that show a business has outgrown its tools, each solved by {name}: "
+                 + "; ".join(services) + ".")
+        vo = (f"Three signs you need {main}: work gets repeated, reports take days, teams wait on each other. "
+              f"{name} fixes all three. {cta}.")
+    else:
+        scene = (f"A real customer moment: a manager facing a daily problem that {main} solves, then the relief "
+                 f"when {name} makes it simple.")
+        vo = f"Every week we help teams like yours with {', '.join(services)}. {name} makes it simple. {cta}."
+    vo_words = vo.split()
+    if len(vo_words) > words + 6:
+        vo = " ".join(vo_words[: words + 4]).rstrip(",.") + f". {cta}."
+    return f"Video idea for {name}, in the popular \"{fmt}\" format. {scene}\nVoiceover: {vo}"

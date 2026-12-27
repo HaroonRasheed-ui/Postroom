@@ -2143,7 +2143,9 @@ class VideoWorker:
                 "- 'visual': at most 45 words for a photoreal text-to-video model: a concrete subject doing a "
                 "continuous physical action, one camera move (slow dolly-in, tracking shot, orbit or drone push), "
                 "the setting and the light. Avoid faces in close-up. No on-screen text, readable screens, logos "
-                "or watermarks. Respect every cultural and attire requirement stated in the brief.",
+                "or watermarks. Respect every cultural and attire requirement stated in the brief. Every shot must "
+                "show this company's own field and customers (its services, its kind of workplace and tools); never "
+                "hospitals, labs, doctors or scientists unless the company itself is medical or scientific.",
                 self._reel_brief(job, company),
                 max_tokens=120 + 110 * broll_count,
                 temperature=0.7,
@@ -2155,9 +2157,20 @@ class VideoWorker:
             ][:broll_count]
         except Exception as exc:  # noqa: BLE001
             logger.warning("Reel B-roll planner fell back to stock shot ideas for job %s: %s", job_id, exc)
+        services = [x.strip() for x in re.split(r",| and |\n", str((company or {}).get("what_they_do") or ""))
+                    if 2 < len(x.strip()) < 50]
+        k = 0
         while len(shots) < broll_count:
-            en_label, ar_label, visual = self._REEL_DEFAULT_BROLL[len(shots) % len(self._REEL_DEFAULT_BROLL)]
-            shots.append({"label": ar_label if lang == "ar" else en_label, "visual": visual})
+            if services:  # fallback shots about THIS company's services, not a generic office
+                svc = services[k % len(services)]
+                moves = ("slow dolly-in", "smooth tracking shot", "gentle orbit")
+                shots.append({"label": svc[:28], "visual": (
+                    f"A professional team working on {svc} in a modern workplace, hands on laptops and a large "
+                    f"monitor with abstract charts, colleagues collaborating, {moves[k % 3]}, soft daylight")})
+            else:
+                en_label, ar_label, visual = self._REEL_DEFAULT_BROLL[len(shots) % len(self._REEL_DEFAULT_BROLL)]
+                shots.append({"label": ar_label if lang == "ar" else en_label, "visual": visual})
+            k += 1
 
         from guidelines.brand_guidelines import resolve_brand_guidelines
 
@@ -2753,7 +2766,10 @@ class VideoWorker:
         beat = threading.Thread(target=_beat, name=f"job-{job_id}-heartbeat", daemon=True)
         beat.start()
         try:
-            return self._process_job(job)
+            status = self._process_job(job)
+            if status == jobs.STATUS_COMPLETED:
+                self._attach_caption(job)
+            return status
         except Exception as exc:  # noqa: BLE001 - last line of defence: a job error must not kill the worker
             logger.exception("Job %s crashed: %s", job_id, exc)
             try:
@@ -2767,6 +2783,39 @@ class VideoWorker:
                 return jobs.STATUS_FAILED
         finally:
             done.set()
+
+    def _attach_caption(self, job: dict[str, Any]) -> None:
+        """Write the post caption for a finished video from what it actually says (never the generation prompt):
+        the client's own caption from the brief wins, otherwise a platform-ready, content-aware caption."""
+        job_id = int(job["id"])
+        try:
+            from video.social.smart_caption import build_caption_package
+            from video_engine.caption_extractor import extract_explicit_caption
+
+            settings = job.get("settings") or {}
+            prompt = str(job.get("prompt") or "")
+            explicit = extract_explicit_caption(main_description=prompt)
+            if explicit.is_explicit and explicit.text.strip():
+                jobs.merge_job_settings(job_id, {"caption": explicit.text.strip(), "caption_source": "client",
+                                                 "caption_variants": [{"label": "Your caption", "caption": explicit.text.strip()}]})
+                return
+            jd = self.storage.job_dir(job_id)
+            narration = ""
+            for f in sorted(jd.glob("spoken_script_*.txt")) + [jd / "dialogue_script.txt"]:
+                if f.is_file():
+                    narration = f.read_text(encoding="utf-8", errors="ignore").strip()
+                    if narration:
+                        break
+            company = db.get_company(int(job["company_id"])) or {}
+            pkg = build_caption_package(
+                company=company, platform=str(settings.get("target_platform") or ""),
+                language=str(settings.get("voiceover_language") or settings.get("language") or "en"),
+                narration=narration, brief=prompt,
+            )
+            jobs.merge_job_settings(job_id, {"caption": pkg["caption"], "caption_variants": pkg["variants"],
+                                             "caption_source": pkg["source"]})
+        except Exception as exc:  # noqa: BLE001 - a missing caption must never fail a finished video
+            logger.warning("Caption for job %s could not be written: %s", job_id, exc)
 
     def _process_job(self, job: dict[str, Any]) -> str:
         if (
@@ -2968,6 +3017,12 @@ class VideoWorker:
             p = Path(str(company["logo_path"]))
             if p.is_file():
                 return p
+        if company and company.get("id"):
+            from video_engine.logo_system import company_logo_path
+
+            own = company_logo_path(int(company["id"]))  # the client's uploaded logo (brand asset / brand kit)
+            if own and Path(own).is_file():
+                return Path(own)
         brand = resolve_brand_guidelines(company)
         if brand.logo_available and brand.logo_path is not None:
             return brand.logo_path

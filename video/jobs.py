@@ -879,6 +879,21 @@ def mark_cancelled(job_id: int, reason: str = "Cancelled by user.") -> bool:
     return cur.rowcount == 1
 
 
+def merge_job_settings(job_id: int, updates: dict[str, Any]) -> None:
+    """Add / replace keys in a job's settings (e.g. the post caption written after the render)."""
+    with db.session() as conn:
+        row = conn.execute("SELECT settings_json FROM video_jobs WHERE id = ?", (int(job_id),)).fetchone()
+        if row is None:
+            return
+        try:
+            cur = json.loads(row[0] or "{}")
+        except ValueError:
+            cur = {}
+        cur.update(updates)
+        conn.execute("UPDATE video_jobs SET settings_json = ?, updated_at = ? WHERE id = ?",
+                     (json.dumps(cur, sort_keys=True), _now_iso(), int(job_id)))
+
+
 def _settle_credits(job_id: int) -> None:
     """Charge / return the job's held AI credits once it reached a final state."""
     try:
