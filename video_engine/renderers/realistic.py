@@ -161,11 +161,12 @@ def stock_queries(plan: Any, chat: ChatFn | None = None) -> list[list[str]]:
     return out
 
 
-SECOND_SHOT_SECONDS = 4.2  # scenes at least this long (estimated) get a second shot: a cut every ~2-3 s
+SECOND_SHOT_SECONDS = 3.4  # scenes at least this long (estimated) get a second shot: a cut every ~2-3 s
 
 
 def _est_seconds(beat: Any) -> float:
-    return len(str(getattr(beat, "say", "") or "").split()) / 2.5
+    # Voiceovers run at about 2.1 words a second (pauses included).
+    return len(str(getattr(beat, "say", "") or "").split()) / 2.1
 
 
 def _client_shot(clips: list[Path], n: int) -> tuple[Path, float]:

@@ -316,6 +316,7 @@ class _BeatState:
     corner_in: float = 0.0  # beat-local seconds when the block starts sliding in
     corner_out: float = 0.0  # beat-local seconds when it starts sliding out
     chip_windows: list[tuple[float, float]] = field(default_factory=list)  # beat-local (in, out) per chip
+    fx: list[str] = field(default_factory=list)  # entrance/exit style per sprite: headline first, then chips
 
 
 def _rounded(w: int, h: int, r: int, fill: tuple[int, ...], *, shadow: bool = True) -> Image.Image:
@@ -419,8 +420,11 @@ class Studio3DTimeline:
         bg_character: bool = False,
         target_seconds: float | None = None,
         show_captions: bool = True,
+        bg_starts: dict[str, float] | None = None,
     ) -> None:
         self.plan = plan
+        self.bg_starts: dict[str, float] = dict(bg_starts or {})  # set_name -> seconds into the clip
+        self._fx_n = 0
         # Burned-in word captions. False when the user turned subtitles OFF: nothing is drawn at the bottom.
         self.show_captions = bool(show_captions)
         # Scene videos (no presenter): titles and chips are small, sit in a corner away from faces and
@@ -955,6 +959,78 @@ class Studio3DTimeline:
                 best, best_score = c, score
         return best
 
+    FX_STYLES = ("slide", "pop", "wipe", "rise", "blur")
+
+    def _next_fx(self, n: int) -> list[str]:
+        """Entrance styles for one scene: the headline and each chip get different ones, and the set rotates
+        from scene to scene, so no two scenes animate the same way."""
+        base = self._fx_n
+        self._fx_n += 1
+        order = self.FX_STYLES
+        return [order[(base + k * 2) % len(order)] for k in range(n)]
+
+    _OCC_CACHE: dict[tuple, Any] = {}
+
+    def _scene_occupancy(self, st: _BeatState) -> Any:
+        """Occupancy grid of what this scene shows (both shots when it has two), or None."""
+        from video_engine.occupancy import combine, occupancy_map
+
+        name = st.beat.set_name
+        dur = max(0.8, st.t1 - st.t0)
+        a = self.video_bgs.get(name) or self._backdrops.get(name)
+        if not a:
+            return None
+        b = self.video_bgs.get(f"{name}#2")
+        key = (str(a), str(b), round(dur, 2), self.W, self.H, tuple(sorted(self.bg_starts.items())))
+        if key in Studio3DTimeline._OCC_CACHE:
+            return Studio3DTimeline._OCC_CACHE[key]
+        try:
+            half = dur * 0.5 if b is not None and dur >= 3.4 else dur
+            maps = [occupancy_map(a, start=self.bg_starts.get(name, 0.0), seconds=half + 0.4, W=self.W, H=self.H)]
+            if b is not None and dur >= 3.4:
+                maps.append(occupancy_map(b, start=self.bg_starts.get(f"{name}#2", 0.0), seconds=half + 0.2,
+                                          W=self.W, H=self.H))
+            grid = combine(maps)
+        except Exception:  # noqa: BLE001 - analysis is best effort; the slot search below still works
+            grid = None
+        Studio3DTimeline._OCC_CACHE[key] = grid
+        return grid
+
+    def _best_rect(self, st: _BeatState, bw: int, bh: int) -> tuple[int, int, bool] | None:
+        """(x, y, right_side) of the emptiest place for a bw x bh block in this scene: every position on a fine
+        grid (above the subtitles, clear of the logo) is scored by how occupied it is (detail, attention,
+        people), with a small pull towards the side edges. None when the scene could not be analysed."""
+        grid = self._scene_occupancy(st)
+        if grid is None:
+            return None
+        from video_engine.occupancy import rect_cost
+
+        W, H = self.W, self.H
+        unit = min(W, H)
+        mx = int(W * 0.03)
+        top_min = int(H * 0.04)
+        bottom_max = self._caption_top() - int(H * 0.02) if self.show_captions else int(H * 0.95)
+        logo = None
+        if self._logo is not None:
+            lx = W - self._logo.width - int(unit * 0.02) + 14
+            logo = (lx, 0, W, int(unit * 0.02) - 14 + self._logo.height + 8)
+        step_x, step_y = max(8, W // 64), max(8, H // 48)
+        best, best_cost = None, None
+        for y in range(top_min, max(top_min + 1, bottom_max - bh), step_y):
+            for x in range(mx, max(mx + 1, W - mx - bw), step_x):
+                if logo and x + bw > logo[0] and y < logo[3]:
+                    continue
+                r = (x / W, y / H, (x + bw) / W, (y + bh) / H)
+                cost = rect_cost(grid, r)
+                edge = min(x, W - (x + bw)) / (W / 2)  # 0 at a side edge, 1 in the middle
+                cost += 0.12 * edge
+                if best_cost is None or cost < best_cost:
+                    best, best_cost = (x, y), cost
+        if best is None:
+            return None
+        x, y = best
+        return x, y, (x + bw / 2) > W / 2
+
     def _layout_corner(self, st: _BeatState) -> None:
         """Small headline card + at most two chips in one corner block, placed away from faces / people."""
         W, H = self.W, self.H
@@ -990,10 +1066,17 @@ class Studio3DTimeline:
         # small and never stacks down over the shot.
         block_w = max([card.width - 28] + [c.width - 28 for c in chips])
         block_h = card.height - 28 + (max(c.height for c in chips) - 28 + gap if chips else 0)
-        corner = self._choose_corner(st, block_w, block_h)
-        x0, y0, x1, _ = self._corner_rect(corner, block_w, block_h)
-        right = self._is_right(corner)
+        found = self._best_rect(st, block_w, block_h)
+        if found is not None:
+            bx, by, right = found
+            corner = "rfree" if right else "lfree"
+            x0, y0, x1 = bx, by, bx + block_w
+        else:
+            corner = self._choose_corner(st, block_w, block_h)
+            x0, y0, x1, _ = self._corner_rect(corner, block_w, block_h)
+            right = self._is_right(corner)
         st.corner = corner
+        st.fx = self._next_fx(1 + len(chips))
         st.headline_sprite = card
         st.panel_xy = ((x1 - (card.width - 28)) - 14 if right else x0 - 14, y0 - 14)
         cy = y0 + card.height - 28 + gap
@@ -1329,7 +1412,7 @@ class Studio3DTimeline:
         if web:
             sh = shape_for_pillow(web)
             tx = x if not self.arabic else right_edge - int(text_width(f_web, sh))
-            d.text((tx, y + int(f_web.size * 0.2)), sh, font=f_web, fill=self.brand.accent)
+            d.text((tx, y + int(f_web.size * 0.2)), sh, font=f_web, fill=_readable_on_white(self.brand.accent))
         if logo is not None and self.arabic:
             card.alpha_composite(logo, (o + bw - pad - logo.width, o + (bh - logo.height) // 2))
         return card
@@ -1339,21 +1422,28 @@ class Studio3DTimeline:
         W, H = self.W, self.H
         card = self._end_strip(int(W * (0.66 if self.portrait else 0.32)))
         bw, bh = card.width - 28, card.height - 28
-        cands = ["rb", "lb", "lt", "rt"] if self.arabic else ["lb", "rb", "lt", "rt"]
-        obstacles = self._obstacles(st.beat.set_name)
-        best, best_score = cands[0], None
-        for k, c in enumerate(cands):
-            x0, y0, x1, y1 = self._corner_rect(c, bw, bh)
-            r = (x0 / W, y0 / H, x1 / W, y1 / H)
-            area = max(1e-6, (r[2] - r[0]) * (r[3] - r[1]))
-            hit = sum(wt * max(0.0, min(r[2], a1) - max(r[0], a0)) * max(0.0, min(r[3], b1) - max(r[1], b0)) / area
-                      for (a0, b0, a1, b1, wt) in obstacles)
-            score = hit * 3.0 + self._busyness(st.beat.set_name, r) * 1.6 + 0.03 * k
-            if best_score is None or score < best_score:
-                best, best_score = c, score
-        x0, y0, x1, _ = self._corner_rect(best, bw, bh)
-        right = self._is_right(best)
+        found = self._best_rect(st, bw, bh)
+        if found is not None:
+            x0, y0, right = found
+            x1 = x0 + bw
+            best = "rfree" if right else "lfree"
+        else:
+            cands = ["rb", "lb", "lt", "rt"] if self.arabic else ["lb", "rb", "lt", "rt"]
+            obstacles = self._obstacles(st.beat.set_name)
+            best, best_score = cands[0], None
+            for k, c in enumerate(cands):
+                x0, y0, x1, y1 = self._corner_rect(c, bw, bh)
+                r = (x0 / W, y0 / H, x1 / W, y1 / H)
+                area = max(1e-6, (r[2] - r[0]) * (r[3] - r[1]))
+                hit = sum(wt * max(0.0, min(r[2], a1) - max(r[0], a0)) * max(0.0, min(r[3], b1) - max(r[1], b0))
+                          / area for (a0, b0, a1, b1, wt) in obstacles)
+                score = hit * 3.0 + self._busyness(st.beat.set_name, r) * 1.6 + 0.03 * k
+                if best_score is None or score < best_score:
+                    best, best_score = c, score
+            x0, y0, x1, _ = self._corner_rect(best, bw, bh)
+            right = self._is_right(best)
         st.corner = best
+        st.fx = self._next_fx(1)
         st.panel_side = "right" if right else "left"
         st.headline_sprite = card
         st.panel_xy = ((x1 - bw) - 14 if right else x0 - 14, y0 - 14)
@@ -1790,19 +1880,58 @@ class Studio3DTimeline:
 
         unit = min(W, H)
 
+        fx = st.fx or ["slide"]
+
         def _place(spr: Image.Image, x: int, y: int, t_in: float, t_out: float, k: int = 0) -> None:
-            # Clearly visible motion: glides all the way in from the frame edge (0.7 s, soft landing), floats
-            # gently while on screen, and glides all the way back out (0.5 s).
-            k_in = _ease(min(1.0, max(0.0, (lt - t_in) / 0.7)))
-            k_out = _ease(min(1.0, max(0.0, (lt - t_out) / 0.5)))
-            if k_in <= 0 or k_out >= 1:
+            style = fx[k] if k < len(fx) else fx[-1]
+            d_in = 0.55 if style in ("pop", "blur") else 0.7
+            raw_in = min(1.0, max(0.0, (lt - t_in) / d_in))
+            raw_out = min(1.0, max(0.0, (lt - t_out) / 0.45))
+            if raw_in <= 0 or raw_out >= 1:
                 return
-            travel = (W - x + 20) if right else (x + spr.width + 20)
-            alpha = min(1.0, k_in * 1.4) * (1.0 - k_out * 0.6)
-            dx = int(sign * ((1.0 - k_in) * travel + k_out * travel))
-            dy = int(math.sin((lt + k * 0.9) * 2.4) * unit * 0.0035) if k_in >= 1.0 and k_out <= 0 else 0
-            sp = spr if alpha >= 0.999 else _fade(spr, alpha)
-            _paste_partial(frame, sp, x + dx, y + dy)  # may be partly off-frame while sliding
+            k_in, k_out = _ease(raw_in), _ease(raw_out)
+            settled = raw_in >= 1.0 and raw_out <= 0
+            bob = int(math.sin((lt + k * 0.9) * 2.4) * unit * 0.003) if settled else 0
+            sp, dx, dy = spr, 0, bob
+            if style == "slide":  # glides all the way in from the nearest frame edge, and back out
+                travel = (W - x + 20) if right else (x + spr.width + 20)
+                dx = int(sign * ((1.0 - k_in) * travel + k_out * travel))
+                alpha = min(1.0, k_in * 1.4) * (1.0 - k_out * 0.6)
+            elif style == "pop":  # springs up from 55 % with a little overshoot, shrinks away
+                sc = (0.55 + 0.45 * _ease_back(raw_in)) * (1.0 - 0.2 * k_out)
+                alpha = min(1.0, raw_in * 2.0) * (1.0 - k_out)
+                if abs(sc - 1.0) > 0.01:
+                    sp = spr.resize((max(1, int(spr.width * sc)), max(1, int(spr.height * sc))), Image.Resampling.BILINEAR)
+                    dx, dy = (spr.width - sp.width) // 2, (spr.height - sp.height) // 2 + bob
+            elif style == "wipe":  # revealed from the reading edge, then wiped away the same way
+                vis = k_in * (1.0 - k_out)
+                w = max(1, int(spr.width * vis))
+                if w < spr.width:
+                    if right:
+                        sp, dx = spr.crop((spr.width - w, 0, spr.width, spr.height)), spr.width - w
+                    else:
+                        sp = spr.crop((0, 0, w, spr.height))
+                dx += int(sign * (1.0 - k_in) * unit * 0.02)
+                alpha = min(1.0, k_in * 2.0)
+            elif style == "rise":  # floats up into place, drifts up and fades out
+                dy = int((1.0 - k_in) * unit * 0.06 - k_out * unit * 0.035) + bob
+                alpha = k_in * (1.0 - k_out)
+            else:  # "blur": comes into focus while settling from 108 %, goes soft as it leaves
+                from PIL import ImageFilter
+
+                sc = 1.0 + 0.08 * (1.0 - k_in)
+                rad = 7.0 * (1.0 - k_in) + 6.0 * k_out
+                sp = spr
+                if sc > 1.005:
+                    sp = spr.resize((int(spr.width * sc), int(spr.height * sc)), Image.Resampling.BILINEAR)
+                    dx, dy = (spr.width - sp.width) // 2, (spr.height - sp.height) // 2 + bob
+                if rad > 0.4:
+                    sp = sp.filter(ImageFilter.GaussianBlur(rad))
+                alpha = k_in * (1.0 - k_out)
+            if alpha <= 0.01:
+                return
+            sp = sp if alpha >= 0.999 else _fade(sp, alpha)
+            _paste_partial(frame, sp, x + dx, y + dy)  # may hang off the frame edge while sliding
 
         if st.headline_sprite is not None:
             _place(st.headline_sprite, st.panel_xy[0], st.panel_xy[1], st.corner_in, st.corner_out, 0)
@@ -1878,6 +2007,17 @@ class Studio3DTimeline:
             if st.beat.set_name not in self.video_bgs or self.pack is not None:
                 self._bg_for(st)
             self._text_scrim(st.panel_side)
+
+
+def _readable_on_white(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    """The brand colour, darkened until it reads on a white card (light brand colours vanish otherwise)."""
+    r, g, b = rgb[:3]
+    for _ in range(12):
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        if lum <= 110:
+            break
+        r, g, b = int(r * 0.85), int(g * 0.85), int(b * 0.85)
+    return (r, g, b)
 
 
 def _fade(img: Image.Image, a: float) -> Image.Image:

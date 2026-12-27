@@ -296,13 +296,15 @@ def render_scene_video(
     silent = work / "silent.mp4"
 
     def render(style: str) -> None:
-        tl = build_scene_timeline(plan=plan, words=words, loudness=loudness, audio_seconds=voice_seconds,
-                                  company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
-                                  target_seconds=float(seconds), show_captions=show_captions and bool(words))
+        starts: dict[str, float] = {}
         if style == "realistic":
             from video_engine.renderers.realistic import clip_starts
 
-            tl.bg_starts = clip_starts(work)
+            starts = clip_starts(work)
+        tl = build_scene_timeline(plan=plan, words=words, loudness=loudness, audio_seconds=voice_seconds,
+                                  company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
+                                  target_seconds=float(seconds), show_captions=show_captions and bool(words),
+                                  bg_starts=starts)
         feeder = make_feeder(style, tl, character=character or voice_gender, ffmpeg_exe=compositor.ffmpeg_exe(),
                              print_seconds=PRINT_SECONDS)
         write_timeline_json(tl, output_path.with_name(f"{output_path.stem}_timeline.json"))
