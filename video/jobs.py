@@ -15,6 +15,22 @@ from video.storage import ACTIVE_JOB_STATES, ASSET_DELETED, ASSET_READY, compute
 logger = logging.getLogger("postroom.video.jobs")
 
 STATUS_QUEUED = "QUEUED"
+
+# Worker fence: new jobs carry next_retry_at = 2099-01-01 + generation days. Workers of this generation (or newer)
+# treat that as "ready"; workers from before the fence existed only claim rows whose next_retry_at has passed, so a
+# forgotten old worker process can no longer pick up new jobs and render them with old code.
+_FENCE_BASE = datetime(2099, 1, 1, tzinfo=timezone.utc)
+
+
+def fence_ts(generation: int | None = None) -> str:
+    from video.version import WORKER_GENERATION
+
+    gen = WORKER_GENERATION if generation is None else int(generation)
+    return (_FENCE_BASE + timedelta(days=gen)).isoformat(timespec="seconds")
+
+
+def _fence_window() -> tuple[str, str]:
+    return _FENCE_BASE.isoformat(timespec="seconds"), fence_ts()
 STATUS_CLAIMED = "CLAIMED"
 STATUS_SUBMITTING = "SUBMITTING"
 STATUS_PROCESSING = "PROCESSING"
@@ -163,8 +179,8 @@ def create_video_job(
                 company_id, idempotency_key, provider, model, generation_mode,
                 prompt, settings_json, estimated_cost_usd, actual_cost_usd,
                 cost_approved, status, attempt_count, max_attempts,
-                created_at, updated_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?, ?, ?)
+                created_at, updated_at, expires_at, next_retry_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?, ?, ?, ?)
             """,
             (
                 company_id,
@@ -181,6 +197,7 @@ def create_video_job(
                 now,
                 now,
                 expires,
+                fence_ts(),
             ),
         )
         job_id = int(cur.lastrowid)
@@ -440,7 +457,8 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
                     WHERE (
                         (
                             status = ?
-                            AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                            AND (next_retry_at IS NULL OR next_retry_at <= ?
+                                 OR (next_retry_at >= ? AND next_retry_at <= ?))
                             AND NOT EXISTS (
                                 SELECT 1 FROM dbo.worker_control WITH (UPDLOCK, HOLDLOCK)
                                 WHERE id = 1 AND video_worker_paused = 1
@@ -460,6 +478,7 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
             (
                 STATUS_QUEUED,
                 now,
+                *_fence_window(),
                 STATUS_CANCEL_REQUESTED,
                 STATUS_CANCEL_REQUESTED,
                 STATUS_CANCEL_REQUESTED,
@@ -481,13 +500,14 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
             """
             SELECT id, status FROM video_jobs
             WHERE (
-                (? = 0 AND status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?))
+                (? = 0 AND status = ? AND (next_retry_at IS NULL OR next_retry_at <= ?
+                                           OR (next_retry_at >= ? AND next_retry_at <= ?)))
                 OR (status = ? AND worker_id IS NULL)
             )
             ORDER BY id ASC
             LIMIT 1
             """,
-            (1 if paused else 0, STATUS_QUEUED, now, STATUS_CANCEL_REQUESTED),
+            (1 if paused else 0, STATUS_QUEUED, now, *_fence_window(), STATUS_CANCEL_REQUESTED),
         ).fetchone()
         if row is None:
             conn.execute("COMMIT")

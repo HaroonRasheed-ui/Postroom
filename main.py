@@ -141,6 +141,60 @@ app.include_router(governance_router)
 from routers.credits_router import router as credits_router  # noqa: E402
 
 app.include_router(credits_router)
+
+
+class _SuspendedAccountGuard:
+    """Runs inside SessionMiddleware on every /api/ request: a suspended or rejected client (and its team members)
+    loses access immediately, including sessions opened before the suspension. Admins working as the client keep
+    access. Status is cached for 15 s per company."""
+
+    _cache: dict[int, tuple[float, bool]] = {}
+    _OPEN = ("/api/auth/", "/api/health", "/api/public/")
+
+    def __init__(self, app_: Any) -> None:
+        self.app = app_
+
+    @classmethod
+    def _blocked(cls, company_id: int) -> bool:
+        import time as _t
+
+        hit = cls._cache.get(company_id)
+        if hit and _t.monotonic() - hit[0] < 15:
+            return hit[1]
+        c = db.get_company(company_id) or {}
+        blocked = str(c.get("approval_status") or "") in ("suspended", "rejected") and not int(c.get("is_admin") or 0)
+        cls._cache[company_id] = (_t.monotonic(), blocked)
+        return blocked
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        path = scope.get("path") or ""
+        if scope.get("type") == "http" and path.startswith("/api/") and not path.startswith(self._OPEN):
+            sess = scope.get("session") or {}
+            cid = sess.get("company_id")
+            if cid is None and sess.get("user_id"):
+                try:
+                    u = db.get_user_by_id(int(sess["user_id"])) or {}
+                    cid = u.get("company_id")
+                except Exception:  # noqa: BLE001
+                    cid = None
+            if cid and not sess.get("impersonator_id"):
+                from starlette.concurrency import run_in_threadpool
+
+                try:
+                    blocked = await run_in_threadpool(self._blocked, int(cid))
+                except Exception:  # noqa: BLE001 - never lock everyone out on a lookup error
+                    blocked = False
+                if blocked:
+                    sess.clear()
+                    resp = JSONResponse({"ok": False, "code": "ACCOUNT_SUSPENDED",
+                                         "message": "This account is suspended. Contact your administrator."},
+                                        status_code=403)
+                    await resp(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_SuspendedAccountGuard)  # added before SessionMiddleware, so it runs inside it
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SESSION_SECRET", "").strip() or secrets.token_urlsafe(32),
@@ -474,6 +528,14 @@ def _company_id(request: Request) -> int | None:
     return int(value) if value else None
 
 
+def _is_platform_company_id(company_id: Any) -> bool:
+    try:
+        c = db.get_company(int(company_id)) if company_id else None
+    except (TypeError, ValueError):
+        return False
+    return bool(c) and (int(c.get("is_admin") or 0) == 1 or int(c.get("is_super_admin") or 0) == 1)
+
+
 def _actor_from_user_session(request: Request) -> dict | None:
     uid = request.session.get("user_id") if hasattr(request, "session") else None
     if not uid:
@@ -487,7 +549,8 @@ def _actor_from_user_session(request: Request) -> dict | None:
         "user_id": int(u["id"]),
         "email": u["email"],
         "company_name": u.get("name") or "Platform Super Admin",
-        "is_admin": 1 if role in ("company_admin", "super_admin") else 0,
+        # Platform admin only: a client company's own company_admin is not a platform administrator.
+        "is_admin": 1 if role == "super_admin" or (role == "company_admin" and _is_platform_company_id(u.get("company_id"))) else 0,
         "is_super_admin": 1 if role == "super_admin" else 0,
         "role": role,
         "must_change_password": bool(u.get("must_change_password")),
@@ -546,6 +609,13 @@ def _require_company_api(request: Request) -> dict | JSONResponse:
     if company is None:
         request.session.clear()
         return JSONResponse({"ok": False, "message": "Your session has expired. Sign in again."}, status_code=401)
+    # A suspended / rejected client loses access at once, including sessions opened before the suspension and
+    # its team members' sessions (an admin working as the client keeps access to fix things).
+    if (str(company.get("approval_status") or "") in ("suspended", "rejected")
+            and not int(company.get("is_admin") or 0) and not request.session.get("impersonator_id")):
+        request.session.clear()
+        return JSONResponse({"ok": False, "code": "ACCOUNT_SUSPENDED",
+                             "message": "This account is suspended. Contact your administrator."}, status_code=403)
     if actor is not None:
         merged = dict(company)
         merged["user_id"] = actor["user_id"]
@@ -1875,9 +1945,14 @@ def _do_login(request: Request, email: str, password: str) -> tuple[bool, int, s
             return False, 400, "That email/username and password do not match.", "/login"
         if not user_row.get("is_active", 1):
             return False, 403, "Account is suspended.", "/login"
+        if user_row.get("company_id"):
+            linked = db.get_company(int(user_row["company_id"])) or {}
+            if str(linked.get("approval_status") or "") in ("suspended", "rejected") and not int(linked.get("is_admin") or 0):
+                return False, 403, "This company account is suspended. Contact your administrator.", "/login"
         _LOGIN_FAILS.pop(throttle_key, None)
         role = str(user_row.get("role") or "member").lower()
-        default_dest = "/admin" if role in ("super_admin", "company_admin") else "/dashboard"
+        default_dest = "/admin" if role == "super_admin" or (
+            role == "company_admin" and _is_platform_company_id(user_row.get("company_id"))) else "/dashboard"
         request.session.clear()
         request.session["user_id"] = int(user_row["id"])
         request.session["user_role"] = role
@@ -2372,7 +2447,8 @@ def api_force_change_password(request: Request, payload: ChangePasswordPayload):
         "ok": True,
         "message": "Password updated.",
         "must_change_password": False,
-        "redirect_to": "/admin" if role in ("super_admin", "company_admin") else "/dashboard",
+        "redirect_to": "/admin" if role == "super_admin" or (
+            role == "company_admin" and _is_platform_company_id(user_row.get("company_id"))) else "/dashboard",
     }
 
 
@@ -2562,7 +2638,11 @@ async def api_register_with_logo(request: Request):
     logo_file = form.get("logo")
     logo_bytes: bytes | None = None
     if logo_file is not None and hasattr(logo_file, "read"):
-        raw = await logo_file.read()
+        from services import brand_kit_service
+
+        raw = await logo_file.read(brand_kit_service.MAX_LOGO_BYTES + 1)  # bounded: never buffer a huge upload
+        if len(raw or b"") > brand_kit_service.MAX_LOGO_BYTES:
+            return JSONResponse({"ok": False, "message": "The logo is too large (5 MB maximum)."}, status_code=413)
         if raw:
             logo_bytes = raw
     ok, msg, company = _do_register(
@@ -2726,6 +2806,9 @@ def _do_studio_generate(
     from video_engine.caption_extractor import extract_explicit_caption
     from video_engine.logo_system import composite_logo_on_image_bytes, resolve_company_transparent_logo
 
+    # Normalise first, then check the plan against the provider that will actually be called (an unknown name
+    # used to pass the "paid" check and then fall back to OpenAI).
+    provider = generate.normalize_provider(provider)
     ent = check_generation_entitlement(company, resource_type="image", is_paid_provider=(provider == "openai"))
     if not ent.allowed:
         return False, ent.status_code, ent.reason, None

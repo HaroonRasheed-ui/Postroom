@@ -360,9 +360,11 @@ def check_budget(conn: Any, cost_usd: float) -> None:
 def hold_for_job(conn: Any, *, company_id: int, job_id: int, cost_usd: float) -> int:
     """Reserve a paid job's credits inside the job-insert transaction. Raises InsufficientCredits."""
     company = dict(conn.execute("SELECT * FROM companies WHERE id = ?", (int(company_id),)).fetchone() or {})
-    if is_exempt(company) or cost_usd <= 0:
+    if cost_usd <= 0:
         return 0
-    check_budget(conn, cost_usd)
+    check_budget(conn, cost_usd)  # the platform budget caps every paid job, the admin's own included
+    if is_exempt(company):
+        return 0
     need = credits_for_usd(cost_usd)
     w = _ensure(conn, int(company_id))
     plan_c, extra_c = int(w["plan_credits"] or 0), int(w["extra_credits"] or 0)
@@ -403,12 +405,18 @@ def settle_job(job_id: int) -> dict[str, Any] | None:
         total = int(hold["plan_part"]) + int(hold["extra_part"])
         actual = job["actual_cost_usd"] if job else None
         if status == "COMPLETED":
-            cost = float(actual) if actual not in (None, "") and float(actual) > 0 else float(job["estimated_cost_usd"] or 0)
+            # A reported actual cost is used as is, including $0 (local / test renders cost nothing).
+            cost = float(actual) if actual not in (None, "") else float(job["estimated_cost_usd"] or 0)
             charged = min(total, credits_for_usd(cost, s))
         elif int(s["refund_on_failure"]):
             charged = 0
         else:
             charged = min(total, credits_for_usd(float(actual or 0), s))
+        if status == "COMPLETED":
+            needed = credits_for_usd(cost, s)
+            if needed > total:
+                logger.warning("Job %s cost %s credits but only %s were reserved; the difference is absorbed.",
+                               job_id, needed, total)
         plan_used = min(int(hold["plan_part"]), charged)
         extra_used = charged - plan_used
         plan_back = int(hold["plan_part"]) - plan_used

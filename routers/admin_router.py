@@ -38,7 +38,28 @@ def _client_ip(request: Request) -> str:
     return fwd or (request.client.host if request.client else "")
 
 
+def _is_platform_company(company_id: Any) -> bool:
+    """The platform's own workspace (the super admin's company), as opposed to a client company."""
+    try:
+        c = db.get_company(int(company_id)) if company_id else None
+    except (TypeError, ValueError):
+        return False
+    return bool(c) and (int(c.get("is_admin") or 0) == 1 or int(c.get("is_super_admin") or 0) == 1)
+
+
 def require_admin(request: Request) -> dict[str, Any]:
+    """Platform staff only: the super admin, or an admin user of the platform's own workspace. A client company's
+    own "company_admin" is NOT a platform admin (it may only manage its own team, see require_team_admin)."""
+    admin = require_team_admin(request)
+    if int(admin.get("is_super_admin") or 0) == 1:
+        return admin
+    if str(admin.get("role") or "") == "company_admin" and not _is_platform_company(admin.get("id")):
+        raise HTTPException(status_code=403, detail="Administrator permission required.")
+    return admin
+
+
+def require_team_admin(request: Request) -> dict[str, Any]:
+    """Platform staff, or a client company's own company_admin (team management of their own company only)."""
     cid = request.session.get("company_id") if hasattr(request, "session") else None
     uid = request.session.get("user_id") if hasattr(request, "session") else None
     if not cid and uid:
@@ -358,7 +379,7 @@ def admin_set_company_password(
     if len(pw_bytes) > 72:
         raise HTTPException(status_code=400, detail="Password must be 72 bytes or fewer.")
     pw_hash = bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode()
-    db.admin_update_company_fields(company_id, {"password_hash": pw_hash})
+    db.update_company_password(company_id, pw_hash)  # admin_update_company_fields drops password_hash
     invalidate_company_sessions(company_id)
     db.insert_admin_audit_log(
         actor_admin_id=int(admin["id"]),
@@ -654,14 +675,14 @@ def admin_worker_resume(request: Request, admin: dict[str, Any] = Depends(requir
 
 
 @router.get("/rbac/users")
-def admin_list_rbac_users(company_id: int | None = None, admin: dict[str, Any] = Depends(require_admin)):
+def admin_list_rbac_users(company_id: int | None = None, admin: dict[str, Any] = Depends(require_team_admin)):
     if int(admin.get("is_super_admin") or 0) != 1:
         company_id = int(admin["id"])
     return {"ok": True, "users": db.list_users_for_company(company_id)}
 
 
 @router.delete("/rbac/users/{user_id}")
-def admin_soft_delete_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_admin)):
+def admin_soft_delete_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_team_admin)):
     target = db.get_user_by_id(user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
@@ -682,7 +703,7 @@ def admin_soft_delete_rbac_user(user_id: int, request: Request, admin: dict[str,
 
 
 @router.post("/rbac/users/{user_id}/reset-password")
-def admin_reset_rbac_user_password(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_admin)):
+def admin_reset_rbac_user_password(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_team_admin)):
     import secrets
     from services.rbac import hash_password, invalidate_company_sessions
 
@@ -1150,7 +1171,7 @@ class RbacUserUpdatePayload(BaseModel):
 def admin_create_rbac_user(
     payload: RbacUserCreatePayload,
     request: Request,
-    admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_team_admin),
 ):
     import secrets
     from services.rbac import ROLES, hash_password
@@ -1198,7 +1219,7 @@ def admin_update_rbac_user(
     user_id: int,
     payload: RbacUserUpdatePayload,
     request: Request,
-    admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_team_admin),
 ):
     from services.rbac import ROLES
 
@@ -1235,12 +1256,12 @@ def admin_update_rbac_user(
 
 
 @router.post("/rbac/users/{user_id}/activate")
-def admin_activate_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_admin)):
+def admin_activate_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_team_admin)):
     return admin_update_rbac_user(user_id, RbacUserUpdatePayload(is_active=True), request, admin)
 
 
 @router.post("/rbac/users/{user_id}/deactivate")
-def admin_deactivate_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_admin)):
+def admin_deactivate_rbac_user(user_id: int, request: Request, admin: dict[str, Any] = Depends(require_team_admin)):
     return admin_update_rbac_user(user_id, RbacUserUpdatePayload(is_active=False), request, admin)
 
 

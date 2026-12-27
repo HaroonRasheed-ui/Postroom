@@ -326,6 +326,15 @@ def _require_company_id(request: Request) -> int | JSONResponse:
     return company_id
 
 
+def _made_by(worker_id: Any) -> dict[str, Any] | None:
+    wid = str(worker_id or "")
+    if not wid:
+        return None
+    from video.version import CODE_VERSION
+
+    return {"worker": wid, "current": f"-v{CODE_VERSION}" in wid, "app_code": CODE_VERSION}
+
+
 def _serialize_job(job: dict[str, Any], assets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     job_id = int(job["id"])
     asset_list = []
@@ -354,6 +363,8 @@ def _serialize_job(job: dict[str, Any], assets: list[dict[str, Any]] | None = No
         "cost_approved": bool(job.get("cost_approved")),
         "status": job["status"],
         "cancellation_pending": job["status"] == jobs.STATUS_CANCEL_REQUESTED,
+        # Which code rendered it ("<computer>-<pid>-v<code>"), and whether that is this app's code.
+        "made_by_code": _made_by(job.get("worker_id")),
         "attempt_count": job["attempt_count"],
         "max_attempts": job["max_attempts"],
         "error_code": job.get("error_code"),

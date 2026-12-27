@@ -174,7 +174,6 @@ def credit_quote(cost_usd: float, request: Request):
 def admin_health(admin: dict[str, Any] = Depends(require_admin)):
     """One look at every integration: green = ready, amber = optional / limited, red = broken."""
     import os
-    import shutil
 
     def env(*names: str) -> bool:
         return all(bool(os.getenv(n, "").strip()) for n in names)
@@ -190,6 +189,32 @@ def admin_health(admin: dict[str, Any] = Depends(require_admin)):
         add("db", "Database (SQL Server)", "ok", "Connected.")
     except Exception as exc:  # noqa: BLE001
         add("db", "Database (SQL Server)", "error", f"Not reachable: {str(exc)[:120]}")
+
+    # Which code made the latest videos: a worker running other (older) code is the usual reason fixes never
+    # show up in new videos.
+    try:
+        from video.version import CODE_VERSION, describe
+
+        with db.session() as conn:
+            recent = [dict(r) for r in conn.execute(
+                "SELECT TOP (8) id, worker_id, status, created_at FROM video_jobs WHERE worker_id IS NOT NULL "
+                "ORDER BY id DESC").fetchall()]
+        stale = [r for r in recent if f"-v{CODE_VERSION}" not in str(r.get("worker_id") or "")]
+        latest = recent[0] if recent else None
+        if not recent:
+            add("code", "Video code version", "ok", f"App code {describe()}. No video made yet.")
+        elif latest and f"-v{CODE_VERSION}" in str(latest.get("worker_id") or ""):
+            add("code", "Video code version", "ok",
+                f"Latest video #{latest['id']} was made with this app's code ({describe()}).")
+        else:
+            who = str(latest.get("worker_id") or "?")
+            add("code", "Video code version", "error",
+                f"Video #{latest['id']} was made by worker \"{who}\", which runs OLDER code than this app "
+                f"({describe()}). Stop every other python / worker process (Task Manager or "
+                f"taskkill /PID <pid> /F, the number after the computer name), then restart the app."
+                + (f" {len(stale)} of the last {len(recent)} videos came from other code." if len(stale) > 1 else ""))
+    except Exception as exc:  # noqa: BLE001
+        add("code", "Video code version", "warn", str(exc)[:120])
 
     try:
         from video.jobs import get_worker_queue_counts
@@ -231,8 +256,13 @@ def admin_health(admin: dict[str, Any] = Depends(require_admin)):
             f"OpenCV {_cv2.__version__} has no face detector: pip install \"opencv-python-headless>=4.9,<5\".")
     except Exception:  # noqa: BLE001
         add("faces", "Face detection (titles avoid people)", "warn", "OpenCV not installed: pip install \"opencv-python-headless>=4.9,<5\".")
-    add("ffmpeg", "Video assembly (FFmpeg)", "ok" if shutil.which("ffmpeg") else "error",
-        "Installed." if shutil.which("ffmpeg") else "FFmpeg not found on PATH.")
+    try:
+        from video.composer import check_ffmpeg_available
+
+        ff_path, _ = check_ffmpeg_available()
+        add("ffmpeg", "Video assembly (FFmpeg)", "ok", f"Found: {ff_path}")
+    except Exception as exc:  # noqa: BLE001
+        add("ffmpeg", "Video assembly (FFmpeg)", "error", str(exc)[:160] or "FFmpeg not found.")
     add("email", "Email (reminders, alerts)", "ok" if env("SMTP_HOST") else "warn",
         "SMTP configured." if env("SMTP_HOST") else "No SMTP_HOST: in-app notifications only.")
     add("meta", "Facebook / Instagram", "ok" if env("META_APP_ID", "META_APP_SECRET") else "warn",

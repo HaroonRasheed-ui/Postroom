@@ -1570,7 +1570,11 @@ export default function VideoWorkspace({
       "";
     return `Platform: ${jobMeta.display_name}\nStyle: ${jobStyleLabel}\nDuration: ${dur} s\nFormat: ${
       jobSettings.aspect_ratio || ""
-    }\nResolution: ${resStr}${voice}\nCredits: ${jobCreditsText(activeJob)}`;
+    }\nResolution: ${resStr}${voice}\nCredits: ${jobCreditsText(activeJob)}${
+      activeJob.made_by_code && !activeJob.made_by_code.current
+        ? `\nWARNING: made by an older video worker (${activeJob.made_by_code.worker}). Stop that process and restart the app; see Control Center › System health.`
+        : ""
+    }`;
   }, [activeJob, jobSettings, jobMeta, jobStyleLabel]);
 
   const jobDone = activeJob?.status === "COMPLETED";

@@ -78,7 +78,10 @@ class VideoWorker:
             provider = make_fal_provider()  # free local stand-in when VIDEO_TEST_MODE=true
         self.provider = provider
         self.storage = video_storage or storage.get_video_storage()
-        self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}"
+        from video.version import CODE_VERSION
+
+        # The code fingerprint is part of the id, so every job shows which code rendered it.
+        self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-v{CODE_VERSION}"
         self.poll_interval = (
             poll_interval_seconds if poll_interval_seconds is not None else worker_poll_interval()
         )
@@ -3230,7 +3233,10 @@ class VideoWorker:
                 # Jobs owned by a worker process on this machine that no longer exists (server reload,
                 # crash) are recovered now instead of after the 15-minute stale window.
                 rec_dead = jobs.recover_jobs_of_dead_workers(socket.gethostname())
-                logger.info("Video worker started id=%s recovery=%s dead_worker_recovery=%s", self.worker_id, rec, rec_dead)
+                from video.version import describe
+
+                logger.warning("Video worker started id=%s code=%s recovery=%s dead_worker_recovery=%s",
+                               self.worker_id, describe(), rec, rec_dead)
                 startup_ok = True
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Video worker startup failed (%s); retrying in 5 s.", exc)
