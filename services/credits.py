@@ -154,10 +154,28 @@ def _ledger(conn: Any, company_id: int, kind: str, delta: int, *, bucket: str = 
     )
 
 
+def init_missing_wallets() -> int:
+    """Clients with an active licence but no wallet yet (e.g. right after upgrading) get their plan credits."""
+    with db.session() as conn:
+        ids = [int(r[0]) for r in conn.execute(
+            "SELECT DISTINCT s.company_id FROM subscriptions s LEFT JOIN credit_wallets w ON w.company_id = s.company_id "
+            "WHERE s.status = 'active' AND w.company_id IS NULL").fetchall()]
+    for cid in ids:
+        try:
+            apply_plan(cid)
+        except Exception:
+            logger.debug("wallet init failed for %s", cid, exc_info=True)
+    return len(ids)
+
+
 def wallet(company_id: int) -> dict[str, Any]:
     """Balance card for the client and the admin."""
     company = db.get_company(int(company_id)) or {}
     s = get_settings()
+    with db.session() as conn:
+        has = conn.execute("SELECT 1 FROM credit_wallets WHERE company_id = ?", (int(company_id),)).fetchone()
+    if not has and not is_exempt(company) and str((db.get_latest_subscription(int(company_id)) or {}).get("status")) == "active":
+        apply_plan(int(company_id))
     with db.session() as conn:
         w = _ensure(conn, int(company_id))
         month_start = _now_dt().replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
@@ -423,6 +441,7 @@ def sweep() -> dict[str, int]:
         for jid in ids:
             if settle_job(jid):
                 settled += 1
+        init_missing_wallets()
         refilled = refill_due()
     except Exception:
         logger.warning("credits sweep failed", exc_info=True)
