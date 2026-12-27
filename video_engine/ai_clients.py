@@ -263,7 +263,9 @@ def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, s
     if not key:
         return None
     r = httpx.get("https://pixabay.com/api/videos/", timeout=30.0,
-                  params={"key": key, "q": query[:100], "safesearch": "true", "per_page": 20},
+                  # Real filmed footage only (no animations), and more hits to choose a well-matched,
+                  # correctly shaped clip from.
+                  params={"key": key, "q": query[:100], "safesearch": "true", "per_page": 50, "video_type": "film"},
                   headers={"User-Agent": USER_AGENT})
     r.raise_for_status()
     want = query_words(query)

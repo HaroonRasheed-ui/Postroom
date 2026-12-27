@@ -43,7 +43,7 @@ def _gemini() -> str:
 def _pexels() -> str:
     key = secret("PEXELS_API_KEY")
     if not key:
-        return "not set (free key, most realistic business footage: https://www.pexels.com/api/)"
+        return "not set (optional; Pixabay is used)"
     try:
         r = httpx.get("https://api.pexels.com/videos/search", params={"query": "office meeting", "per_page": 1},
                       headers={"Authorization": key, "User-Agent": USER_AGENT}, timeout=20.0)
