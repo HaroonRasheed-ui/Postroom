@@ -139,6 +139,38 @@ _PRODUCTION_NOISE_RE = re.compile(
 )
 
 
+# Arabic / Urdu section labels mapped to the English headings the parser understands, so a brief written
+# in Arabic ("الكابشن: ...", "الهاشتاقات: ...") never leaks its label into the published post.
+_LABEL_ALIASES = (
+    (r"التعليق\s+الصوتي|السكريبت|النص\s+الصوتي|وائس\s*اوور", "Voiceover"),
+    (r"الكابشن|الكابتشن|التعليق|نص\s+المنشور|کیپشن|كيبشن", "Caption"),
+    (r"الهاشتاقات|الهاشتاغات|الهاشتاجات|الوسوم|هاشتاق|ہیش\s*ٹیگز?|ہیش\s*ٹیگ", "Hashtags"),
+    (r"العنوان|عنوان\s+الفيديو|عنوان", "Title"),
+    (r"الوصف|وصف\s+الفيديو|تفصیل", "Description"),
+    (r"الترجمة|ترجمة|سب\s*ٹائٹل", "Subtitles"),
+)
+_LABEL_LINE_RE = [
+    (re.compile(rf"^(\s*(?:#{{1,6}}\s+)?(?:\*\*)?\s*)(?:{pat})(\s*(?:\*\*)?\s*[:：])", re.M), eng)
+    for pat, eng in _LABEL_ALIASES
+]
+# "**Caption:** text" / "**Caption**: text" / "__Caption:__ text" -> "Caption: text"
+_BOLD_LABEL_RE = re.compile(r"^(\s*(?:#{1,6}\s+)?)(?:\*\*|__)\s*([^\n:*_]{2,40}?)\s*[:：]\s*(?:\*\*|__)\s*", re.M)
+_BOLD_LABEL_AFTER_RE = re.compile(r"^(\s*(?:#{1,6}\s+)?)(?:\*\*|__)\s*([^\n:*_]{2,40}?)\s*(?:\*\*|__)\s*[:：]\s*", re.M)
+
+
+def _normalize_labels(text: str) -> str:
+    """Make section labels parseable: drop bold markers around 'Label:' and translate Arabic/Urdu labels."""
+    if not text:
+        return text or ""
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _BOLD_LABEL_RE.sub(lambda m: f"{m.group(1)}{m.group(2).strip()}: ", out)
+    out = _BOLD_LABEL_AFTER_RE.sub(lambda m: f"{m.group(1)}{m.group(2).strip()}: ", out)
+    for rx, eng in _LABEL_LINE_RE:
+        out = rx.sub(lambda m, e=eng: f"{m.group(1)}{e}:", out)
+    out = re.sub(r"^(\s*\w[\w ]{1,30}):：", r"\1:", out, flags=re.M)
+    return out
+
+
 def _extract_unlabeled_trailing_caption(raw: str) -> tuple[str, str, str]:
     """Conservative detector for an unlabeled trailing social caption ending in 2+ hashtags."""
     if not raw:
@@ -348,6 +380,8 @@ def extract_content_package(
     brand_info: str = "",
 ) -> ContentPackage:
     """Extract all 8 independent content fields without structural heading leakage or duplication."""
+    explicit_caption, main_description = _normalize_labels(explicit_caption), _normalize_labels(main_description)
+    image_description, video_description = _normalize_labels(image_description), _normalize_labels(video_description)
     raw = (explicit_caption or main_description or image_description or video_description or "").strip()
     if not raw:
         return ContentPackage(brand_info=brand_info)
@@ -441,6 +475,8 @@ def extract_explicit_caption(
 ) -> ExtractedCaption:
     """Resolve explicit user caption by strict precedence without merging or rewriting."""
     candidates: list[tuple[str, str, str, str, str, tuple[str, ...]]] = []
+    explicit_caption, main_description = _normalize_labels(explicit_caption), _normalize_labels(main_description)
+    image_description, video_description = _normalize_labels(image_description), _normalize_labels(video_description)
 
     exp = (explicit_caption or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if exp.strip():
@@ -498,8 +534,15 @@ def extract_explicit_caption(
 
 def strip_caption_section(description: str) -> str:
     """Return description with any explicit LinkedIn/Social caption section removed for visual prompts."""
-    _cap, _lbl, remaining = _extract_from_text(description or "")
-    return remaining if remaining.strip() else (description or "")
+    description = _normalize_labels(description or "")
+    _cap, _lbl, remaining = _extract_from_text(description)
+    # Hashtag blocks are post metadata, never visual direction (they invite text on screen).
+    while True:
+        _tags, nxt = _extract_named_section(remaining, r"hashtags?|tags")
+        if nxt == remaining:
+            break
+        remaining = nxt
+    return remaining if remaining.strip() else description
 
 
 __all__ = [

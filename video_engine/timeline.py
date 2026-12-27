@@ -127,12 +127,12 @@ def _clean(text: str) -> str:
 def ass_document(words: Sequence[Any], *, width: int, height: int, language: str = "en",
                  accent: tuple[int, int, int] | None = None, navy: tuple[int, int, int] = (20, 43, 74)) -> str:
     """``.ass`` karaoke subtitles: each word turns ``accent`` as it is spoken; bold, outlined, drop shadow;
-    margins keep the text clear of the platform UI (portrait: above the bottom 22%, left of the right 17%)."""
+    margins keep the text clear of the platform UI (portrait: above the bottom 15%, left of the right 17%)."""
     accent = accent or (21, 154, 156)
     portrait = height > width
     unit = min(width, height)
-    size = int(unit * (0.062 if portrait else 0.052))
-    margin_v = int(height * (0.22 if portrait else 0.08))
+    size = int(unit * (0.044 if portrait else 0.038))  # small, like the presenter reel
+    margin_v = int(height * (0.15 if portrait else 0.06))  # lowest spot clear of the Reels / TikTok UI
     margin_l = int(width * 0.08)
     margin_r = int(width * (0.17 if portrait else 0.08))  # TikTok / Reels action buttons sit on the right
     font = "Segoe UI Semibold" if language != "ar" else "Segoe UI"

@@ -882,9 +882,10 @@ def _ass_panel(
 
 def caption_band(width: int, height: int) -> tuple[int, int, int]:
     """(font_size, band_top, band_height) for the caption overlay."""
-    fs = int(round(min(width * 0.068, height * 0.052)))
+    # Small and low: the lowest spot that stays clear of Reels/TikTok buttons and caption (bottom ~15%).
+    fs = int(round(min(width * 0.046, height * 0.036)))
     band_h = int(fs * 3.4)
-    center_y = int(height * (0.73 if height > width else 0.76))
+    center_y = int(height * (0.84 if height > width else 0.90))
     return fs, max(0, center_y - band_h // 2), band_h
 
 

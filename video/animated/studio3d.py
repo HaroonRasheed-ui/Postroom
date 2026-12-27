@@ -734,15 +734,15 @@ class Studio3DTimeline:
 
     def _caption_bottom(self) -> int:
         if self.portrait and self.pack is None:
-            # Scene video: low and small, but above the bottom ~18% where Reels / TikTok / Shorts draw their UI.
-            return int(self.H * 0.81)
+            # Scene video: low and small, but above the bottom ~15% where Reels / TikTok / Shorts draw their UI.
+            return int(self.H * 0.85)
         return int(self.H * (PORTRAIT_TEXT_BOTTOM if self.portrait else 0.90))
 
     def _caption_font(self) -> Any:
         unit = min(self.W, self.H)
         if self.corner_overlays:
-            return self._font(unit * (0.047 if self.portrait else 0.040), "bold")
-        return self._font(unit * (0.056 if self.portrait else 0.05), "bold")
+            return self._font(unit * (0.042 if self.portrait else 0.036), "bold")
+        return self._font(unit * (0.048 if self.portrait else 0.042), "bold")
 
     # ------------------------------------------------------------------ corner overlays (scene videos)
 

@@ -161,9 +161,24 @@ def _tiered_tags(raw: Any, quotas: dict[str, int], fixed: list[str] | None = Non
     return out[:total]
 
 
+# Labels a writer sometimes leaves inside the copy ("Hook: ...", "**CTA:** ...", "الكابشن: ..."): never published.
+_COPY_LABEL_RE = re.compile(
+    r"^\s*(?:\*\*|__)?\s*(?:hook|body|cta|call\s+to\s+action|caption|post|text|headline|title|hashtags?|"
+    r"الكابشن|التعليق|العنوان|الهاشتاقات|دعوة\s+لاتخاذ\s+إجراء)\s*(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _clean_copy(text: str) -> str:
+    """Drop field labels and stray markdown bold from caption copy."""
+    out = _COPY_LABEL_RE.sub("", str(text or ""))
+    out = re.sub(r"(\*\*|__)(.+?)\1", r"\2", out)
+    return out.replace("**", "").strip()
+
+
 def _compose(d: dict[str, Any]) -> str:
     """hook / body / cta -> caption with clean spacing (falls back to a single 'caption' field)."""
-    strip_tags = lambda s: re.sub(r"\s*(#[\w؀-ۿ]+\s*)+$", "", str(s or "").strip())  # noqa: E731
+    strip_tags = lambda s: re.sub(r"\s*(#[\w؀-ۿ]+\s*)+$", "", _clean_copy(s))  # noqa: E731
     parts = [strip_tags(d.get(k)) for k in ("hook", "body", "cta")]
     parts = [p for p in parts if p]
     if parts:
