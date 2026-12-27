@@ -2804,7 +2804,7 @@ def _do_studio_generate(
     from services.entitlements import check_generation_entitlement
     from services.usage_tracker import record_usage
     from video_engine.caption_extractor import extract_explicit_caption
-    from video_engine.logo_system import composite_logo_on_image_bytes, resolve_company_transparent_logo
+    from video_engine.logo_system import company_logo_path, composite_logo_on_image_bytes
 
     # Normalise first, then check the plan against the provider that will actually be called (an unknown name
     # used to pass the "paid" check and then fall back to OpenAI).
@@ -2874,7 +2874,7 @@ def _do_studio_generate(
             brand=brand,
             plan=img_plan,
         )
-        trans_logo = resolve_company_transparent_logo(company["id"])
+        trans_logo = company_logo_path(company["id"])
         if trans_logo:
             png_bytes = composite_logo_on_image_bytes(png_bytes, trans_logo, corner="top_right")
         _store_draft_image(
@@ -3345,6 +3345,8 @@ def _do_studio_regenerate_image(
     if draft.get("linkedin_post_id"):
         return False, "This post is already on LinkedIn.", draft
 
+    from video_engine.logo_system import company_logo_path, composite_logo_on_image_bytes
+
     provider = generate.normalize_provider(draft["provider"])
     fmt_key = image_format.strip() or draft.get("image_format") or "square"
     style_key = visual_style.strip() or draft.get("visual_style") or "auto"
@@ -3377,11 +3379,14 @@ def _do_studio_regenerate_image(
             brand=brand,
             plan=img_plan,
         )
+        trans_logo = company_logo_path(company["id"])
+        if trans_logo:
+            png_bytes = composite_logo_on_image_bytes(png_bytes, trans_logo, corner="top_right")
         _store_draft_image(
             draft["id"],
             company["id"],
             png_bytes,
-            json.dumps(report.to_dict()),
+            json.dumps({**report.to_dict(), "transparent_logo_applied": bool(trans_logo)}),
             image_prompt=edited_prompt,
             image_format=fmt_key,
             visual_style=img_plan.visual_style.key if img_plan else style_key,

@@ -255,13 +255,14 @@ def resolve_company_transparent_logo(company_id: int | None, explicit_path: str 
 
 
 def company_logo_path(company_id: int | None) -> str:
-    """This client's own logo as a transparent PNG: the uploaded brand asset, else the brand kit logo. Empty when
-    the client has none (never another tenant's)."""
+    """The signed-in client's own logo as a transparent PNG, whichever they uploaded last: at sign-up / profile
+    (brand asset) or in Brand Kit. Empty when the client has none (never another tenant's logo)."""
     if company_id is None:
         return ""
+    candidates: list[Path] = []
     p = resolve_company_transparent_logo(int(company_id))
-    if p:
-        return p
+    if p and Path(p).is_file():
+        candidates.append(Path(p))
     try:
         import db
 
@@ -272,10 +273,16 @@ def company_logo_path(company_id: int | None) -> str:
                 continue
             cand = Path(raw) if Path(raw).is_file() else (_REPO_ROOT / raw)
             if cand.is_file():
-                return resolve_company_transparent_logo(None, str(cand))
+                t = resolve_company_transparent_logo(None, str(cand))
+                if t and Path(t).is_file():
+                    candidates.append(Path(cand))
+                break
     except Exception as exc:  # noqa: BLE001
         logger.debug("brand kit logo lookup failed for %s: %s", company_id, exc)
-    return ""
+    if not candidates:
+        return ""
+    newest = max(candidates, key=lambda c: c.stat().st_mtime)
+    return resolve_company_transparent_logo(None, str(newest)) or str(newest)
 
 
 def make_watermark(

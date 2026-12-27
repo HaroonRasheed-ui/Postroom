@@ -34,6 +34,7 @@ class Box:
 _ANALYSIS_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 
 _FACE_CASCADE: "cv2.CascadeClassifier | None" = None
+_PROFILE_CASCADE: "cv2.CascadeClassifier | None" = None
 _HOG: "cv2.HOGDescriptor | None" = None
 
 
@@ -66,6 +67,18 @@ def _get_face_cascade() -> "cv2.CascadeClassifier | None":
         if xml.is_file():
             _FACE_CASCADE = cv2.CascadeClassifier(str(xml))
     return _FACE_CASCADE
+
+
+def _get_profile_cascade() -> "cv2.CascadeClassifier | None":
+    """Side-on faces (people looking at a screen or at each other), which the frontal cascade misses."""
+    global _PROFILE_CASCADE
+    if not detectors_available():
+        return None
+    if _PROFILE_CASCADE is None:
+        xml = Path(cv2.data.haarcascades) / "haarcascade_profileface.xml"
+        if xml.is_file():
+            _PROFILE_CASCADE = cv2.CascadeClassifier(str(xml))
+    return _PROFILE_CASCADE
 
 
 def _get_hog() -> "cv2.HOGDescriptor":
@@ -102,6 +115,13 @@ def detect_boxes_in_frame(bgr: np.ndarray) -> list[Box]:
         faces = fc.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(24, 24))
         for (x, y, w, h) in faces:
             boxes.append(Box(x / sw, y / sh, w / sw, h / sh, "face"))
+    pc = _get_profile_cascade()
+    if pc is not None and not pc.empty():
+        for flipped in (False, True):  # the cascade only knows one direction: run it on the mirror too
+            g = cv2.flip(gray, 1) if flipped else gray
+            for (x, y, w, h) in pc.detectMultiScale(g, scaleFactor=1.15, minNeighbors=5, minSize=(24, 24)):
+                fx = (sw - x - w) if flipped else x
+                boxes.append(Box(fx / sw, y / sh, w / sw, h / sh, "face"))
 
     # 2. People (HOG)
     try:
