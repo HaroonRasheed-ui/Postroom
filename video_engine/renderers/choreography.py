@@ -99,6 +99,94 @@ def choose_character(text: str, *, default_kind: str = "male", previous: str | N
     return "female_abaya_navy" if default_kind == "female" else "male_thobe_shemagh"
 
 
+@dataclass(frozen=True)
+class CastMember:
+    """One recurring person in an animated video: look (3D preset), voice (gender, age) and story role."""
+
+    name: str
+    preset: str
+    gender: str  # "male" | "female"
+    age: str  # "young" | "middle" | "senior"
+    role: str  # "expert" | "client" | "executive"
+
+    def speaker(self) -> str:
+        """Speaker label for the multi-voice synthesis (voice casting reads gender and age from it)."""
+        return f"{self.name} ({self.gender}, {self.age}, {self.role})"
+
+
+_SENIOR_WORDS = re.compile(r"\b(investor|investors|ceo|chairman|board|leadership|executive|partners?|enterprise|"
+                           r"vision|legacy|government|ministry|founder)\b", re.I)
+
+
+def plan_cast(plan: Any, *, default_character: str = "male", company: dict[str, Any] | None = None) -> list[CastMember]:
+    """Who appears in the video, from its content: the company's expert, a client, and (for leadership,
+    investor or enterprise content with enough scenes) a senior executive. Looks and voices differ by person."""
+    beats = list(getattr(plan, "beats", []) or [])
+    text = " ".join(f"{getattr(b, 'say', '')} {getattr(b, 'visual', '')} {getattr(b, 'headline', '')}" for b in beats)
+    text += " " + " ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer", "audience"))
+    low = text.lower()
+    lead_female = default_character == "female" or bool(re.search(r"\b(she|her|woman|abaya|businesswoman)\b", low))
+    if lead_female:
+        cast = [CastMember("Sara", "female_abaya_navy", "female", "middle", "expert"),
+                CastMember("Omar", "male_thobe_ghutra", "male", "young", "client")]
+    else:
+        cast = [CastMember("Khalid", "male_thobe_shemagh", "male", "middle", "expert"),
+                CastMember("Noura", "female_abaya_slate", "female", "young", "client")]
+    if re.search(r"\b(suit|international|global)\b", low) and not lead_female:
+        cast[0] = CastMember("Khalid", "male_suit", "male", "middle", "expert")
+    if len(beats) >= 4 and _SENIOR_WORDS.search(low):
+        cast.append(CastMember("Abdullah", "male_bisht", "male", "senior", "executive"))
+    return cast
+
+
+def scene_speakers(plan: Any, cast: list[CastMember]) -> list[CastMember]:
+    """Who says each scene's line: the client voices the opening question or problem, the expert answers and
+    explains, the executive (if any) takes one middle scene, the expert closes with the call to action."""
+    beats = list(getattr(plan, "beats", []) or [])
+    if not cast:
+        return []
+    expert = cast[0]
+    client = cast[1] if len(cast) > 1 else expert
+    execu = cast[2] if len(cast) > 2 else None
+    out: list[CastMember] = []
+    for i, b in enumerate(beats):
+        say = str(getattr(b, "say", "") or "")
+        if i == 0 and ("?" in say or re.search(r"\b(struggl|tired|problem|hard|confus|worried|stuck|lost)\w*", say, re.I)):
+            out.append(client)
+        elif execu is not None and 0 < i < len(beats) - 1 and i == len(beats) // 2:
+            out.append(execu)
+        else:
+            out.append(expert)
+    return out
+
+
+def dialogue_segments(plan: Any, cast: list[CastMember]) -> list[dict[str, str]]:
+    """Multi-voice script: each scene's line spoken by its speaker (needs two or more different speakers)."""
+    speakers = scene_speakers(plan, cast)
+    segs = [{"speaker": sp.speaker(), "line": str(getattr(b, "say", "") or "").strip()}
+            for b, sp in zip(getattr(plan, "beats", []) or [], speakers) if str(getattr(b, "say", "") or "").strip()]
+    return segs if len({s["speaker"] for s in segs}) >= 2 else []
+
+
+def _stage(cast: list[CastMember], speaker: CastMember | None, kind: str) -> list[dict[str, Any]]:
+    """Positions and gestures of everyone in one scene: the speaker gestures as they talk, the others turn to
+    them and react; at the call to action everyone welcomes the viewer."""
+    people = cast if kind == "cta" else ([speaker] + [c for c in cast if c is not speaker])[:2 if len(cast) < 3 or kind == "hook" else 3]
+    xs = {1: [0.0], 2: [-0.7, 0.7], 3: [-1.2, 0.0, 1.2]}[len(people)]  # arms never touch
+    out = []
+    for c, x in zip(people, xs):
+        if kind == "cta":
+            gesture, face = "welcome", 0.0
+        elif c is speaker:
+            gesture, face = "explain", (xs[1] if x == xs[0] and len(xs) > 1 else xs[0])
+        else:
+            gesture, face = ("thumbs_up" if c.role == "client" else "present"), next(
+                (xx for cc, xx in zip(people, xs) if cc is speaker), 0.0)
+        out.append({"preset": c.preset, "x": x, "z": 0.2 if c is speaker else 0.0, "face_x": face, "face_z": 0.2,
+                    "gesture": gesture, "name": c.name})
+    return out
+
+
 @dataclass
 class BeatPerformance:
     """One scene's setting, camera shot, character placement and gestures."""
@@ -115,6 +203,8 @@ class BeatPerformance:
     kind: str = "point"
     character: str = "male_thobe_shemagh"
     gestures: list[GestureEvent] = field(default_factory=list)
+    # Several people in the scene (the 3D page's interaction mode): [{"preset", "x", "z", "face_x", "gesture"}].
+    characters: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         """JSON form (the 3D page and the timeline file read it)."""
@@ -122,7 +212,8 @@ class BeatPerformance:
                 "end": round(self.t1, 3), "charX": self.char_x, "facing": self.facing, "prop": self.prop,
                 "propT": round(self.prop_t, 3), "kind": self.kind, "character": self.character,
                 "gestures": [{"start": round(g.start, 3), "end": round(g.end, 3), "arm": g.arm, "kind": g.kind,
-                              "count": g.count, "steps": [round(s, 3) for s in g.steps]} for g in self.gestures]}
+                              "count": g.count, "steps": [round(s, 3) for s in g.steps]} for g in self.gestures],
+                **({"characters": self.characters} if self.characters else {})}
 
 
 _SHOTS = ("medium", "wide", "close", "low")
@@ -190,6 +281,14 @@ def plan_performance(tl: Any, *, print_seconds: float = 1.5, default_character: 
                 arm = "near" if flavour == "present" else ("both" if flavour == "explain" and dur > 4 else "far")
                 ev.append(GestureEvent(rest0, t1 - 0.2, arm, flavour))
         perf.gestures = _trim(ev)
+        cast = getattr(tl, "cast", None) or []
+        if len(cast) >= 2 and st.prop != "invoice":
+            speakers = getattr(tl, "speakers", None) or []
+            spk = speakers[i] if i < len(speakers) else cast[0]
+            perf.characters = _stage(cast, spk, b.kind)
+            perf.character = spk.preset
+            perf.shot = "wide" if b.kind == "cta" or len(perf.characters) > 2 else "medium"
+            perf.char_x = 0.0
         out.append(perf)
     return out
 

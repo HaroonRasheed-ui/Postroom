@@ -262,6 +262,13 @@ def render_scene_video(
             logger.warning("Realistic visuals unavailable (%s); rendering in the 2D style instead.", exc)
             style = "2d"
 
+    cast: list[Any] = []
+    if style == "3d":
+        from video_engine.renderers.choreography import plan_cast
+
+        cast = plan_cast(plan, default_character=character or voice_gender, company=company)
+        logger.info("Animated cast: %s", [c.speaker() for c in cast])
+
     effective_sub_lang = (
         subtitle_language.strip().lower()
         if subtitle_language is not None
@@ -280,6 +287,12 @@ def render_scene_video(
         from video_engine.caption_extractor import extract_content_package
 
         pkg = extract_content_package(main_description=brief)
+        segments = list(pkg.character_dialogue or [])
+        if not segments and cast:
+            # Animated video with a cast: each person speaks their own lines in a voice that fits them.
+            from video_engine.renderers.choreography import dialogue_segments
+
+            segments = dialogue_segments(plan, cast)
         voice_seconds = synthesize_voice(
             plan.script,
             voice,
@@ -289,7 +302,7 @@ def render_scene_video(
             prompt=brief,
             # "auto" picks the tone from the brief (e.g. calm for legal, energetic for a product launch).
             personality=voice_personality or "auto",
-            dialogue_segments=pkg.character_dialogue or None,
+            dialogue_segments=segments or None,
         )
         words, loudness, method = word_timings(voice, plan.script, language=language)
     logger.info("Scene video: %d words timed via %s, %.1fs voice", len(words), method, voice_seconds)
@@ -305,6 +318,10 @@ def render_scene_video(
                                   company=company, aspect_ratio=aspect_ratio, backdrops=backdrops, style=style,
                                   target_seconds=float(seconds), show_captions=show_captions and bool(words),
                                   bg_starts=starts)
+        if style == "3d" and len(cast) >= 2:
+            from video_engine.renderers.choreography import scene_speakers
+
+            tl.cast, tl.speakers = cast, scene_speakers(plan, cast)
         feeder = make_feeder(style, tl, character=character or voice_gender, ffmpeg_exe=compositor.ffmpeg_exe(),
                              print_seconds=PRINT_SECONDS)
         write_timeline_json(tl, output_path.with_name(f"{output_path.stem}_timeline.json"))

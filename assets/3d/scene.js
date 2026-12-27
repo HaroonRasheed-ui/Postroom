@@ -127,6 +127,27 @@ const CHARACTER_PRESETS = {
   intl_female_blazer:       { kind: "female", outfit: "blazer",   robe: "#2c3d55", skin: "#e2bda0" },
 };
 
+// A garment from the shoulders (y 1.62) to the hem (y 0.06): waist, chest and a flared hem, with soft folds
+// that sway a little (updated in poseCharacter through userData.sway).
+function flowingRobe(mat, chestR, hemR) {
+  const pts = [];
+  const prof = [[0.06, hemR], [0.12, hemR * 0.97], [0.35, hemR * 0.86], [0.7, chestR * 1.18], [1.0, chestR * 1.04],
+                [1.25, chestR * 1.02], [1.45, chestR * 1.1], [1.58, chestR * 1.0], [1.64, chestR * 0.55], [1.66, 0.06]];
+  for (const [y, r] of prof) pts.push(new THREE.Vector2(r, y));
+  const geo = new THREE.LatheGeometry(pts, 56);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const a = Math.atan2(z, x), down = Math.max(0, (1.1 - y) / 1.05); // folds grow towards the hem
+    const k = 1 + 0.035 * down * Math.sin(a * 9) + 0.015 * down * Math.sin(a * 23);
+    pos.setXYZ(i, x * k, y, z * k * 0.78); // a little flatter front-to-back, like a body
+  }
+  geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, mat);
+  m.userData.sway = true;
+  return m;
+}
+
 function makeCharacter(kind, brand, opts = {}) {
   const male = kind === "male";
   const outfit = opts.outfit || (male ? "thobe" : "abaya");
@@ -151,10 +172,10 @@ function makeCharacter(kind, brand, opts = {}) {
       const belt = box(0.46, 0.06, 0.32, toon("#1b1f26"), 0, 0.92, 0); body.add(belt);
     }
   } else {
-    // Robe (thobe / bisht / abaya) from shoulders to the ankles.
-    const gown = cyl(0.2, 0.34, 1.28, robe, 20); gown.position.y = 0.74; body.add(gown);
-    const chest = cyl(0.23, 0.21, 0.3, robe, 20); chest.position.y = 1.5; chest.scale.z = 0.72; body.add(chest);
-    const shoulders = sph(0.235, robe, 20, 12); shoulders.position.y = 1.58; shoulders.scale.set(1.12, 0.45, 0.72); body.add(shoulders);
+    // Robe (thobe / bisht / abaya) from shoulders to the ankles: one smooth lathed garment that flares at the
+    // hem, with soft vertical folds, instead of stacked cylinders (the modern animated-film look).
+    body.add(flowingRobe(robe, male ? 0.2 : 0.215, male ? 0.31 : 0.36));
+    const shoulders = sph(0.235, robe, 32, 18); shoulders.position.y = 1.585; shoulders.scale.set(1.12, 0.42, 0.74); body.add(shoulders);
     if (outfit === "bisht") {
       // Subtle Saudi executive gold bisht trim along the front.
       const gold = toon("#c8a24d");
@@ -168,7 +189,7 @@ function makeCharacter(kind, brand, opts = {}) {
   for (const sx of [-0.1, 0.1]) { const shoe = box(0.12, 0.07, 0.24, dark, sx, 0.035, 0.05); body.add(shoe); }
   const neck = cyl(0.06, 0.07, 0.1, skinM); neck.position.y = 1.68; body.add(neck);
   head.position.y = 1.83; body.add(head);
-  const skull = sph(0.14, skinM, 20, 16); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
+  const skull = sph(0.14, skinM, 32, 24); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
   if (male) {
     const face = sph(0.13, skinM, 18, 14); face.scale.set(0.92, 1.08, 0.75); face.position.set(0, -0.02, 0.05); head.add(face);
     if (opts.head === "none" || opts.head === "cap") {
@@ -195,20 +216,23 @@ function makeCharacter(kind, brand, opts = {}) {
   } else {
     const hij = toon(opts.hijab || "#2a2f3d", { side: THREE.DoubleSide });
     const face = sph(0.122, skinM, 18, 14); face.scale.set(0.9, 1.08, 0.72); face.position.set(0, -0.01, 0.07); head.add(face);
-    const wrap = sph(0.172, hij, 24, 14, Math.PI * 0.78, Math.PI * 1.44); wrap.scale.set(1.0, 1.06, 1.02);
+    // The face opening is wide (about 150 degrees), so from the side the wrap never passes in front of the face.
+    const wrap = sph(0.172, hij, 32, 18, Math.PI * 0.93, Math.PI * 1.14); wrap.scale.set(1.0, 1.06, 1.02);
     wrap.position.set(0, 0.01, -0.015); head.add(wrap);
     const crown = sph(0.172, hij, 24, 8, 0, TAU, 0, Math.PI * 0.3); crown.scale.set(1.0, 1.06, 1.02); crown.position.set(0, 0.01, -0.015); head.add(crown);
-    const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.245, 0.27, 24, 1, true, Math.PI * 0.22, Math.PI * 1.56), hij);
-    drape.position.y = -0.155; head.add(drape);
+    // Shoulder drape: starts under the chin and stays open at the front, so it never covers the face.
+    const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.25, 0.24, 32, 1, true, Math.PI * 0.36, Math.PI * 1.28), hij);
+    drape.position.y = -0.2; head.add(drape);
   }
   // Arms: shoulder -> upper arm -> elbow -> forearm -> hand (+ a pointing finger).
   const arms = {};
   for (const [name, sx] of [["L", -1], ["R", 1]]) { // L = screen-left, R = screen-right
     const sh = new THREE.Group(); sh.position.set(0.25 * sx, 1.56, 0); body.add(sh);
-    const up = cyl(0.062, 0.055, 0.3, robe); up.position.y = -0.15; sh.add(up);
+    const up = cyl(0.064, 0.056, 0.3, robe, 20); up.position.y = -0.15; sh.add(up);
+    const elbowBall = sph(0.057, robe, 16, 12); elbowBall.position.y = -0.3; sh.add(elbowBall);
     const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
-    const fo = cyl(0.055, 0.05, 0.27, robe); fo.position.y = -0.135; el.add(fo);
-    const hand = sph(0.052, skinM); hand.position.y = -0.3; hand.scale.set(0.9, 1.15, 0.7); el.add(hand);
+    const fo = cyl(0.056, 0.07, 0.27, robe, 20); fo.position.y = -0.135; el.add(fo); // a sleeve that opens at the cuff
+    const hand = sph(0.05, skinM, 18, 14); hand.position.y = -0.31; hand.scale.set(0.85, 1.2, 0.62); el.add(hand);
     const fingers = [];
     for (let k = 0; k < 3; k++) {
       const f = cyl(0.012, 0.012, 0.075, skinM, 6); f.position.set((k - 1) * 0.022, -0.365, 0.01); f.visible = false;
@@ -258,6 +282,7 @@ function poseCharacter(ch, perf, t, talk) {
   const farName = nearName === "L" ? "R" : "L";
   const breath = Math.sin(TAU * 0.25 * t);
   ch.body.position.y = 0.006 * breath;
+  for (const m of ch.body.children) if (m.userData && m.userData.sway) m.rotation.y = 0.04 * Math.sin(TAU * 0.31 * t);
   ch.body.rotation.z = 0.025 * Math.sin(TAU * 0.13 * t) + 0.02 * talk * Math.sin(TAU * 0.9 * t);
   ch.head.rotation.x = 0.07 * talk * Math.sin(TAU * 2.6 * t) - 0.04;
   ch.head.rotation.y = 0.06 * Math.sin(TAU * 0.17 * t);
