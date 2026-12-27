@@ -1066,6 +1066,7 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
     lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else (
         "ar" if body.subtitle_language == "ar" else "en")
     character = _free_character(body.cartoon_character, body.voice_gender)
+    sub_lang = body.subtitle_language if body.subtitle_language in ("none", "en", "ar", "both") else "none"
     settings: dict[str, Any] = {
         "duration": dur,
         "resolution": "720P",
@@ -1075,9 +1076,13 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         "character": character,
         "voiceover_language": lang,  # the engine always narrates (the timing and captions follow the voice)
         "voice_gender": character,  # the narrator is the character on screen
+        "voice_tone": body.voice_tone,
+        "voice_personality": body.voice_tone,
+        "presenter_age": body.presenter_age,
+        "subtitle_language": sub_lang,
         "background_music": body.background_music,
         "target_platform": norm_platform,
-        "captions_in_picture": True,
+        "captions_in_picture": sub_lang != "none",
         "requested_style": body.generation_mode if body.generation_mode == "talking_avatar" else body.video_mode,
     }
     try:
