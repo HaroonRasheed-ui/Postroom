@@ -984,6 +984,9 @@ class Studio3DTimeline:
         unit = min(W, H)
         navy = self.brand.bg_top
         accent = self.brand.accent
+        if st.beat.kind == "cta" and self.corner_overlays:
+            self._layout_end_strip(st)
+            return
         if st.beat.kind == "cta":
             card_w = (int(W * 0.60) if self.corner_overlays else int(W * 0.74)) if self.portrait else (
                 int(W * 0.34) if self.corner_overlays else max_w)
@@ -1229,6 +1232,95 @@ class Studio3DTimeline:
             tx = ix + icon + pad if not self.arabic else ix - pad - int(text_width(font, s))
             d.text((tx, ty + k * lh), s, font=font, fill=self.brand.bg_top)
         return card
+
+    def _end_strip(self, max_w: int) -> Image.Image:
+        """Compact end bar (like a lower third): small logo, the call to action and the website on one small
+        white bar, so the closing shot stays visible behind it."""
+        unit = min(self.W, self.H)
+        pad = int(unit * 0.016)
+        inner_h = int(unit * 0.066)
+        logo = None
+        if self.brand.logo_path:
+            try:
+                lp = _transparent_logo_path(self.brand.logo_path)
+                if lp is not None:
+                    logo = load_scaled_logo(lp, int(max_w * 0.34), inner_h)
+            except OSError:
+                logo = None
+        text_w = max_w - pad * 3 - (logo.width + pad if logo is not None else 0)
+        f_cta, cta_lines = _fit_wrap(
+            _title_case(self.plan.cta or self.plan.beats[-1].headline),
+            lambda sz: self._font(sz, "bold"),
+            unit * 0.027,
+            text_w,
+            2,
+            min_scale=0.6,
+        )
+        web = self.plan.website
+        f_web = self._font(unit * 0.019, "semibold")
+        if web:
+            while f_web.size > 10 and text_width(f_web, shape_for_pillow(web)) > text_w:
+                f_web = self._font(f_web.size * 0.92, "semibold")
+        lh = int(f_cta.size * 1.15)
+        text_h = lh * len(cta_lines) + (int(f_web.size * 1.45) if web else 0)
+        tw = max([int(text_width(f_cta, shape_for_pillow(ln))) for ln in cta_lines] +
+                 ([int(text_width(f_web, shape_for_pillow(web)))] if web else [0]))
+        bh = max(inner_h, text_h) + pad * 2
+        bw = pad * 2 + tw + ((logo.width + pad * 1.4) if logo is not None else 0)
+        bw = int(min(max_w, bw + int(unit * 0.008)))
+        card = _rounded(bw, bh, int(unit * 0.016), (255, 255, 255, 236))
+        d = ImageDraw.Draw(card)
+        o = 14
+        # thin accent bar on the reading edge
+        bar_x = o if not self.arabic else o + bw - int(unit * 0.006)
+        d.rounded_rectangle((bar_x, o + pad * 0.7, bar_x + int(unit * 0.006), o + bh - pad * 0.7), 2, fill=self.brand.accent)
+        x = o + pad + int(unit * 0.006)
+        if logo is not None and not self.arabic:
+            card.alpha_composite(logo, (x, o + (bh - logo.height) // 2))
+            x += logo.width + int(pad * 1.4)
+        right_edge = o + bw - pad - (logo.width + int(pad * 1.4) if (logo is not None and self.arabic) else 0)
+        y = o + (bh - text_h) // 2
+        for ln in cta_lines:
+            sh = shape_for_pillow(ln)
+            tx = x if not self.arabic else right_edge - int(text_width(f_cta, sh))
+            d.text((tx, y), sh, font=f_cta, fill=self.brand.bg_top)
+            y += lh
+        if web:
+            sh = shape_for_pillow(web)
+            tx = x if not self.arabic else right_edge - int(text_width(f_web, sh))
+            d.text((tx, y + int(f_web.size * 0.2)), sh, font=f_web, fill=self.brand.accent)
+        if logo is not None and self.arabic:
+            card.alpha_composite(logo, (o + bw - pad - logo.width, o + (bh - logo.height) // 2))
+        return card
+
+    def _layout_end_strip(self, st: _BeatState) -> None:
+        """Scene videos: the end bar slides in at the emptiest bottom (or top) corner and stays to the end."""
+        W, H = self.W, self.H
+        card = self._end_strip(int(W * (0.66 if self.portrait else 0.32)))
+        bw, bh = card.width - 28, card.height - 28
+        cands = ["rb", "lb", "lt", "rt"] if self.arabic else ["lb", "rb", "lt", "rt"]
+        obstacles = self._obstacles(st.beat.set_name)
+        best, best_score = cands[0], None
+        for k, c in enumerate(cands):
+            x0, y0, x1, y1 = self._corner_rect(c, bw, bh)
+            r = (x0 / W, y0 / H, x1 / W, y1 / H)
+            area = max(1e-6, (r[2] - r[0]) * (r[3] - r[1]))
+            hit = sum(wt * max(0.0, min(r[2], a1) - max(r[0], a0)) * max(0.0, min(r[3], b1) - max(r[1], b0)) / area
+                      for (a0, b0, a1, b1, wt) in obstacles)
+            score = hit * 3.0 + self._busyness(st.beat.set_name, r) * 1.6 + 0.03 * k
+            if best_score is None or score < best_score:
+                best, best_score = c, score
+        x0, y0, x1, _ = self._corner_rect(best, bw, bh)
+        right = self._is_right(best)
+        st.corner = best
+        st.panel_side = "right" if right else "left"
+        st.headline_sprite = card
+        st.panel_xy = ((x1 - bw) - 14 if right else x0 - 14, y0 - 14)
+        st.callout_sprites, st.callout_xy, st.callout_times = [], [], []
+        st.chip_windows = []
+        dur = max(0.8, st.t1 - st.t0)
+        st.corner_in = min(0.3, dur * 0.15)
+        st.corner_out = dur + 10.0  # stays until the video ends
 
     def _end_card(self, max_w: int) -> Image.Image:
         unit = min(self.W, self.H)
