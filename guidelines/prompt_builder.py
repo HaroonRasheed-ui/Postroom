@@ -12,6 +12,7 @@ from guidelines.visual_styles import (
     LinkedInFormat,
     VisualStyle,
     classify_topic,
+    is_finance_text,
     resolve_linkedin_format,
     select_visual_style,
 )
@@ -118,9 +119,13 @@ def build_image_prompt(
     active_brand = brand or resolve_brand_guidelines(company)
     combined_text = " ".join(part for part in (brief, caption, image_brief) if part).strip()
     topic = classify_topic(combined_text)
+    if topic == "general" and is_finance_text(active_brand.industry):
+        topic = "accounting"  # a finance firm's general post still gets the finance styles
     language = _detect_language(combined_text)
     fmt = resolve_linkedin_format(image_format)
-    style = select_visual_style(combined_text, requested_style=visual_style, previous_style=previous_style)
+    style = select_visual_style(
+        combined_text, requested_style=visual_style, previous_style=previous_style, topic=topic
+    )
 
     has_people, has_saudi_female, has_saudi_male, has_intl = _detect_characters(
         f"{image_brief} {brief}", style
@@ -135,7 +140,8 @@ def build_image_prompt(
     # rejected every people-based image ("Missing mandatory Saudi ... attire instruction").
     has_saudi_female = has_saudi_female and saudi_market
     has_saudi_male = has_saudi_male and saudi_market
-    has_saudi_env = saudi_market and (
+    on_location = style.key == "subject_photography"
+    has_saudi_env = saudi_market and not on_location and (
         has_people
         or style.key in ("business_architecture", "corporate_photography", "corporate_event", "editorial_design")
         or topic in ("saudi_economic", "business_advisory", "auditing", "national_day")
@@ -144,13 +150,13 @@ def build_image_prompt(
     sections: list[str] = []
     applied_rules: list[str] = []
 
-    # 1. Main visual concept & style
+    # 1. The subject first (every model weighs the start of a prompt most), then the style
+    scene = image_brief.strip() or f"People at work at {active_brand.official_name} ({active_brand.industry})."
+    sections.append(f"Primary scene: {scene.rstrip('.')}.")
     sections.append(
-        f"LinkedIn {fmt.key} visual ({fmt.width}x{fmt.height} composition) for "
-        f"{active_brand.official_name} ({active_brand.industry}). "
-        f"Visual style: {style.label}. {style.direction}"
+        f"Visual style: {style.label}. {style.direction} "
+        f"For {active_brand.official_name} ({active_brand.industry}), {fmt.key} {fmt.width}x{fmt.height} composition."
     )
-    sections.append(f"Primary scene: {image_brief.strip() or 'Executive financial advisory scene.'}")
     applied_rules.append(f"style:{style.key}")
     applied_rules.append(f"format:{fmt.key}")
 
@@ -176,6 +182,12 @@ def build_image_prompt(
     if has_saudi_env:
         sections.append(cultural.environment_instruction)
         applied_rules.append("mandatory_saudi_environment")
+    elif saudi_market and on_location:
+        sections.append(
+            "Set it in a real Saudi location that fits the subject, with locally accurate details, "
+            "and no foreign landmarks."
+        )
+        applied_rules.append("saudi_location")
 
     # 6. Brand identity & color mood (never generate fake AI logos)
     sections.append(

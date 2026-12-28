@@ -309,7 +309,8 @@ def cloudflare_image_models() -> list[str]:
 
 
 def _cloudflare_image_bytes(
-    acct: str, tok: str, model: str, prompt: str, aspect: str, size: tuple[int, int] | None = None
+    acct: str, tok: str, model: str, prompt: str, aspect: str, size: tuple[int, int] | None = None,
+    negative: str = "",
 ) -> bytes | None:
     """One image from one Workers AI model (JSON base64 or raw image reply), or None."""
     w, h = size or {"9:16": (768, 1344), "1:1": (1024, 1024)}.get(aspect, (1344, 768))
@@ -318,6 +319,8 @@ def _cloudflare_image_bytes(
         body["steps"] = 6  # square output; the renderer crops it
     else:
         body.update(width=w, height=h)
+    if negative and "phoenix" in model:
+        body["negative_prompt"] = negative[:1000]
     r = httpx.post(f"{_CF_BASE.format(acct=acct)}/run/{model}", json=body,
                    headers={"Authorization": f"Bearer {tok}"}, timeout=120.0)
     r.raise_for_status()
@@ -362,7 +365,9 @@ def cloudflare_post_image_models() -> list[str]:
     return [m.strip() for m in raw.split(",") if m.strip()] or list(POST_IMAGE_MODELS)
 
 
-def cloudflare_post_image(prompt: str, width: int, height: int, *, min_side: int = 700) -> tuple[bytes, str] | None:
+def cloudflare_post_image(
+    prompt: str, width: int, height: int, *, min_side: int = 700, negative: str = ""
+) -> tuple[bytes, str] | None:
     """Free post image from Cloudflare Workers AI: each of :func:`cloudflare_post_image_models` in turn,
     at the post's own aspect ratio (long side about 1344 px). Returns (image bytes, model) or None when
     Cloudflare is not configured, the daily free quota is used up, or every model fails."""
@@ -375,7 +380,7 @@ def cloudflare_post_image(prompt: str, width: int, height: int, *, min_side: int
 
     for model in cloudflare_post_image_models():
         try:
-            data = _cloudflare_image_bytes(acct, tok, model, prompt, "", size)
+            data = _cloudflare_image_bytes(acct, tok, model, prompt, "", size, negative)
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             logger.warning("Cloudflare post image %s failed: %s", model, safe_error(exc))
             continue

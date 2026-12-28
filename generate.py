@@ -418,7 +418,8 @@ def render_image_bytes(
     if source != "paid":
         from video_engine.ai_clients import cloudflare_post_image
 
-        free = cloudflare_post_image(prompt, fmt.width, fmt.height)
+        free_prompt, negative = free_model_prompt(prompt)
+        free = cloudflare_post_image(free_prompt, fmt.width, fmt.height, negative=negative)
         if free:
             blob, cf_model = free
             logger.info("Post image made free with Cloudflare %s", cf_model)
@@ -444,6 +445,29 @@ def render_image_bytes(
         logo_applied=logo_applied,
     )
     return png_bytes, report
+
+
+def free_model_prompt(prompt: str, limit: int = 1400) -> tuple[str, str]:
+    """Shape the full image prompt for the free models: they follow plain positive description and
+    tend to draw what a "no X" list names, so the negative list moves out (Phoenix takes it as a
+    negative prompt), the logo-corner note is dropped (the real logo is added afterwards), and the
+    prompt is cut at a sentence boundary so the subject, which comes first, always survives."""
+    body, _, negatives = prompt.partition("Negative constraints:")
+    body = body.replace(
+        "Important rendering rule: generate a clean visual without embedded words, letters, "
+        "numbers, garbled Arabic or English text, watermarks, or AI-invented company logos.",
+        "",
+    )
+    body = re.sub(r"Leave a clean, unobstructed[^.]*\.", "", body)
+    body = re.sub(r"\s+", " ", body).strip()
+    body = f"Photorealistic, high detail. {body} The image has no writing, captions or logos anywhere."
+    if len(body) > limit:
+        cut = body[:limit]
+        body = cut[: cut.rfind(". ") + 1] or cut
+    negative = "text, letters, words, watermark, logo, cartoon, blurry, distorted face, extra fingers, " + re.sub(
+        r"\bno\b\s*", "", negatives.strip().rstrip(".")
+    )
+    return body, negative[:900]
 
 
 def image_source() -> str:

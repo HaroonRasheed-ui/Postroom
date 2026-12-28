@@ -47,8 +47,8 @@ def build_video_prompt(
         )
         if brand.require_saudi_context:
             sys_msg += (
-                " The company operates in Saudi Arabia: use an authentic Riyadh/KAFD modern corporate "
-                "environment and respectful Saudi business attire."
+                " The company operates in Saudi Arabia: set it in an authentic Saudi location that fits "
+                "this business (its real workplace, not a generic office tower) with respectful Saudi attire."
             )
         user_msg = (
             f"Company: {brand.official_name}\n"

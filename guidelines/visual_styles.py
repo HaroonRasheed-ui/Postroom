@@ -30,6 +30,17 @@ class VisualStyle:
 
 
 VISUAL_STYLES: dict[str, VisualStyle] = {
+    "subject_photography": VisualStyle(
+        key="subject_photography",
+        label="Real-World Subject Photography",
+        direction=(
+            "Photorealistic documentary-style photograph of the real subject of this post, taken on "
+            "location where this business actually works (for example the warehouse floor, clinic, "
+            "kitchen, site or shop), with real people doing the work, natural light, true-to-life "
+            "colors, sharp focus on the subject and a believable, uncluttered background."
+        ),
+        allows_people=True,
+    ),
     "corporate_photography": VisualStyle(
         key="corporate_photography",
         label="Corporate Photography",
@@ -110,12 +121,13 @@ VISUAL_STYLES: dict[str, VisualStyle] = {
 }
 
 TOPIC_STYLE_PRIORITY: dict[str, tuple[str, ...]] = {
+    "general": ("subject_photography", "corporate_photography"),
     "accounting": ("editorial_design", "financial_infographic", "conceptual_illustration", "corporate_photography"),
     "auditing": ("corporate_photography", "editorial_design", "financial_infographic"),
     "tax_compliance": ("financial_infographic", "data_visualization", "editorial_design", "corporate_photography"),
     "business_advisory": ("corporate_photography", "business_architecture", "conceptual_illustration"),
     "saudi_economic": ("business_architecture", "data_visualization", "corporate_event"),
-    "corporate_announcement": ("typography_led", "business_architecture", "corporate_event"),
+    "corporate_announcement": ("subject_photography", "corporate_event", "business_architecture"),
     "ramadan_eid": ("typography_led", "conceptual_illustration", "editorial_design"),
     "national_day": ("business_architecture", "typography_led", "corporate_event"),
 }
@@ -136,24 +148,39 @@ def classify_topic(text: str) -> str:
         return "tax_compliance"
     if any(w in low for w in ("audit", "auditing", "socpa", "assurance", "مراجعة", "تدقيق")):
         return "auditing"
-    if any(w in low for w in ("gdp", "vision 2030", "riyadh", "kafd", "economy", "economic", "رؤية 2030", "اقتصاد")):
+    if any(w in low for w in ("gdp", "vision 2030", "kafd", "economy", "economic", "رؤية 2030", "اقتصاد")):
         return "saudi_economic"
     if any(w in low for w in ("announce", "launch", "partnership", "award", "welcome", "إعلان", "شراكة")):
         return "corporate_announcement"
     if any(w in low for w in ("advisory", "consult", "strategy", "board", "executive", "استشار")):
         return "business_advisory"
-    return "accounting"
+    if is_finance_text(low):
+        return "accounting"
+    return "general"
+
+
+FINANCE_WORDS = (
+    "account", "bookkeep", "financ", "ledger", "cfo", "invoice", "payroll", "cpa", "balance sheet",
+    "cash flow", "profit", "budget", "valuation", "investment", "محاسب", "مالي",
+)
+
+
+def is_finance_text(text: str) -> bool:
+    """True when the text is about accounting or finance (those posts keep the finance visual styles)."""
+    low = (text or "").lower()
+    return any(w in low for w in FINANCE_WORDS)
 
 
 def select_visual_style(
     text: str,
     requested_style: str | None = None,
     previous_style: str | None = None,
+    topic: str | None = None,
 ) -> VisualStyle:
     req = (requested_style or "auto").strip().lower()
     if req in VISUAL_STYLES:
         return VISUAL_STYLES[req]
-    topic = classify_topic(text)
+    topic = topic or classify_topic(text)
     candidates = TOPIC_STYLE_PRIORITY.get(topic, ("corporate_photography", "editorial_design"))
     for candidate in candidates:
         if candidate != (previous_style or "").strip().lower():
