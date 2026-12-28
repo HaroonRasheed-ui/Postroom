@@ -654,26 +654,17 @@ export default function VideoWorkspace({
         scenes: plan.scenes || [],
       });
 
-      const planCaption = plan.platform_caption || "";
-      const opts =
-        Array.isArray(plan.caption_options) && plan.caption_options.length
-          ? plan.caption_options
-          : planCaption
-            ? [planCaption]
-            : [];
-      setCaptionOptions(opts);
-      setCaptionOptionIdx(0);
-      setCaptionSourceHint(
-        plan.caption_detected
-          ? "Detected caption from your brief."
-          : opts.length > 1
-            ? `Option 1 of ${opts.length} (generated with hashtags).`
-            : ""
-      );
-
-      if (planCaption && (!publishCaption.trim() || publishCaption === lastAutoCaptionRef.current)) {
-        setPublishCaption(planCaption);
-        lastAutoCaptionRef.current = planCaption;
+      // Only a caption the client wrote in the brief is used before the video exists. Otherwise the caption is
+      // written from the finished video's voiceover (job.settings.caption) and the plan never touches the box.
+      const planCaption = plan.caption_detected ? plan.platform_caption || "" : "";
+      if (planCaption) {
+        setCaptionOptions([planCaption]);
+        setCaptionOptionIdx(0);
+        setCaptionSourceHint("Detected caption from your brief.");
+        if (!publishCaption.trim() || publishCaption === lastAutoCaptionRef.current) {
+          setPublishCaption(planCaption);
+          lastAutoCaptionRef.current = planCaption;
+        }
       }
 
       if (durationChanged) {
@@ -815,13 +806,6 @@ export default function VideoWorkspace({
             // Written from what the finished video says, for this platform.
             lastAutoCaptionRef.current = smart;
             return smart;
-          }
-          if (!cur.trim()) {
-            if (lastPlanRef.current?.platform_caption) {
-              lastAutoCaptionRef.current = lastPlanRef.current.platform_caption;
-              return lastPlanRef.current.platform_caption;
-            }
-            fetchPlanRef.current(false);
           }
           return cur;
         });
@@ -2829,7 +2813,7 @@ export default function VideoWorkspace({
                   <textarea
                     rows={4}
                     maxLength={3000}
-                    placeholder="Caption for this platform"
+                    placeholder={activeJob && activeJob.status !== "COMPLETED" ? "Your caption is being written from the finished video..." : "Caption for this platform"}
                     value={publishCaption}
                     onChange={(e) => {
                       lastAutoCaptionRef.current = "";

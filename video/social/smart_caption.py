@@ -20,18 +20,35 @@ logger = logging.getLogger(__name__)
 
 # How each platform likes to be written for.
 PLATFORM_RULES: dict[str, dict[str, Any]] = {
-    "linkedin": {"name": "LinkedIn", "tags": (3, 5), "max": 1200, "emoji": "none or at most one",
-                 "style": "professional and insightful: a strong first line, 2 to 3 short lines on the business "
-                          "value, then a soft call to action"},
+    "linkedin": {"name": "LinkedIn", "tags": (3, 5), "max": 1300, "emoji": "none, or one at most",
+                 "style": "a polished LinkedIn post that reads as if a respected industry leader wrote it. Line 1: a "
+                          "bold insight, a surprising truth or a sharp question about the READER'S business (under "
+                          "15 words, not the company name). Then a blank line and 2 to 3 short paragraphs of 1 to 2 "
+                          "sentences: the problem leaders face, then the concrete value from the video with one "
+                          "specific detail, written as expertise, not an advert. Then a blank line and a call to "
+                          "action that invites a conversation (a question to comment on, or a demo/consultation). "
+                          "Then a blank line and the hashtags. 500 to 1100 characters"},
     "instagram": {"name": "Instagram", "tags": (8, 12), "max": 1500, "emoji": "2 to 4 fitting emojis",
-                  "style": "warm and visual: a catchy hook, 2 to 3 short lines, a clear call to action"},
+                  "style": "a scroll-stopping first line (a relatable moment or a bold promise), 2 to 4 short punchy "
+                           "lines, line breaks between them, a clear call to action (save, share, DM or link in "
+                           "bio), then hashtags mixing broad, niche and local tags"},
     "facebook": {"name": "Facebook", "tags": (3, 6), "max": 900, "emoji": "1 to 2 emojis",
-                 "style": "friendly and conversational: hook, 2 short lines, call to action"},
+                 "style": "friendly and conversational, like talking to the local business community: a relatable "
+                          "opener, 2 short lines of value, a call to action that invites a comment or a message"},
     "tiktok": {"name": "TikTok", "tags": (3, 5), "max": 300, "emoji": "1 to 2 emojis",
-               "style": "very short and punchy: one hook line under 120 characters"},
+               "style": "very short and punchy, native to TikTok: one curiosity hook under 110 characters (POV, "
+                        "'nobody tells you', 'stop doing this'), then the hashtags"},
     "x": {"name": "X", "tags": (1, 2), "max": 270, "emoji": "at most one",
-          "style": "one sharp sentence and a call to action, the whole post under 260 characters"},
+          "style": "one sharp, quotable sentence with a point of view, then a short call to action; under 260 "
+                   "characters in total"},
 }
+
+# Different opening each time the captions are written (so "more options" gives fresh ones).
+_HOOK_TYPES = (
+    "a surprising fact or number", "a direct question to the reader", "a bold contrarian statement",
+    "a relatable everyday frustration", "a quick before-and-after contrast", "a lesson learned from clients",
+    "a common mistake and its cost", "a clear promise of a result",
+)
 
 # Generation-prompt boilerplate that must never reach a caption.
 _PROMPT_JUNK = re.compile(
@@ -177,20 +194,28 @@ def build_caption_package(*, company: dict[str, Any] | None, platform: str | Non
     topic = clean_source_text(brief)
     points = [h for h in (headlines or []) if h and not _PROMPT_JUNK.search(h)]
     lang = {"ar": "Arabic", "ur": "Urdu"}.get((language or "en")[:2], "English")
+    import random as _random
+
+    hooks = _random.sample(_HOOK_TYPES, 3)
     system = (
-        f"You write {rule['name']} captions for a company's own video post. Style: {rule['style']}. Emojis: "
-        f"{rule['emoji']}. Hashtags: {rule['tags'][0]} to {rule['tags'][1]}, relevant to the business and the video, "
-        f"on the last line. Language: {lang}. Base the caption ONLY on what the video says; mention the brand once. "
-        "Never write labels such as 'Caption:', 'Hook:' or 'Hashtags:', no markdown, no em or en dashes, no colour "
-        "codes, nothing about cameras, scenes, footage or prompts. Reply as JSON: "
-        '{"variants": [{"label": "Hook first", "caption": "..."}, {"label": "Value list", "caption": "..."}, '
-        '{"label": "Short", "caption": "..."}]}'
+        f"You are a senior social media copywriter writing the {rule['name']} caption for a company's own video post. "
+        f"Format: {rule['style']}. Emojis: {rule['emoji']}. Hashtags: {rule['tags'][0]} to {rule['tags'][1]}, "
+        f"specific to the business, its industry and its market (never generic tags like #video or #business alone), "
+        f"on the last line. Language: {lang}. Write about the MESSAGE of the video (what it says and the value for "
+        "the viewer), using the narration as the source; mention the brand at most once. NEVER describe what the "
+        "video looks like: no people, clothes, faces, gestures, office, setting, camera, scenes, footage, prompts. "
+        "Never copy the narration word for word; never use the clichés unlock, elevate, game-changer, seamless, "
+        "cutting-edge, look no further, in today's fast-paced world, take your business to the next level. Never "
+        "write labels such as 'Caption:', 'Hook:' or 'Hashtags:'; no markdown, no em or en dashes. Write three "
+        f"genuinely different captions, opening with: 1) {hooks[0]}, 2) {hooks[1]}, 3) {hooks[2]}. Reply as JSON: "
+        '{"variants": [{"label": "...", "caption": "..."}, {"label": "...", "caption": "..."}, '
+        '{"label": "...", "caption": "..."}]} where each label names its angle in 1 to 3 words.'
     )
     user = (f"Company: {comp.get('company_name') or ''}\nWhat they do: {comp.get('what_they_do') or ''}\n"
             f"Website: {comp.get('website') or ''}\nCall to action: {comp.get('cta') or ''}\n"
             f"Video narration: {spoken or '(no voiceover)'}\n"
             + (f"On-screen titles: {', '.join(points[:6])}\n" if points else "")
-            + (f"Topic: {topic}\n" if topic and not spoken else ""))
+            + (f"Topic notes (may describe visuals: use only the message): {topic[:1500]}\n" if topic and not spoken else ""))
     variants: list[dict[str, str]] = []
     raw = _ask_llm(system, user) if (spoken or points or topic) else None
     if raw:
@@ -204,7 +229,9 @@ def build_caption_package(*, company: dict[str, Any] | None, platform: str | Non
             variants = []
     source = "ai" if variants else "narration"
     if not variants:
-        base = spoken or ". ".join(points) or topic or str(comp.get("what_they_do") or "")
+        # Never the brief here: it describes scenes and people, not the message.
+        base = spoken or ". ".join(points) or ". ".join(
+            x for x in (str(comp.get("what_they_do") or "").strip(), str(comp.get("offer") or "").strip()) if x)
         variants = [{"label": "From the video", "caption": _fit(_tidy(_fallback(comp, base, pk)), pk)}]
         sents = [x.strip() for x in re.split(r"(?<=[.!?؟])\s+", base) if len(x.strip()) > 3]
         cta = str(comp.get("cta") or "").strip() or (f"Visit {comp.get('website')}" if comp.get("website") else "")

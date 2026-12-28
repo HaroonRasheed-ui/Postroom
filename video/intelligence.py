@@ -332,14 +332,18 @@ def generate_platform_caption(
     if language == "ar" and not re.search(r"[\u0600-\u06FF]", opt_primary):
         opt_primary = f"{brand.official_name} — {core}\n{tags}"
 
+    _templates = (opt_primary, opt_alt1, opt_alt2)  # no longer pre-filled into the post box (see below)
     if embedded:
         if "#" not in embedded:
             embedded = f"{embedded}\n\n{tags}"
         caption = embedded
-        caption_options = [embedded, opt_primary.strip(), opt_alt1.strip()]
+        caption_options = [embedded]
     else:
-        caption = opt_primary.strip()
-        caption_options = [opt_primary.strip(), opt_alt1.strip(), opt_alt2.strip()]
+        # No caption written by the client: a video's caption is written from the FINISHED video's voiceover
+        # (worker._attach_caption / video.social.smart_caption), never from the brief, which describes scenes,
+        # people and clothes rather than the message. Nothing here pre-fills the post box.
+        caption = ""
+        caption_options = []
 
     return {
         "platform": norm,

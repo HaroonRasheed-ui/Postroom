@@ -114,6 +114,26 @@ def build_video_prompt(
 # ------------------------------------------------------------------------------------------- idea suggestions
 
 # Short-video formats that perform well right now, per platform (the model picks one that suits the business).
+# Angles that work on each platform; one is picked at random per click (with the format and the service).
+_ANGLES: dict[str, tuple[str, ...]] = {
+    "linkedin": ("a thought-leadership insight with one concrete number", "a client result told as a short case study",
+                 "the costly mistake most leaders in this industry make", "a 3-step framework the audience can use",
+                 "a behind-the-scenes look at how the team solves a real problem", "a local market or Vision 2030 trend "
+                 "and what it means for the audience", "the question clients ask most, answered", "a myth the industry "
+                 "still believes, and the fact"),
+    "instagram": ("a relatable daily struggle and the satisfying fix", "a quick before and after", "3 fast tips worth "
+                  "saving", "a day in the life of the team", "POV: the moment the problem disappears", "a myth vs fact "
+                  "in 15 seconds", "a mini demo of the result", "the thing nobody tells business owners"),
+    "tiktok": ("POV: the moment it finally works", "stop doing this, do this instead", "things nobody tells you about",
+               "a 3-second hook question then the answer", "a relatable fail then the fix", "a quick before and after",
+               "a speed-run demo of the result"),
+    "facebook": ("a short customer story", "a question to the local business community", "3 practical tips",
+                 "ask the expert: one common question", "a before and after", "a behind-the-scenes moment"),
+    "x": ("one bold fact and the fix", "a contrarian take", "a quick before and after"),
+}
+
+_RECENT_IDEAS: dict[tuple[str, str], list[str]] = {}
+
 _TREND_FORMATS: dict[str, tuple[str, ...]] = {
     "linkedin": ("3 signs your business has outgrown its current tools", "Before vs after", "Myth vs fact",
                  "One problem, one fix, one result", "What we see every week at our clients", "A quick client win"),
@@ -144,17 +164,43 @@ def suggest_video_idea(company: dict[str, Any], *, platform: str = "", duration:
     words = max(12, int(duration * 2.3))
     fmts = _TREND_FORMATS.get(pk, _TREND_FORMATS["linkedin"])
     lang = {"ar": "Arabic", "ur": "Urdu"}.get((language or "en")[:2], "English")
+    services = [x.strip() for x in _re.split(r",| and |\n", what) if 2 < len(x.strip()) < 60][:6] or [what or "our services"]
+    key = (name.lower(), pk)
+    recent = _RECENT_IDEAS.setdefault(key, [])
+    # Every click: a different format, angle and service focus, and the last ideas to stay away from.
+    used = " ".join(recent[-4:]).lower()
+    fresh_fmts = [f for f in fmts if f.lower()[:18] not in used] or list(fmts)
+    fmt = random.choice(fresh_fmts)
+    angle = random.choice(_ANGLES.get(pk, _ANGLES["linkedin"]))
+    focus = random.choice(services)
+    platform_tips = {
+        "linkedin": "professional thought leadership for decision makers; the first 2 seconds state a bold insight",
+        "instagram": "a Reel: the hook lands in the first second, quick cuts, relatable and visual, made to be saved",
+        "tiktok": "native TikTok: a curiosity hook in the first second, fast, human and a little playful",
+        "facebook": "community-minded and warm, easy to share with other local business owners",
+        "x": "short, punchy, one strong point",
+    }.get(pk, "")
     system = (
-        "You are a social video strategist. Suggest ONE short video idea for this company that would do well on "
-        f"{pk} right now, using one of these popular formats: {', '.join(fmts)}. The idea must be about what the "
-        "company actually sells and the problems of its real customers (never unrelated scenes such as doctors, "
-        "labs or classrooms unless that is the business). Write in plain words for a business owner, as one short "
-        f"paragraph describing what we see, then a line 'Voiceover:' with about {words} words in {lang} that fits "
-        f"{duration} seconds, ending with the call to action. No colour codes, no camera or lens jargon, no hashtags. "
-        'Reply as JSON: {"idea": "..."}'
+        "You are a social video strategist. Suggest ONE fresh short video idea for this company for "
+        f"{pk} ({platform_tips}). Use EXACTLY this format: \"{fmt}\". Angle: {angle}. Focus on: {focus}. The idea "
+        "must be about what the company actually sells and the real problems of its customers (never unrelated "
+        "scenes such as doctors, labs or classrooms unless that is the business), specific and unique, not a "
+        "generic advert. Write in plain words for a business owner, as one short paragraph describing what we see, "
+        f"then a line 'Voiceover:' with about {words} words in {lang} that fits {duration} seconds, ending with the "
+        "call to action. No colour codes, no camera or lens jargon, no hashtags. "
+        + (f"It must be clearly DIFFERENT from these earlier ideas: {' || '.join(r[:220] for r in recent[-4:])}. "
+           if recent else "")
+        + 'Reply as JSON: {"idea": "..."}'
     )
     user = (f"Company: {name}\nWhat they do: {what}\nOffer: {offer}\nAudience: {audience}\nCall to action: {cta}\n"
-            f"Video length: {duration} seconds\nStyle: {style}\n" + (f"Owner's note: {brief}\n" if brief.strip() else ""))
+            f"Video length: {duration} seconds\nStyle: {style}\nRequest id: {random.randint(1000, 9999)}\n"
+            + (f"Owner's note: {brief}\n" if brief.strip() else ""))
+
+    def _remember(idea_text: str) -> str:
+        recent.append(idea_text)
+        del recent[:-8]
+        return idea_text
+
     try:
         from video_engine import ai_clients
 
@@ -162,13 +208,11 @@ def suggest_video_idea(company: dict[str, Any], *, platform: str = "", duration:
         m = _re.search(r"\{.*\}", raw or "", _re.DOTALL)
         idea = str((json.loads(m.group(0)) if m else {}).get("idea") or "").strip()
         if idea and not _re.search(r"#[0-9a-fA-F]{6}", idea):
-            return idea
+            return _remember(idea)
     except Exception:  # noqa: BLE001 - no model: a solid template below
         pass
     # Template idea from the company's own services (rotates format so repeated clicks differ).
-    services = [s.strip() for s in _re.split(r",| and |\n", what) if 2 < len(s.strip()) < 60][:3] or [what or "our services"]
-    fmt = random.choice(fmts)
-    main = services[0]
+    main = focus
     if fmt.startswith("Before vs after") or "transformation" in fmt:
         scene = (f"Before: a business owner struggling with slow, manual work and scattered information. After: the "
                  f"same team working smoothly with {main} from {name}, clear dashboards and happy customers.")
@@ -186,4 +230,4 @@ def suggest_video_idea(company: dict[str, Any], *, platform: str = "", duration:
     vo_words = vo.split()
     if len(vo_words) > words + 6:
         vo = " ".join(vo_words[: words + 4]).rstrip(",.") + f". {cta}."
-    return f"Video idea for {name}, in the popular \"{fmt}\" format. {scene}\nVoiceover: {vo}"
+    return _remember(f"Video idea for {name}, in the popular \"{fmt}\" format. {scene}\nVoiceover: {vo}")
