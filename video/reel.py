@@ -68,10 +68,10 @@ def broll_count_for(duration_seconds: float) -> int:
     except ValueError:
         cap = 4
     d = float(duration_seconds or 0)
-    if d < 4:
+    if d < 8:
+        # A cutaway in a very short clip is a second or so on screen but a whole paid render and minutes of
+        # waiting: short presenter clips are the presenter alone.
         n = 0
-    elif d <= 7:
-        n = 1
     elif d <= 11:
         n = 2
     elif d <= 16:

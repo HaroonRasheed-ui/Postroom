@@ -2600,14 +2600,23 @@ class VideoWorker:
                 shots = reel.plan_shots(vo_s, words, n_broll)
                 chunks = reel.plan_avatar_chunks(shots, vo_s, chunk_limit)
                 chunk_futs = _launch_avatar(chunks)
+            # B-roll starts as soon as fal has ACCEPTED every presenter render (the portrait, sign-in and rate
+            # limits have passed, which is what used to fail), so the cutaways render alongside the presenter
+            # instead of after it. A presenter that fails later still aborts (and cancels) the B-roll.
+            broll_futs: dict[int, Any] = {}
             pending = set(chunk_futs)
             while pending:
-                done, pending = wait(pending, timeout=5, return_when=FIRST_EXCEPTION)
+                done, pending = wait(pending, timeout=1 if not broll_futs and n_broll else 5,
+                                     return_when=FIRST_EXCEPTION)
                 jobs.touch_job(job_id)
                 failed = next((f.exception() for f in done if f.exception() is not None), None)
                 if failed is not None:
                     abort.set()
                     raise failed
+                if n_broll and not broll_futs and len(submitted) >= len(chunks):
+                    logger.info("Job %s presenter accepted by fal at %.1fs; starting %d B-roll clip(s) alongside",
+                                job_id, time.monotonic() - t0, n_broll)
+                    broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
             avatar = [f.result() for f in chunk_futs]
             total_cost = sum(a[2] for a in avatar)
             for a in avatar:
@@ -2616,9 +2625,8 @@ class VideoWorker:
                     cleanup_urls.append(a[1])
             logger.info("Job %s presenter rendered at %.1fs", job_id, time.monotonic() - t0)
 
-            # Only order paid fal.ai B-roll AFTER the presenter portrait and avatar render succeed, so a
-            # portrait/auth/rate-limit failure on the main presenter never spends real fal.ai credits on cutaways.
-            broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
+            if n_broll and not broll_futs:  # presenter came back from cache before any submission
+                broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
             grace_until = time.monotonic() + float(os.getenv("VIDEO_BROLL_GRACE_SECONDS", "60") or 60)
             broll_clips: dict[int, Path] = {}
             for i, fut in broll_futs.items():

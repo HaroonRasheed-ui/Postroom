@@ -149,6 +149,9 @@ def _fallback(company: dict[str, Any], narration: str, pk: str) -> str:
 
 
 def _fit(text: str, pk: str) -> str:
+    from video.social.post_format import format_post
+
+    text = format_post(text)  # message, blank line, hashtags
     mx = PLATFORM_RULES[pk]["max"]
     if len(text) <= mx:
         return text

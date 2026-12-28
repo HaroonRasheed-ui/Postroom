@@ -172,12 +172,26 @@ def _complete(provider: str, model: str, system: str, user: str, temperature: fl
     return _parse_json(content)
 
 
+def _platform_caption_rule(platform: str) -> tuple[str, str]:
+    """(platform name, the caption format for it): length, structure, emojis and hashtags per platform."""
+    from video.social.smart_caption import PLATFORM_RULES, platform_key
+
+    rule = PLATFORM_RULES[platform_key(platform or "linkedin")]
+    fmt = (
+        f"{rule['style']}. Emojis: {rule['emoji']}. Hashtags: {rule['tags'][0]} to {rule['tags'][1]} specific, "
+        "trending tags for this business, its industry and market, ALL on the last line, after one blank line, "
+        "never glued to the text. Use line breaks (\\n) between short paragraphs"
+    )
+    return rule["name"], fmt
+
+
 def strategize(
     company: dict[str, Any],
     provider: str,
     model: str,
     avoid_angle: str,
     brief: str = "",
+    platform: str = "linkedin",
 ) -> dict[str, Any]:
     brief = (brief or "").strip()[:1200]
     if brief:
@@ -189,16 +203,18 @@ def strategize(
     else:
         direction = "No topic was given. Invent one fresh post from the company profile."
         user = _profile_block(company)
+    pname, pformat = _platform_caption_rule(platform)
     system = (
-        "You are a LinkedIn creative director. "
+        f"You are a senior {pname} creative director and copywriter. "
         f"{direction} Return only JSON with keys angle, captions, recommended, art_direction. "
-        "captions is an array of exactly 3 strings. recommended is 0, 1, or 2. "
-        "Each caption is 140 to 220 characters. The first sentence must stand alone when the feed cuts the rest. "
-        "One concrete idea: a buyer moment, a result, or a before and after. "
+        "captions is an array of exactly 3 strings, each a complete post with genuinely different hooks. "
+        "recommended is 0, 1, or 2. "
+        f"Each caption follows this {pname} format: {pformat}. "
+        "The first line must stand alone when the feed cuts the rest. "
+        "One concrete idea: a buyer moment, a result, or a before and after, with one specific detail. "
         f"Do not reuse this previous angle: {avoid_angle or 'none'}. "
         f"Never use these phrases: {', '.join(BANNED)}. "
         "Match the voice. Use the company name only if the sentence needs it. "
-        "At most two specific hashtags at the end. No emoji. "
         "Write to the named audience. "
         "art_direction is one sentence for a square photograph with no text, letters, or logos in the frame."
     )
@@ -234,11 +250,14 @@ def edit_caption(
     model: str,
     caption: str,
     art_direction: str,
+    platform: str = "linkedin",
 ) -> dict[str, str]:
+    pname, pformat = _platform_caption_rule(platform)
     system = (
-        "You tighten one LinkedIn caption. Return only JSON with keys caption, alt_text, image_brief. "
-        "caption stays 140 to 220 characters, keeps the same idea, and makes the first line sharper. "
-        f"Never use these phrases: {', '.join(BANNED)}. No emoji. At most two specific hashtags. "
+        f"You polish one {pname} post. Return only JSON with keys caption, alt_text, image_brief. "
+        f"caption keeps the same idea and this {pname} format: {pformat}. Make the first line sharper and every "
+        "sentence specific; keep the hashtags on their own last line. "
+        f"Never use these phrases: {', '.join(BANNED)}. "
         "alt_text is one sentence for a screen reader and has no hashtags. "
         "image_brief describes a square photograph. No words, letters, logos, or interface in the picture. "
         "Use the brand colors only as a color mood."
@@ -249,9 +268,12 @@ def edit_caption(
         f"Starting art direction:\n{art_direction or 'A single concrete scene from the caption.'}"
     )
     data = _complete(provider, model, system, user, 0.4)
+    from video.social.post_format import format_post
+
     final = str(data.get("caption") or caption).strip()
     if not final:
         final = caption
+    final = format_post(final, platform)
     return {
         "caption": final,
         "alt_text": str(data.get("alt_text") or f"Image for {company['company_name']}").strip(),

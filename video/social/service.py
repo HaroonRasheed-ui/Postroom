@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from video.social.post_format import format_post
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -520,6 +521,7 @@ def publish_video_to_platforms(
     Publish a completed video to one or more platforms independently.
     Protects temporary video asset during upload and prevents duplicate publishing.
     """
+    caption = format_post(caption)  # message, blank line, hashtags: on every platform
     video_path, asset = _resolve_job_video(job_id, company_id)
     probe = _probe_for_job_video(video_path, probe_fn=probe_fn)
     clean_idem = (idempotency_key or "").strip() or None
@@ -884,6 +886,7 @@ def publish_post_to_meta(
 
     Marks the connection as ``needs_reconnect`` if Meta rejects the token (e.g. error code 190).
     """
+    caption = format_post(caption)  # message, blank line, hashtags: on every platform
     from video.social.publishers import FacebookPageVideoPublisher, InstagramReelsPublisher
 
     if platform not in ("facebook_page", "instagram_reels"):
@@ -947,6 +950,7 @@ def publish_post_to_x(
     image_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     """Publish a text or image post to X (Twitter) via API v2, logging usage and mapping 401/402/429."""
+    caption = format_post(caption)  # message, blank line, hashtags: on every platform
     from video.social.publishers import TwitterXVideoPublisher
 
     creds = _get_platform_credentials(company_id, "twitter_x")
@@ -978,6 +982,7 @@ def publish_post_to_x(
 
 def publish_post_to_tiktok(*, company_id: int, caption: str = "", public_image_url: str | None = None) -> dict[str, Any]:
     """Publish a photo post to TikTok (the photo is pulled from a public, verified HTTPS link)."""
+    caption = format_post(caption)  # message, blank line, hashtags: on every platform
     from video.social.publishers import TikTokVideoPublisher
 
     creds = _get_platform_credentials(company_id, "tiktok")
@@ -1021,6 +1026,7 @@ def publish_post_to_platforms(
     public_image_url: str | None = None,
 ) -> dict[str, Any]:
     """Publish a post to one or more platforms independently so one failure does not block others."""
+    caption = format_post(caption)  # message, blank line, hashtags: on every platform
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
     for raw_plat in platforms:

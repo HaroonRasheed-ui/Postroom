@@ -22,6 +22,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 import db
 import generate
+from video.social.post_format import format_post
 import linkedin
 import temp_storage
 import theme
@@ -2831,10 +2832,11 @@ def _do_studio_generate(
     avoid = previous["angle"] if previous else ""
     previous_style = previous.get("visual_style") if previous else None
     try:
-        plan = generate.strategize(company, provider, model, avoid, visual_brief)
+        plan = generate.strategize(company, provider, model, avoid, visual_brief, platform=platform or "linkedin")
         chosen = plan["captions"][plan["recommended"]]
-        edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"])
-        final_caption = extracted.text if extracted.is_explicit else edited["caption"]
+        edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"],
+                                       platform=platform or "linkedin")
+        final_caption = format_post(extracted.text if extracted.is_explicit else edited["caption"], platform or "")
         img_plan = generate.build_image_plan(
             company,
             edited["image_brief"],
@@ -3070,7 +3072,7 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
         post_id = await linkedin.publish_image_post(
             access_token=access_token,
             member_sub=connection["member_sub"],
-            caption=caption[:3000],
+            caption=format_post(caption)[:3000],
             image_bytes=image_bytes,
             alt_text=draft.get("alt_text") or "",
         )
