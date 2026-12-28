@@ -45,7 +45,7 @@ PLATFORM_RULES: dict[str, dict[str, Any]] = {
 
 # Different opening each time the captions are written (so "more options" gives fresh ones).
 _HOOK_TYPES = (
-    "a surprising fact or number", "a direct question to the reader", "a bold contrarian statement",
+    "a surprising insight from the narration", "a direct question to the reader", "a bold contrarian statement",
     "a relatable everyday frustration", "a quick before-and-after contrast", "a lesson learned from clients",
     "a common mistake and its cost", "a clear promise of a result",
 )
@@ -207,6 +207,8 @@ def build_caption_package(*, company: dict[str, Any] | None, platform: str | Non
         f"on the last line. Language: {lang}. Write about the MESSAGE of the video (what it says and the value for "
         "the viewer), using the narration as the source; mention the brand at most once. NEVER describe what the "
         "video looks like: no people, clothes, faces, gestures, office, setting, camera, scenes, footage, prompts. "
+        "Never invent facts: no statistics, percentages, survey results, prices, client names, awards or claims "
+        "unless they appear in the narration, titles, notes or company details given here. "
         "Never copy the narration word for word; never use the clichés unlock, elevate, game-changer, seamless, "
         "cutting-edge, look no further, in today's fast-paced world, take your business to the next level. Never "
         "write labels such as 'Caption:', 'Hook:' or 'Hashtags:'; no markdown, no em or en dashes. Write three "

@@ -789,9 +789,20 @@ class GeminiTTSProvider:
         chain = [m.strip() for m in os.getenv("GEMINI_TTS_MODELS", "").split(",") if m.strip()] or list(GEMINI_TTS_CHAIN)
         errors: list[str] = []
         part = None
+        import time as _time
+
+        # A short line takes Gemini 3-20 s. A model that hangs must not hold the video for minutes: each try
+        # waits at most GEMINI_TTS_TIMEOUT_SECONDS and all tries together GEMINI_TTS_BUDGET_SECONDS, then the
+        # next voice in the free chain (Cloudflare, then Piper) takes over.
+        per_try = float(os.getenv("GEMINI_TTS_TIMEOUT_SECONDS", "40") or 40)
+        budget_end = _time.monotonic() + float(os.getenv("GEMINI_TTS_BUDGET_SECONDS", "75") or 75)
         for model in chain:
             if cancel_check and cancel_check():
                 raise VoiceoverError("Voiceover synthesis cancelled.")
+            left = budget_end - _time.monotonic()
+            if left < 5:
+                errors.append(f"{model}: skipped, Gemini voice time budget used up")
+                break
             follows_style = any(tag in model for tag in ("2.5-", "3.1-")) and voice.language != "ar"
             prompt = clean
             if follows_style:
@@ -808,7 +819,8 @@ class GeminiTTSProvider:
             }
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
-                r = httpx.post(url, json=body, headers={"x-goog-api-key": key}, timeout=120.0)
+                r = httpx.post(url, json=body, headers={"x-goog-api-key": key},
+                               timeout=httpx.Timeout(min(per_try, left), connect=10.0))
             except httpx.HTTPError as exc:
                 errors.append(f"{model}: {exc}")
                 continue

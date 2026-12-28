@@ -215,6 +215,7 @@ def strategize(
         f"Each caption follows this {pname} format: {pformat}. "
         "The first line must stand alone when the feed cuts the rest. "
         "One concrete idea: a buyer moment, a result, or a before and after, with one specific detail. "
+        "Never invent statistics, percentages, prices, client names or results that are not in the profile or brief. "
         f"Do not reuse this previous angle: {avoid_angle or 'none'}. "
         f"Never use these phrases: {', '.join(BANNED)}. "
         "Match the voice. Use the company name only if the sentence needs it. "
@@ -259,7 +260,8 @@ def edit_caption(
     system = (
         f"You polish one {pname} post. Return only JSON with keys caption, alt_text, image_brief. "
         f"caption keeps the same idea and this {pname} format: {pformat}. Make the first line sharper and every "
-        "sentence specific; keep the hashtags on their own last line. "
+        "sentence specific; keep the hashtags on their own last line. Add no statistics, percentages or claims "
+        "that the post did not already have. "
         f"Never use these phrases: {', '.join(BANNED)}. "
         "alt_text is one sentence for a screen reader and has no hashtags. "
         "image_brief describes a square photograph. No words, letters, logos, or interface in the picture. "

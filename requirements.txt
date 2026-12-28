@@ -1,4 +1,4 @@
-fastapi>=0.110
+fastapi>=0.115.3  # brings Starlette >= 0.40: video Range requests (seek, fast preview)
 uvicorn>=0.27
 httpx>=0.27
 openai>=1.40

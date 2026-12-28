@@ -1806,7 +1806,7 @@ def get_job_media(request: Request, job_id: int, download: int = 0):
     if path is None:
         return JSONResponse({"ok": False, "message": "Video file is missing."}, status_code=404)
 
-    headers = {}
+    headers = {"Cache-Control": "private, max-age=300"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="postroom-video-{job_id}.mp4"'
     return FileResponse(path, media_type=asset["content_type"], headers=headers)
@@ -2191,7 +2191,7 @@ def get_composed_media(request: Request, job_id: int, download: int = 0):
     path = storage.get_video_storage().resolve_existing(assets[0]["storage_key"])
     if path is None:
         return JSONResponse({"ok": False, "message": "Composed video file is missing."}, status_code=404)
-    headers = {}
+    headers = {"Cache-Control": "private, max-age=300"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="postroom-composed-{job_id}.mp4"'
     return FileResponse(path, media_type="video/mp4", headers=headers)

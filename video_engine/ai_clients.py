@@ -322,7 +322,7 @@ def _cloudflare_image_bytes(
     if negative and "phoenix" in model:
         body["negative_prompt"] = negative[:1000]
     r = httpx.post(f"{_CF_BASE.format(acct=acct)}/run/{model}", json=body,
-                   headers={"Authorization": f"Bearer {tok}"}, timeout=120.0)
+                   headers={"Authorization": f"Bearer {tok}"}, timeout=httpx.Timeout(60.0, connect=10.0))
     r.raise_for_status()
     if (r.headers.get("content-type") or "").startswith("image/"):
         return r.content or None
