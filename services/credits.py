@@ -408,10 +408,9 @@ def settle_job(job_id: int) -> dict[str, Any] | None:
             # A reported actual cost is used as is, including $0 (local / test renders cost nothing).
             cost = float(actual) if actual not in (None, "") else float(job["estimated_cost_usd"] or 0)
             charged = min(total, credits_for_usd(cost, s))
-        elif int(s["refund_on_failure"]):
-            charged = 0
         else:
-            charged = min(total, credits_for_usd(float(actual or 0), s))
+            # Never charge a single credit when a video fails, is cancelled, or never produces output.
+            charged = 0
         if status == "COMPLETED":
             needed = credits_for_usd(cost, s)
             if needed > total:

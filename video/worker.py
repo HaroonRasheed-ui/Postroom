@@ -2558,9 +2558,6 @@ class VideoWorker:
 
             vo_path, _ = self._synthesize_voiceover(job, plan["script"], lang=vo_lang, default_gender="male")
             vo_path, vo_s = self._fit_voiceover(job, vo_path, max_seconds=speech_s + 0.2)
-            # B-roll (~6 s per clip) is ordered once the voiceover exists: it still finishes long before the
-            # presenter (~30 s), and a voiceover failure no longer leaves paid clips behind.
-            broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
             logger.info("Job %s voiceover ready (%.1fs audio) at %.1fs", job_id, vo_s, time.monotonic() - t0)
             avatar_prompt = self._presenter_motion_prompt(
                 job, avatar_motion_prompt(resolve_persona(cast.gender, cast.age_group), personality=cast.personality))
@@ -2587,11 +2584,11 @@ class VideoWorker:
                 chunks = [(0.0, vo_s)]
                 chunk_futs = _launch_avatar(chunks)
                 words = reel.word_timings(Path(vo_path), plan["script"], language=vo_lang, total=vo_s)
-                shots = reel.plan_shots(vo_s, words, len(broll_futs))
+                shots = reel.plan_shots(vo_s, words, n_broll)
             else:
                 # Parallel renders: the seams must sit inside B-roll, so plan the cut first (~1-2 s).
                 words = reel.word_timings(Path(vo_path), plan["script"], language=vo_lang, total=vo_s)
-                shots = reel.plan_shots(vo_s, words, len(broll_futs))
+                shots = reel.plan_shots(vo_s, words, n_broll)
                 chunks = reel.plan_avatar_chunks(shots, vo_s, chunk_limit)
                 chunk_futs = _launch_avatar(chunks)
             pending = set(chunk_futs)
@@ -2610,8 +2607,10 @@ class VideoWorker:
                     cleanup_urls.append(a[1])
             logger.info("Job %s presenter rendered at %.1fs", job_id, time.monotonic() - t0)
 
-            # B-roll normally finishes long before the avatar; wait briefly for stragglers, then cut without them.
-            grace_until = time.monotonic() + float(os.getenv("VIDEO_BROLL_GRACE_SECONDS", "25") or 25)
+            # Only order paid fal.ai B-roll AFTER the presenter portrait and avatar render succeed, so a
+            # portrait/auth/rate-limit failure on the main presenter never spends real fal.ai credits on cutaways.
+            broll_futs = {i: pool.submit(_broll_task, i) for i in range(n_broll)}
+            grace_until = time.monotonic() + float(os.getenv("VIDEO_BROLL_GRACE_SECONDS", "60") or 60)
             broll_clips: dict[int, Path] = {}
             for i, fut in broll_futs.items():
                 try:
