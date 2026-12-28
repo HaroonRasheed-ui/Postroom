@@ -131,7 +131,7 @@ def avatar_chunk_seconds(model: str | None = None) -> float:
     15 s clip about as fast as a 5 s one (and needs >= 5 s of audio per request), so it is split only
     past fal's 15 s price step.
     """
-    if model == "fal-ai/bytedance/omnihuman/v2":
+    if model in ("fal-ai/bytedance/omnihuman/v1.5", "fal-ai/bytedance/omnihuman/v2"):
         return 15.0  # one take per ~15 s: natural continuity, and long narrations still render in parallel
     default = "10" if model == "minimax/h3-max/lip-sync/image-to-video" else "6"
     raw = os.getenv("VIDEO_AVATAR_CHUNK_SECONDS", "").strip() if model != "minimax/h3-max/lip-sync/image-to-video" else ""

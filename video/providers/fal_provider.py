@@ -64,7 +64,7 @@ H3_LIPSYNC_MODEL = "minimax/h3-max/lip-sync/image-to-video"
 H3_LIPSYNC_MIN_AUDIO_SECONDS = 5.0
 # ByteDance OmniHuman 2.0: photo + audio -> presenter with gestures driven by what is said, natural body
 # language and prompt-controlled camera/background motion. Audio 4-300 s, output == audio length, $0.105/s.
-OMNIHUMAN2_MODEL = "fal-ai/bytedance/omnihuman/v2"
+OMNIHUMAN2_MODEL = "fal-ai/bytedance/omnihuman/v1.5"
 TALKING_AVATAR_MODELS = (OMNIHUMAN2_MODEL, H3_LIPSYNC_MODEL, KLING_AVATAR_MODEL, KLING_AVATAR_PRO_MODEL)
 # Models whose output is exactly as long as the audio (no 5/10/15 s duration buckets).
 AUDIO_LENGTH_AVATAR_MODELS = (H3_LIPSYNC_MODEL, OMNIHUMAN2_MODEL)
@@ -284,8 +284,14 @@ def _map_fal_exception(exc: Exception) -> VideoProviderError:
         return VideoTimeoutError(f"fal.ai request timed out: {exc}")
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
-        if code in (401, 403):
-            return VideoAuthError("fal.ai rejected credentials (check FAL_KEY).")
+        if code == 401:
+            detail = (exc.response.text or "").strip()[:200]
+            return VideoAuthError(f"fal.ai rejected credentials (check FAL_KEY){': ' + detail if detail else '.'}")
+        if code == 403:
+            detail = (exc.response.text or "").strip()[:250]
+            return VideoAuthError(
+                f"fal.ai returned 403 Forbidden{': ' + detail if detail else ' (check FAL_KEY, balance, or model access).'}"
+            )
         if code == 429:
             return VideoRateLimitError("fal.ai rate limit or quota exceeded.")
         if code == 422 or 400 <= code < 500:
@@ -299,7 +305,7 @@ def _map_fal_exception(exc: Exception) -> VideoProviderError:
     msg = str(exc)
     low = msg.lower()
     if "401" in low or "unauthorized" in low or "invalid key" in low:
-        return VideoAuthError("fal.ai rejected credentials (check FAL_KEY).")
+        return VideoAuthError(f"fal.ai rejected credentials (check FAL_KEY): {msg[:220]}")
     if "429" in low or "rate limit" in low:
         return VideoRateLimitError("fal.ai rate limit exceeded.")
     if "timeout" in low or "timed out" in low:
@@ -547,7 +553,7 @@ class FalVideoProvider:
     def _upload_bytes(self, data: bytes, content_type: str) -> str:
         key = self._require_api_key()
         sdk = self._sdk()
-        os.environ.setdefault("FAL_KEY", key)
+        os.environ["FAL_KEY"] = key
         lifecycle: Any = None
         try:
             from fal_client.client import StorageACL, StorageSettings  # type: ignore[import-not-found]
@@ -584,7 +590,7 @@ class FalVideoProvider:
     def _submit_queue(self, model: str, payload: dict[str, Any]) -> str:
         key = self._require_api_key()
         sdk = self._sdk()
-        os.environ.setdefault("FAL_KEY", key)
+        os.environ["FAL_KEY"] = key
         try:
             try:
                 handler = sdk.submit(model, arguments=payload, headers=_lifecycle_header())
@@ -664,12 +670,8 @@ class FalVideoProvider:
             uploaded_urls.append(image_url)
         audio_url = req.audio_url
         if not audio_url and req.audio_bytes is not None:
-            if len(req.audio_bytes) <= MAX_INLINE_AUDIO_BYTES:
-                # Inline the (small MP3) voiceover: a fal storage upload costs 3-6 s of latency regardless of size.
-                audio_url = f"data:{req.audio_content_type};base64," + base64.b64encode(req.audio_bytes).decode("ascii")
-            else:
-                audio_url = self._upload_bytes(req.audio_bytes, req.audio_content_type)
-                uploaded_urls.append(audio_url)
+            audio_url = self._upload_bytes(req.audio_bytes, req.audio_content_type)
+            uploaded_urls.append(audio_url)
         assert image_url is not None and audio_url is not None
 
         payload = self.build_kling_avatar_payload(req, image_url, audio_url)
@@ -727,7 +729,7 @@ class FalVideoProvider:
         self.get_capabilities(model)
         key = self._require_api_key()
         sdk = self._sdk()
-        os.environ.setdefault("FAL_KEY", key)
+        os.environ["FAL_KEY"] = key
         try:
             raw = sdk.status(model, request_id, with_logs=True)
         except Exception as exc:  # noqa: BLE001
@@ -766,7 +768,7 @@ class FalVideoProvider:
         self.get_capabilities(model)
         key = self._require_api_key()
         sdk = self._sdk()
-        os.environ.setdefault("FAL_KEY", key)
+        os.environ["FAL_KEY"] = key
         try:
             payload = sdk.result(model, request_id)
         except Exception as exc:  # noqa: BLE001
@@ -801,7 +803,7 @@ class FalVideoProvider:
         self.get_capabilities(model)
         key = self._require_api_key()
         sdk = self._sdk()
-        os.environ.setdefault("FAL_KEY", key)
+        os.environ["FAL_KEY"] = key
         try:
             sdk.cancel(model, request_id)
             logger.info("Cancelled fal job model=%s request_id=%s", model, request_id)

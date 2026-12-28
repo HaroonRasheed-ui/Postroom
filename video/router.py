@@ -453,7 +453,7 @@ def video_studio_page(request: Request):
 
 _QUALITY_MODELS = (
     "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", "fal-ai/veo3.1/fast", "minimax/h3-max-turbo/text-to-video",
-    "minimax/h3-max/lip-sync/image-to-video", "fal-ai/bytedance/omnihuman/v2", "fal-ai/kling-video/ai-avatar/v2/standard",
+    "minimax/h3-max/lip-sync/image-to-video", "fal-ai/bytedance/omnihuman/v1.5", "fal-ai/kling-video/ai-avatar/v2/standard",
     "fal-ai/kling-video/ai-avatar/v2/pro", "fal-ai/ltx-video",
 )
 

@@ -45,7 +45,7 @@ export function creditsForUsd(usd, info) {
 const QUALITY_OPTIONS = {
   talking_avatar: [
     { id: "fal-ai/kling-video/ai-avatar/v2/standard", title: "Budget", hint: "Lip sync and small gestures." },
-    { id: "fal-ai/bytedance/omnihuman/v2", title: "Recommended", hint: "Natural body language, moving background." },
+    { id: "fal-ai/bytedance/omnihuman/v1.5", title: "Recommended", hint: "Natural body language, moving background." },
     { id: "minimax/h3-max/lip-sync/image-to-video", title: "Fastest", hint: "Ready in about a minute." },
     { id: "fal-ai/kling-video/ai-avatar/v2/pro", title: "Best", hint: "Most realistic face and lips." },
   ],
@@ -70,7 +70,7 @@ function CostPill({ paid }) {
 }
 
 const AVATAR_MODEL_IDS = [
-  "fal-ai/bytedance/omnihuman/v2",
+  "fal-ai/bytedance/omnihuman/v1.5",
   "fal-ai/kling-video/ai-avatar/v2/standard",
   "minimax/h3-max/lip-sync/image-to-video",
   "fal-ai/kling-video/ai-avatar/v2/pro",
@@ -2493,7 +2493,7 @@ export default function VideoWorkspace({
                     <option value="minimax/h3-max/lip-sync/image-to-video">
                       Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)
                     </option>
-                    <option value="fal-ai/bytedance/omnihuman/v2">
+                    <option value="fal-ai/bytedance/omnihuman/v1.5">
                       Talking presenter, natural body language and moving background (OmniHuman 2.0, about $0.53 per 5 s) - recommended
                     </option>
                     <option value="fal-ai/kling-video/ai-avatar/v2/standard">
