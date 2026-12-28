@@ -184,6 +184,8 @@ class EstimateCostPayload(BaseModel):
     # Realistic multi-scene video: `duration` is the full requested length; the server works out the
     # scenes + end card exactly as job creation will (scene_count is then ignored).
     multi_scene: bool = False
+    # The brief, so a scene-by-scene script gets one AI clip per written scene (same rule as job creation).
+    prompt: str = ""
 
 
 class PromptSuggestPayload(BaseModel):
@@ -623,7 +625,8 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
         caps = provider.get_capabilities(body.model)
         if body.multi_scene and caps.mode == "text_to_video":
             layout = multi_scene_layout(body.duration, caps.supported_durations,
-                                        prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None)
+                                        prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None,
+                                        want_scenes=_script_scene_count(body.prompt))
             est = estimate_cost(
                 body.model,
                 resolution=_normalize_estimate_resolution(caps, body.resolution),
@@ -1161,6 +1164,18 @@ def footage_file(request: Request, clip_id: str):
     return JSONResponse({"ok": False, "message": "Clip not found."}, status_code=404)
 
 
+def _script_scene_count(prompt: str) -> int | None:
+    """How many scenes a "Scene 1 / Visual / Voiceover" brief writes out (None for any other brief)."""
+    try:
+        from video.script_parser import detect_structured_script, parse_script
+
+        if prompt and detect_structured_script(prompt):
+            return len(parse_script(prompt).scenes) or None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 _UPBEAT = re.compile(r"\b(launch|new|offer|sale|discount|deal|event|food|restaurant|cafe|fitness|gym|fashion|travel|"
                      r"tour|car|cars|delivery|app|tech|startup|grow|growth|fast|retail|shop|store)\w*", re.IGNORECASE)
 _CALM = re.compile(r"\b(clinic|health|hospital|care|wellness|spa|dental|therapy|umrah|hajj|mosque|charity|ramadan|"
@@ -1549,7 +1564,8 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         if body.duration_mode == "auto" or body.duration is None:
             target_duration = 15
         layout = multi_scene_layout(target_duration, caps.supported_durations,
-                                    prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None)
+                                    prefer_clip=6 if body.model == VEO31_FAST_T2V_MODEL else None,
+                                    want_scenes=_script_scene_count(body.prompt or ""))
         target_duration = layout.target_seconds
         scene_count = layout.scene_count
     reel_avatar = body.generation_mode == "talking_avatar" and _is_reel_avatar(body.model)

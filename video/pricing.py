@@ -429,6 +429,7 @@ def multi_scene_layout(
     target_seconds: float | int | None,
     supported_durations: tuple[int, ...] | list[int] | None = None,
     prefer_clip: int | None = None,
+    want_scenes: int | None = None,
 ) -> MultiSceneLayout:
     """How a realistic multi-scene video of ``target_seconds`` is built.
 
@@ -437,6 +438,9 @@ def multi_scene_layout(
     * 10-19 s: 2-3 scenes and no end card; each scene is ordered at the next whole second and trimmed.
     The produced video always runs exactly ``target_seconds`` (the end card may be extended locally,
     for free, only when the narration runs long).
+
+    ``want_scenes``: the brief is a scene-by-scene script with this many scenes. Under 20 s every written scene
+    gets its own AI clip (at least 3 s each, at most 4 scenes), so each scene's Visual is really shown.
     """
     supported = tuple(int(d) for d in (supported_durations or range(5, 16)))
     try:
@@ -450,11 +454,17 @@ def multi_scene_layout(
         base = MULTI_SCENE_CLIP_SECONDS if MULTI_SCENE_CLIP_SECONDS in supported else min(supported)
     if t < MULTI_SCENE_END_CARD_FROM_SECONDS:
         n = 2 if t < 15 else 3
+        if want_scenes:
+            n = max(2, min(int(want_scenes), 4, max(2, t // 3)))
         clip = -(-t // n)  # ceil
         if clip not in supported:
-            # e.g. a model that only renders 5 s clips: more, shorter (trimmed) scenes.
-            n = -(-t // base)
-            clip = base
+            if want_scenes:
+                # Keep one clip per written scene: order the model's shortest clip and trim each to t / n.
+                clip = min(d for d in supported if d >= clip) if any(d >= clip for d in supported) else base
+            else:
+                # e.g. a model that only renders 5 s clips: more, shorter (trimmed) scenes.
+                n = -(-t // base)
+                clip = base
         return MultiSceneLayout(t, n, clip, round(t / n, 3), 0)
     n = (t - base) // base
     return MultiSceneLayout(t, n, base, float(base), t - n * base)

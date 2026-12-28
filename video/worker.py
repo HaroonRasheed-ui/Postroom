@@ -1833,9 +1833,14 @@ class VideoWorker:
 
             vo_lang = str(settings.get("voiceover_language") or "none").strip().lower()
 
+            post_image = self._post_image_for_first_scene(job, model, aspect)
+
             def _run_one_scene(idx: int, sc: dict[str, Any]) -> tuple[Path, str | None, float]:
                 filename = f"scene_{idx + 1}_raw.mp4"
                 manifest = {"prompt": str(sc.get("visual_prompt") or job["prompt"])[:2400], "aspect": aspect}
+                from_post = idx == 0 and post_image is not None
+                if from_post:
+                    manifest["from_post_image"] = str(post_image.name)
                 if clip_seconds != 5:
                     manifest["duration"] = clip_seconds
                 if dialogue_on:
@@ -1849,6 +1854,28 @@ class VideoWorker:
                 if sub_rec["status"] == "submitted" and sub_rec.get("provider_request_id"):
                     req_id = str(sub_rec["provider_request_id"])
                     expected_cost = 0.0
+                elif from_post:
+                    # The company's own image post on this message is brought to life as the opening shot, so
+                    # the video starts exactly from that picture (same people, place and look).
+                    from video.providers.fal_provider import H3_I2V_MODEL
+
+                    sub = self.provider.submit_image_to_video(
+                        ImageToVideoRequest(
+                            model=H3_I2V_MODEL,
+                            prompt=str(sc.get("visual_prompt") or job["prompt"])[:2400],
+                            image_bytes=post_image.read_bytes(),
+                            image_content_type="image/png" if post_image.suffix.lower() == ".png" else "image/jpeg",
+                            duration=clip_seconds,
+                            resolution=resolution,
+                            prompt_enhance=False,
+                            approved=approved,
+                            max_spend_usd=per_scene_max + 0.05,
+                        )
+                    )
+                    req_id = sub.request_id
+                    jobs.mark_scene_submitted(job_id, idx, req_id)
+                    expected_cost = float(getattr(sub.estimated_cost, "estimated_total_usd", 0.0) or 0.0)
+                    logger.info("Job %s scene 1: animated from the linked image post %s", job_id, post_image.name)
                 else:
                     sub = self.provider.submit_text_to_video(
                         TextToVideoRequest(
@@ -2494,6 +2521,30 @@ class VideoWorker:
                     self._write_clip_manifest(job, filename, manifest)
                     return dest, None, 0.0
         raise VideoProviderError(f"No matching stock clip for B-roll {idx + 1}.", code="no_stock", retryable=False)
+
+    @staticmethod
+    def _post_image_for_first_scene(job: dict[str, Any], model: str, aspect: str) -> Any:
+        """The linked image post's picture when it can open an AI video as image-to-video (H3 scenes only, the
+        picture still kept, and its shape close to the video's so nothing important is cropped)."""
+        from pathlib import Path
+
+        from video.providers.fal_provider import H3_T2V_MODEL
+
+        if model != H3_T2V_MODEL or str((job.get("settings") or {}).get("visual_look") or "") == "animated_3d":
+            return None
+        try:
+            post = _linked_post_for(job)
+            path = getattr(post, "image_path", None)
+            if not path or not Path(path).is_file():
+                return None
+            from PIL import Image
+
+            with Image.open(path) as im:
+                ratio = im.width / max(1, im.height)
+            w, h = (int(x) for x in str(aspect or "16:9").split(":"))
+            return Path(path) if abs(ratio - w / h) / (w / h) <= 0.2 else None
+        except Exception:  # noqa: BLE001 - plain text-to-video then
+            return None
 
     @staticmethod
     def _linked_post(job: dict[str, Any]) -> Any:

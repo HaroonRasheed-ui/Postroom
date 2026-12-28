@@ -471,6 +471,7 @@ export default function VideoWorkspace({
                   duration: Math.max(10, Math.min(60, Math.round(requestedDur))),
                   resolution: resCode,
                   multi_scene: true,
+                  prompt: (prompt || "").slice(0, 8000),
                 }
               : {
                   model: m.id,
