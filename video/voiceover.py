@@ -980,9 +980,10 @@ class PiperTTSProvider:
 def get_voiceover_provider(provider_name: str | None = None) -> LocalTTSProvider:
     """Pick the voiceover engine.
 
-    Explicit names: "audar" (local CPU, slow), "openai_tts", "elevenlabs".
-    Anything else ("auto", "local_tts", empty) selects the best configured engine:
-    ElevenLabs via fal.ai (FAL_KEY) -> OpenAI TTS (OPENAI_API_KEY) -> local Audar.
+    Explicit names: "audar" (local CPU, slow), "openai_tts", "elevenlabs" (paid, via fal.ai).
+    Anything else ("auto", "local_tts", empty) selects the FREE chain when a Gemini or Cloudflare key is set
+    (Gemini TTS -> Cloudflare -> offline Piper), in or out of free mode; only without those: ElevenLabs via
+    fal.ai (FAL_KEY) -> OpenAI TTS (OPENAI_API_KEY) -> local Audar.
     VOICEOVER_PROVIDER in .env overrides the automatic choice.
     """
     name = (provider_name or "").strip().lower()
@@ -1005,7 +1006,14 @@ def get_voiceover_provider(provider_name: str | None = None) -> LocalTTSProvider
         return AudarTTSProvider()
     if env_choice == "openai_tts" and has_openai:
         return OpenAITTSProvider()
-    if os.getenv("FAL_KEY", "").strip() and env_choice in ("", "auto", "elevenlabs"):
+    if env_choice == "elevenlabs" and os.getenv("FAL_KEY", "").strip():
+        return FalElevenLabsTTSProvider(fallback=openai_fallback)
+    # Automatic choice: the voiceover is free whenever a free voice is configured, also when free mode is
+    # off (turning free mode off is about AI video, not voices). Paid ElevenLabs only when chosen explicitly.
+    if (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
+            or os.getenv("CLOUDFLARE_API_TOKEN", "").strip()):
+        return free_voice_chain()
+    if os.getenv("FAL_KEY", "").strip() and env_choice in ("", "auto"):
         return FalElevenLabsTTSProvider(fallback=openai_fallback)
     if has_openai:
         return OpenAITTSProvider()
