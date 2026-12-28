@@ -509,7 +509,8 @@ class VideoWorker:
                 "Choose where a presenter should stand or sit on camera for this short business video. Return ONLY "
                 "JSON {\"setting\": \"...\"}: one concrete, photographable location of at most 22 words that fits "
                 "the company and THIS topic (for example 'a law firm meeting room with walnut shelves of legal books' "
-                "or 'a site office overlooking a construction project at golden hour'). "
+                "or 'a site office overlooking a construction project at golden hour'). If the brief says where the "
+                "presenter is (for example 'presenter standing in our warehouse'), use exactly that place. "
                 + ("It is in Saudi Arabia (Riyadh or Jeddah). " if saudi else "")
                 + "No people, text, logos or brand names in the description.",
                 self._reel_brief(job, company),
@@ -2173,7 +2174,9 @@ class VideoWorker:
                 "- 'visual': at most 45 words for a photoreal text-to-video model: a concrete subject doing a "
                 "continuous physical action, one camera move (slow dolly-in, tracking shot, orbit or drone push), "
                 "the setting and the light. Avoid faces in close-up. No on-screen text, readable screens, logos "
-                "or watermarks. Respect every cultural and attire requirement stated in the brief. Every shot must "
+                "or watermarks. Respect every cultural and attire requirement stated in the brief. If the brief "
+                "describes what should be shown (scenes, places, products, people, actions), the cutaways show exactly "
+                "those, in the brief's order, before any idea of your own. Every shot must "
                 "show this company's own field and customers (its services, its kind of workplace and tools); never "
                 "hospitals, labs, doctors or scientists unless the company itself is medical or scientific.",
                 self._reel_brief(job, company),

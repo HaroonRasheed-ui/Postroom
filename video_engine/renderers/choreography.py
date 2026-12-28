@@ -28,7 +28,8 @@ _ENV_WORDS: dict[str, tuple[str, ...]] = {
                "downtown", "commute", "delivery", "vehicle", "vehicles", "taxi", "outdoor", "outdoors", "city"),
     "shop": ("shop", "shops", "store", "stores", "retail", "retailer", "cashier", "customer", "customers", "counter",
              "market", "boutique", "restaurant", "cafe", "checkout", "pos", "sale", "sales", "receipt", "receipts",
-             "supermarket", "pharmacy", "showroom"),
+             "supermarket", "pharmacy", "showroom", "grocery", "bakery", "salon", "mall", "shopkeeper", "stock",
+             "shelves", "shelf", "kitchen", "clinic"),
     "office": ("office", "desk", "meeting", "laptop", "computer", "accountant", "accountants", "team", "boardroom",
                "workspace", "consultant", "advisor", "advisors", "finance", "report", "reports", "chart", "audit",
                "bookkeeping", "spreadsheet", "dashboard"),
@@ -108,6 +109,7 @@ class CastMember:
     gender: str  # "male" | "female"
     age: str  # "young" | "middle" | "senior"
     role: str  # "expert" | "client" | "executive"
+    lines: tuple[str, ...] = ()  # the brief's own lines for this character, when the brief has dialogue
 
     def speaker(self) -> str:
         """Speaker label for the multi-voice synthesis (voice casting reads gender and age from it)."""
@@ -118,12 +120,56 @@ _SENIOR_WORDS = re.compile(r"\b(investor|investors|ceo|chairman|board|leadership
                            r"vision|legacy|government|ministry|founder)\b", re.I)
 
 
-def plan_cast(plan: Any, *, default_character: str = "male", company: dict[str, Any] | None = None) -> list[CastMember]:
-    """Who appears in the video, from its content: the company's expert, a client, and (for leadership,
-    investor or enterprise content with enough scenes) a senior executive. Looks and voices differ by person."""
+def cast_from_dialogue(dialogue: Any, brief: str = "") -> list[CastMember]:
+    """The brief's own characters ("Ahmed: ...", "Layla: ..."), up to three, in order of first line: gender and
+    age from the label and what the brief says about them, an outfit that fits (a senior man in a bisht,
+    'suit' in the description gives a suit), and their lines so each scene goes to the right person."""
+    from video.voice_casting import character_context, label_traits
+
+    order: list[str] = []
+    lines: dict[str, list[str]] = {}
+    for d in dialogue or ():
+        spk, line = str(d.get("speaker") or "").strip(), str(d.get("line") or "").strip()
+        if spk and line:
+            if spk not in lines:
+                order.append(spk)
+                lines[spk] = []
+            lines[spk].append(line)
+    if len(order) < 2:
+        return []
+    cast: list[CastMember] = []
+    females = 0
+    for i, spk in enumerate(order[:3]):
+        ctx = character_context(spk, brief)
+        gender, age = label_traits(spk, i, ctx)
+        about = f"{spk} {ctx}".lower()
+        if gender == "female":
+            preset = ("female_abaya_navy", "female_abaya_slate")[females % 2]
+            females += 1
+        elif "suit" in about:
+            preset = "male_suit"
+        elif age == "senior" or "bisht" in about:
+            preset = "male_bisht"
+        elif age == "young" or "ghutra" in about:
+            preset = "male_thobe_ghutra"
+        else:
+            preset = "male_thobe_shemagh"
+        cast.append(CastMember(spk, preset, gender, age, "expert" if i == 0 else "client", tuple(lines[spk])))
+    return cast
+
+
+def plan_cast(plan: Any, *, default_character: str = "male", company: dict[str, Any] | None = None,
+              dialogue: Any = None, brief: str = "") -> list[CastMember]:
+    """Who appears in the video. Characters the brief writes lines for come first and exactly as written
+    (:func:`cast_from_dialogue`); otherwise from the content: the company's expert, a client, and (for
+    leadership, investor or enterprise content with enough scenes) a senior executive."""
+    own = cast_from_dialogue(dialogue, brief)
+    if own:
+        return own
     beats = list(getattr(plan, "beats", []) or [])
     text = " ".join(f"{getattr(b, 'say', '')} {getattr(b, 'visual', '')} {getattr(b, 'headline', '')}" for b in beats)
     text += " " + " ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer", "audience"))
+    text += " " + (brief or "")[:2000]  # people the brief describes ("a businesswoman explains...") count too
     low = text.lower()
     lead_female = default_character == "female" or bool(re.search(r"\b(she|her|woman|abaya|businesswoman)\b", low))
     if lead_female:
@@ -145,6 +191,8 @@ def scene_speakers(plan: Any, cast: list[CastMember]) -> list[CastMember]:
     beats = list(getattr(plan, "beats", []) or [])
     if not cast:
         return []
+    if any(c.lines for c in cast):
+        return _speakers_by_lines(beats, cast)
     expert = cast[0]
     client = cast[1] if len(cast) > 1 else expert
     execu = cast[2] if len(cast) > 2 else None
@@ -160,6 +208,19 @@ def scene_speakers(plan: Any, cast: list[CastMember]) -> list[CastMember]:
     return out
 
 
+def _speakers_by_lines(beats: list[Any], cast: list[CastMember]) -> list[CastMember]:
+    """Each scene goes to the character whose own lines share the most words with what is said in it."""
+    def words(t: str) -> set[str]:
+        return {w for w in re.findall(r"[\w']+", t.lower()) if len(w) > 1}
+
+    out: list[CastMember] = []
+    for b in beats:
+        said = words(str(getattr(b, "say", "") or ""))
+        best = max(cast, key=lambda c: max((len(said & words(ln)) for ln in c.lines), default=0))
+        out.append(best)
+    return out
+
+
 def dialogue_segments(plan: Any, cast: list[CastMember]) -> list[dict[str, str]]:
     """Multi-voice script: each scene's line spoken by its speaker (needs two or more different speakers)."""
     speakers = scene_speakers(plan, cast)
@@ -172,6 +233,8 @@ def _stage(cast: list[CastMember], speaker: CastMember | None, kind: str) -> lis
     """Positions and gestures of everyone in one scene: the speaker gestures as they talk, the others turn to
     them and react; at the call to action everyone welcomes the viewer."""
     people = cast if kind == "cta" else ([speaker] + [c for c in cast if c is not speaker])[:2 if len(cast) < 3 or kind == "hook" else 3]
+    # Everyone keeps their own side from scene to scene (cast order), so people never swap places mid-story.
+    people = sorted(people, key=lambda c: next((i for i, cc in enumerate(cast) if cc is c), 0))
     xs = {1: [0.0], 2: [-0.7, 0.7], 3: [-1.2, 0.0, 1.2]}[len(people)]  # arms never touch
     out = []
     for c, x in zip(people, xs):

@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -159,7 +159,6 @@ def plan_from_llm_json(raw: str, *, language: str, website: str, cta_fallback: s
                           set_name=_SETS_CYCLE[i % len(_SETS_CYCLE)], visual=_clean_line(it.get("visual"))[:400]))
     if len(beats) < 2:
         raise ValueError("planner returned fewer than 2 beats")
-    from dataclasses import replace
 
     beats[0] = replace(beats[0], kind="hook", set_name="office")
     beats[-1] = replace(beats[-1], kind="cta", set_name="lobby")
@@ -290,7 +289,39 @@ def plan_beats(
         kind = "hook" if i == 0 else ("cta" if i == n - 1 else "point")
         beats.append(Beat(say=say, headline=_limit_words(head, 6), callouts=c_ok, kind=kind,
                           set_name="lobby" if kind == "cta" else _SETS_CYCLE[i % len(_SETS_CYCLE)]))
-    return StudioPlan(beats=tuple(beats), language=language, cta=_limit_words(cta_fallback, 7), website=website)
+    out = StudioPlan(beats=tuple(beats), language=language, cta=_limit_words(cta_fallback, 7), website=website)
+    if with_visuals and chat is not None:
+        out = _add_visuals(chat, out, company, prompt)
+    return out
+
+
+def _add_visuals(chat: Callable[[str, str], str], plan: StudioPlan, company: dict[str, Any], brief: str) -> StudioPlan:
+    """Give each beat of an already-written script a 'visual' shot that follows the brief (one cheap call).
+    Used when the client's own words were split without the LLM, so the footage still shows what the
+    brief describes instead of being searched from the narration alone."""
+    lines = "\n".join(f"{i + 1}. {b.say}" for i, b in enumerate(plan.beats))
+    system = (
+        'Reply with JSON only: {"visuals":["...", ...]}, one entry per numbered line, in order. Each entry is '
+        "one sentence describing a photorealistic film shot (people, place, action, lighting, camera angle) that "
+        "illustrates that line. When the brief describes what is seen in that part (a place, people, an action, "
+        "a product), the shot shows exactly that, in the brief's order. Set it where the business works (Saudi "
+        "Arabia unless the brief says otherwise). No text, readable screens or logos in the shot."
+    )
+    user = (f"Company: {company.get('company_name') or ''}\nWhat they do: {company.get('what_they_do') or ''}\n"
+            f"Brief:\n{(brief or '')[:6000]}\n\nLines:\n{lines}")
+    try:
+        m = re.search(r"\{.*\}", chat(system, user) or "", re.DOTALL)
+        visuals = json.loads(m.group(0)).get("visuals") if m else None
+    except Exception as exc:  # noqa: BLE001 - no visuals means footage is searched from the narration
+        logger.warning("Scene visuals for the fixed script failed: %s", exc)
+        return plan
+    if not isinstance(visuals, list):
+        return plan
+    beats = tuple(
+        replace(b, visual=_clean_line(visuals[i])[:300]) if i < len(visuals) and str(visuals[i] or "").strip() else b
+        for i, b in enumerate(plan.beats)
+    )
+    return replace(plan, beats=beats)
 
 
 # ============================================================================================ timeline

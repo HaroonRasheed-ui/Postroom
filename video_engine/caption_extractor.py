@@ -371,6 +371,26 @@ def _strip_structural_headings(text: str) -> str:
     return "\n".join(out_lines).strip()
 
 
+_NOT_SPEAKERS = {
+    "http", "https", "note", "notes", "scene", "visual", "visuals", "music", "audio", "voiceover", "voice over",
+    "vo", "narrator", "narration", "caption", "cta", "title", "headline", "subtitle", "subtitles", "duration",
+    "aspect ratio", "platform", "tone", "style", "camera", "shot", "transition", "sfx", "text", "on screen text",
+    "end card", "logo", "brand", "goal", "audience", "length", "language", "format", "setting", "location",
+}
+
+
+def _structured_voiceover(text: str) -> str:
+    """Spoken words of a scene-by-scene script, or "" when the text is not one."""
+    try:
+        from video.script_parser import detect_structured_script, parse_script
+
+        if not detect_structured_script(text):
+            return ""
+        return " ".join(sc.voiceover.strip() for sc in parse_script(text).scenes if sc.voiceover.strip())
+    except Exception:  # noqa: BLE001 - a parsing problem must not break caption extraction
+        return ""
+
+
 def extract_content_package(
     *,
     explicit_caption: str = "",
@@ -408,6 +428,11 @@ def extract_content_package(
     voiceover_script = _dedupe_blocks(_strip_structural_headings(voiceover_script))
     # Never include hashtags inside spoken voiceover
     voiceover_script = re.sub(r"(?:^|\s)#[A-Za-z0-9_\u0600-\u06FF]+", "", voiceover_script).strip()
+    structured_vo = _structured_voiceover(raw)
+    if structured_vo:
+        # "Scene 1 / Visual: / Voiceover:" scripts: the spoken words are every scene's Voiceover line in order,
+        # never the scene headings or timings that sit between them.
+        voiceover_script = structured_vo
 
     # 4. On-screen text
     ost_raw, working = _extract_named_section(working, r"on[- ]screen\s+(?:copy|text)")
@@ -426,7 +451,7 @@ def extract_content_package(
         m_diag = re.match(r"^\s*([A-Z][A-Za-z0-9_ ]{1,24})\s*:\s+(.+)$", ln.strip())
         if m_diag and not _STRUCTURAL_HEADING_LINE_RE.match(ln):
             spk, line = m_diag.group(1).strip(), m_diag.group(2).strip()
-            if spk.lower() not in {"http", "https", "note", "scene", "visual", "music", "audio"}:
+            if spk.lower() not in _NOT_SPEAKERS and not structured_vo:
                 dialogue.append({"speaker": spk, "line": line})
 
     # 8. Caption

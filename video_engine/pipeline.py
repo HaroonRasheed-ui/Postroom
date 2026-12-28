@@ -73,6 +73,34 @@ def offline_script(brief: str, company: dict[str, Any] | None, language: str = "
     return " ".join(sentences)
 
 
+def plan_from_scene_script(brief: str, *, company: dict[str, Any] | None, language: str) -> Any:
+    """StudioPlan straight from a "Scene 1 / Visual: / Voiceover:" script (every scene must have spoken words),
+    or None for any other brief. Scene visuals, must-show items and on-screen text are kept as written."""
+    from video.animated.planner import strip_url_scheme
+    from video.animated.studio3d import Beat, StudioPlan
+    from video.script_parser import detect_structured_script, parse_script
+
+    try:
+        if not detect_structured_script(brief):
+            return None
+        scenes = parse_script(brief, default_language=language).scenes
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Scene script could not be read, planning from the brief instead: %s", exc)
+        return None
+    if len(scenes) < 1 or any(not sc.voiceover.strip() for sc in scenes):
+        return None
+    beats = []
+    for i, sc in enumerate(scenes):
+        say = " ".join(sc.voiceover.split()).strip(' "\'“”')
+        visual = " ".join(f"{sc.visual} {('Must show: ' + ', '.join(sc.must_show)) if sc.must_show else ''}".split())
+        head = " ".join((sc.on_screen_text or sc.purpose or say).split()[:5])
+        kind = "hook" if i == 0 else ("cta" if i == len(scenes) - 1 and len(scenes) > 1 else "point")
+        beats.append(Beat(say=say, headline=head, kind=kind, set_name=f"scene{i}", visual=visual))
+    c = company or {}
+    return StudioPlan(beats=tuple(beats), language=language, cta=str(c.get("cta") or "Talk to us today")[:60],
+                      website=strip_url_scheme(str(c.get("website") or "")))
+
+
 def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: float, language: str) -> Any:
     """Script + scenes (cached in ``work/plan.json``)."""
     from video.animated.studio3d import StudioPlan, plan_beats
@@ -82,8 +110,38 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
         return StudioPlan.from_json(plan_file.read_text(encoding="utf-8"))
     from video_engine.caption_extractor import extract_content_package
 
-    # Words the client wrote to be spoken ("Voiceover: ...") are used exactly as written.
-    locked = str(extract_content_package(main_description=brief).voiceover_script or "").strip()
+    # A scene-by-scene script is followed exactly: one scene each, its Voiceover spoken, its Visual shown.
+    scripted = plan_from_scene_script(brief, company=company, language=language)
+    if scripted is not None:
+        logger.info("Following the client's scene script exactly (%d scenes)", len(scripted.beats))
+        plan_file.write_text(scripted.to_json(), encoding="utf-8")
+        return scripted
+    pkg = extract_content_package(main_description=brief)
+    # Character lines ("Ahmed: ...", "Layla: ...") without a Voiceover section: one scene per line, so every
+    # scene is spoken by exactly one of the brief's characters.
+    if not str(pkg.voiceover_script or "").strip() and len({d["speaker"] for d in pkg.character_dialogue}) >= 2:
+        from video.animated.studio3d import Beat, _add_visuals
+
+        lines = [d for d in pkg.character_dialogue if d["line"].strip()]
+        beats = tuple(
+            Beat(say=" ".join(d["line"].split()), headline=" ".join(d["line"].split()[:4]),
+                 kind="hook" if i == 0 else ("cta" if i == len(lines) - 1 else "point"), set_name=f"scene{i}")
+            for i, d in enumerate(lines)
+        )
+        c = company or {}
+        plan = StudioPlan(beats=beats, language=language, cta=str(c.get("cta") or "Talk to us today")[:60],
+                          website=str(c.get("website") or "").split("://")[-1].rstrip("/"))
+        try:
+            plan = _add_visuals(free_chat(), plan, c, brief)
+        except FreeVideoError as exc:
+            logger.warning("No scene visuals for the dialogue (%s); footage follows the lines", exc)
+        logger.info("Following the client's dialogue exactly (%d lines)", len(beats))
+        plan_file.write_text(plan.to_json(), encoding="utf-8")
+        return plan
+    # Words the client wrote to be spoken ("Voiceover: ...") are used exactly.
+    locked = str(pkg.voiceover_script or "").strip()
+    if not locked and len({d["speaker"] for d in pkg.character_dialogue}) >= 2:
+        locked = " ".join(d["line"].strip() for d in pkg.character_dialogue if d["line"].strip())
     if locked:
         logger.info("Using the client's own voiceover words (%d words)", len(locked.split()))
     plan = plan_beats(chat=free_chat(), company=company, prompt=brief, seconds=seconds, language=language,
@@ -270,9 +328,11 @@ def render_scene_video(
 
     cast: list[Any] = []
     if style == "3d":
+        from video_engine.caption_extractor import extract_content_package as _pkg
         from video_engine.renderers.choreography import plan_cast
 
-        cast = plan_cast(plan, default_character=character or voice_gender, company=company)
+        cast = plan_cast(plan, default_character=character or voice_gender, company=company,
+                         dialogue=_pkg(main_description=brief).character_dialogue, brief=brief)
         logger.info("Animated cast: %s", [c.speaker() for c in cast])
 
     effective_sub_lang = (

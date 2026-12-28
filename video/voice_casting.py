@@ -335,6 +335,12 @@ def analyse_content(
 
     female = bool(re.search(_FEMALE_HINTS, text))
     male = bool(re.search(_MALE_HINTS, text))
+    # The brief naming the presenter or narrator outright ("a female presenter", "narrator: young man") wins.
+    role = r"(presenter|host|narrator|speaker|voice|voiceover|spokesperson|anchor)"
+    said_f = re.search(rf"\b(female|woman|lady|businesswoman|girl)\s+{role}\b|\b{role}\s*[:\-]?\s*(a\s+)?(young\s+|older\s+)?(female|woman|lady|businesswoman)\b", text)
+    said_m = re.search(rf"\b(male|man|gentleman|businessman|guy)\s+{role}\b|\b{role}\s*[:\-]?\s*(a\s+)?(young\s+|older\s+)?(male|man|businessman)\b", text)
+    if bool(said_f) != bool(said_m):
+        female, male = bool(said_f), bool(said_m)
     if female and not male:
         out["gender"] = "female"
         out["reasons"].append("content is aimed at women -> female narrator")
@@ -542,6 +548,53 @@ def select_voice_personality_profile(
     return mapping.get(personality, "friendly_presenter" if has_presenter else "business_consultant")
 
 
+_FEMALE_RE = re.compile(
+    r"\b(female|woman|women|girl|lady|mother|mom|mum|daughter|granddaughter|niece|wife|sister|aunt|grandmother|grandma|"
+    r"businesswoman|sara|sarah|layla|laila|noura|nora|amira|fatima|hana|lena|maya|alice|laura|aisha|maryam|"
+    r"mariam|reem|huda|lama|dana|rania|salma|zainab)\b", re.IGNORECASE)
+_MALE_RE = re.compile(
+    r"\b(male|man|men|boy|father|dad|son|grandson|nephew|husband|brother|uncle|grandfather|grandpa|businessman|alex|"
+    r"omar|khalid|tariq|ahmad|ahmed|david|james|liam|ali|abdullah|faisal|saad|yousef|yusuf|hassan|mohammed|"
+    r"muhammad|fahad|nasser|salman|majid|sultan|ibrahim)\b", re.IGNORECASE)
+_SENIOR_RE = re.compile(r"\b(senior|chairman|ceo|director|elder|elderly|old|grandfather|grandmother|grandpa|grandma|"
+                        r"founder|retired)\b", re.IGNORECASE)
+_YOUNG_RE = re.compile(r"\b(young|junior|student|intern|child|kid|boy|girl|teen|teenager|youth|granddaughter|grandson)\b", re.IGNORECASE)
+
+
+def label_traits(label: str, idx: int = 0, context: str = "") -> tuple[str, str]:
+    """(gender, age group) of a character: from its label first ("Layla (daughter)"), then from what the brief
+    says about it (``context``), pronouns last. Unknown gender alternates male/female by position; unknown age
+    is middle."""
+    gender = ""
+    for text in (str(label or ""), str(context or "")):
+        fem, mal = bool(_FEMALE_RE.search(text)), bool(_MALE_RE.search(text))
+        if fem != mal:
+            gender = "female" if fem else "male"
+            break
+    if not gender:
+        she = len(re.findall(r"\b(she|her|hers)\b", context, re.IGNORECASE))
+        he = len(re.findall(r"\b(he|him|his)\b", context, re.IGNORECASE))
+        gender = "female" if she > he else ("male" if he > she else ("female" if idx % 2 == 1 else "male"))
+    both = f"{label} {context}"
+    age = "senior" if _SENIOR_RE.search(both) else ("young" if _YOUNG_RE.search(both) else "middle")
+    return gender, age
+
+
+def character_context(name: str, brief: str) -> str:
+    """What the brief says about a character outside their own lines ("Ahmed, an elderly shopkeeper, ...").
+    Their dialogue lines are skipped, because what someone says is not a description of them."""
+    first = re.escape(str(name or "").split("(")[0].strip())
+    if not first:
+        return ""
+    keep = []
+    for line in re.split(r"(?<=[.!?\n])\s*", str(brief or "")):
+        if re.match(rf"^\s*{first}\b[^:]{{0,30}}:", line, re.IGNORECASE):
+            continue
+        if re.search(rf"\b{first}\b", line, re.IGNORECASE):
+            keep.append(line.strip())
+    return " ".join(keep)[:300]
+
+
 def cast_character_voices(
     characters: list[str] | tuple[str, ...],
     *,
@@ -567,15 +620,7 @@ def cast_character_voices(
         name = str(raw_name or "").strip()
         if not name or name in assignments:
             continue
-        low = name.lower()
-        gender = (
-            "female"
-            if any(tok in low for tok in ("female", "woman", "sara", "sarah", "layla", "noura", "amira", "fatima", "hana", "lena", "maya", "alice", "laura"))
-            else ("male" if any(tok in low for tok in ("male", "man", "alex", "omar", "khalid", "tariq", "ahmad", "ahmed", "david", "james", "liam")) else ("female" if idx % 2 == 1 else "male"))
-        )
-        age = "senior" if any(tok in low for tok in ("senior", "chairman", "ceo", "director", "elder")) else (
-            "young" if any(tok in low for tok in ("young", "junior", "student", "intern")) else "middle"
-        )
+        gender, age = label_traits(name, idx, character_context(name, prompt))
         # Pick a profile that yields a distinct Gemini voice from already-cast characters
         chosen_profile = ordered_profiles[idx % len(ordered_profiles)]
         for offset in range(len(ordered_profiles)):
