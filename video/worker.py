@@ -2211,7 +2211,7 @@ class VideoWorker:
         limit = max(2.0, float(max_seconds) - 0.1)
         if secs <= limit + 0.15:
             return vo_path, secs
-        tempo = min(1.2, secs / limit)
+        tempo = min(1.25, secs / limit)
         out = self.storage.job_dir(int(job["id"])) / "voiceover_fit.wav"
         proc = subprocess.run(
             [ffmpeg_bin(), "-y", "-v", "error", "-i", str(vo_path), "-filter:a", f"atempo={tempo:.4f}",
@@ -2463,6 +2463,13 @@ class VideoWorker:
         else:
             bucket = next((d for d in (5, 10, 15) if d >= math.ceil(billed_s - 0.06)), 15)
         job_id = int(job["id"])
+        if single and model in AUDIO_LENGTH_AVATAR_MODELS:
+            approved_s = int(math.ceil(float(settings.get("duration") or 5)))
+            if bucket > approved_s:
+                raise VideoProviderError(
+                    f"The voiceover runs {billed_s:.1f} seconds, longer than the {approved_s} seconds you approved. "
+                    "Choose a longer duration or shorten the voiceover. No credits were used.",
+                    code="voiceover_too_long", retryable=False)
         scene_key = 200 + idx
         sub_rec = jobs.begin_scene_submission(job_id, scene_key, model)
         if sub_rec["status"] == "submitted" and sub_rec.get("provider_request_id"):

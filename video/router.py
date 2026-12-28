@@ -1531,6 +1531,19 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             target_duration = 15
         duration = int(max(5, min(REEL_MAX_SECONDS, round(float(target_duration)))))
         target_duration = duration
+        # Words the client fixed ("Voiceover: ...") are spoken exactly, so they must fit the paid length:
+        # the presenter is billed per second of speech and never runs past what was approved.
+        from video_engine.caption_extractor import extract_content_package
+
+        fixed = str(extract_content_package(main_description=body.prompt or "").voiceover_script or "").strip()
+        n_words = len(fixed.split())
+        max_words = int((duration - 0.3) * 2.5)
+        if fixed and n_words > max_words:
+            need = int(-(-(n_words / 2.5 + 0.3) // 1))
+            return JSONResponse({"ok": False, "code": "voiceover_too_long", "message": (
+                f"Your voiceover has {n_words} words, but a {duration}-second presenter video fits about "
+                f"{max_words}. Choose {need} seconds or more, or shorten the line. Nothing was charged."
+            )}, status_code=400)
     elif layout is not None:
         # Multi-scene commercial: N footage scenes rendered in parallel (bounded) + a branded end card.
         duration = layout.clip_seconds
