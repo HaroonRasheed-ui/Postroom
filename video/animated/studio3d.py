@@ -959,7 +959,7 @@ class Studio3DTimeline:
                 best, best_score = c, score
         return best
 
-    FX_STYLES = ("slide", "pop", "wipe", "rise", "blur")
+    FX_STYLES = ("slide", "pop", "wipe", "rise", "flip", "blur", "drop")
 
     def _next_fx(self, n: int) -> list[str]:
         """Entrance styles for one scene: the headline and each chip get different ones, and the set rotates
@@ -971,38 +971,32 @@ class Studio3DTimeline:
 
     _OCC_CACHE: dict[tuple, Any] = {}
 
-    def _scene_occupancy(self, st: _BeatState) -> Any:
-        """Occupancy grid of what this scene shows (both shots when it has two), or None."""
-        from video_engine.occupancy import combine, occupancy_map
+    def _scene_occupancy(self, st: _BeatState) -> dict[str, Any] | None:
+        """Occupancy grids of what this scene shows: {"a": first shot, "b": second shot or None}, or None."""
+        from video_engine.occupancy import occupancy_map
 
         name = st.beat.set_name
         dur = max(0.8, st.t1 - st.t0)
         a = self.video_bgs.get(name) or self._backdrops.get(name)
         if not a:
             return None
-        b = self.video_bgs.get(f"{name}#2")
+        b = self.video_bgs.get(f"{name}#2") if dur >= 3.4 else None
         key = (str(a), str(b), round(dur, 2), self.W, self.H, tuple(sorted(self.bg_starts.items())))
         if key in Studio3DTimeline._OCC_CACHE:
             return Studio3DTimeline._OCC_CACHE[key]
         try:
-            half = dur * 0.5 if b is not None and dur >= 3.4 else dur
-            maps = [occupancy_map(a, start=self.bg_starts.get(name, 0.0), seconds=half + 0.4, W=self.W, H=self.H)]
-            if b is not None and dur >= 3.4:
-                maps.append(occupancy_map(b, start=self.bg_starts.get(f"{name}#2", 0.0), seconds=half + 0.2,
-                                          W=self.W, H=self.H))
-            grid = combine(maps)
+            half = dur * 0.5 if b is not None else dur
+            ga = occupancy_map(a, start=self.bg_starts.get(name, 0.0), seconds=half + 0.4, W=self.W, H=self.H)
+            gb = (occupancy_map(b, start=self.bg_starts.get(f"{name}#2", 0.0), seconds=half + 0.2, W=self.W, H=self.H)
+                  if b is not None else None)
+            out = {"a": ga, "b": gb} if ga is not None else None
         except Exception:  # noqa: BLE001 - analysis is best effort; the slot search below still works
-            grid = None
-        Studio3DTimeline._OCC_CACHE[key] = grid
-        return grid
+            out = None
+        Studio3DTimeline._OCC_CACHE[key] = out
+        return out
 
-    def _best_rect(self, st: _BeatState, bw: int, bh: int) -> tuple[int, int, bool] | None:
-        """(x, y, right_side) of the emptiest place for a bw x bh block in this scene: every position on a fine
-        grid (above the subtitles, clear of the logo) is scored by how occupied it is (detail, attention,
-        people), with a small pull towards the side edges. None when the scene could not be analysed."""
-        grid = self._scene_occupancy(st)
-        if grid is None:
-            return None
+    def _search_rect(self, grid: Any, bw: int, bh: int) -> tuple[int, int, float] | None:
+        """(x, y, cost) of the emptiest place for a bw x bh block on one occupancy grid."""
         from video_engine.occupancy import rect_cost
 
         W, H = self.W, self.H
@@ -1020,16 +1014,37 @@ class Studio3DTimeline:
             for x in range(mx, max(mx + 1, W - mx - bw), step_x):
                 if logo and x + bw > logo[0] and y < logo[3]:
                     continue
-                r = (x / W, y / H, (x + bw) / W, (y + bh) / H)
-                cost = rect_cost(grid, r)
-                edge = min(x, W - (x + bw)) / (W / 2)  # 0 at a side edge, 1 in the middle
-                cost += 0.12 * edge
-                if best_cost is None or cost < best_cost:
+                cost = rect_cost(grid, (x / W, y / H, (x + bw) / W, (y + bh) / H))
+                cost += 0.06 * min(x, W - (x + bw)) / (W / 2)  # a slight pull towards the side edges
+                if best_cost is None or cost < best_cost - 1e-6:
                     best, best_cost = (x, y), cost
-        if best is None:
+        return (best[0], best[1], float(best_cost)) if best else None
+
+    def _best_rect(self, st: _BeatState, bw: int, bh: int) -> tuple[int, int, bool] | None:
+        """(x, y, right_side) of the emptiest place for a bw x bh block in this scene: every position on a fine
+        grid (above the subtitles, clear of the logo) is scored by how occupied it is (faces, people, objects,
+        detail, attention) during the whole scene. When the scene's second shot leaves no free place that the
+        first shot has, the second shot is dropped so the overlay never covers anyone. None when the scene could
+        not be analysed."""
+        occ = self._scene_occupancy(st)
+        if occ is None:
             return None
-        x, y = best
-        return x, y, (x + bw / 2) > W / 2
+        from video_engine.occupancy import combine
+
+        best_a = self._search_rect(occ["a"], bw, bh)
+        if best_a is None:
+            return None
+        found = best_a
+        if occ.get("b") is not None:
+            both = self._search_rect(combine([occ["a"], occ["b"]]), bw, bh)
+            if both is not None and both[2] <= best_a[2] + 0.18:
+                found = both
+            else:
+                # The second shot is busy exactly where the first one is free: keep one calm shot.
+                self.video_bgs.pop(f"{st.beat.set_name}#2", None)
+                logger.info("Scene %s: second shot dropped (no free space for the overlays)", st.beat.set_name)
+        x, y, _ = found
+        return x, y, (x + bw / 2) > self.W / 2
 
     def _layout_corner(self, st: _BeatState) -> None:
         """Small headline card + at most two chips in one corner block, placed away from faces / people."""
@@ -1884,7 +1899,7 @@ class Studio3DTimeline:
 
         def _place(spr: Image.Image, x: int, y: int, t_in: float, t_out: float, k: int = 0) -> None:
             style = fx[k] if k < len(fx) else fx[-1]
-            d_in = 0.55 if style in ("pop", "blur") else 0.7
+            d_in = 0.55 if style in ("pop", "blur", "flip", "drop") else 0.7
             raw_in = min(1.0, max(0.0, (lt - t_in) / d_in))
             raw_out = min(1.0, max(0.0, (lt - t_out) / 0.45))
             if raw_in <= 0 or raw_out >= 1:
@@ -1916,6 +1931,16 @@ class Studio3DTimeline:
             elif style == "rise":  # floats up into place, drifts up and fades out
                 dy = int((1.0 - k_in) * unit * 0.06 - k_out * unit * 0.035) + bob
                 alpha = k_in * (1.0 - k_out)
+            elif style == "flip":  # opens like a card turning towards the viewer, folds shut to leave
+                sx = max(0.04, _ease_back(raw_in) if raw_out <= 0 else 1.0 - k_out)
+                alpha = min(1.0, raw_in * 2.5) * (1.0 - k_out * 0.5)
+                if abs(sx - 1.0) > 0.01:
+                    sp = spr.resize((max(1, int(spr.width * min(1.08, sx))), spr.height), Image.Resampling.BILINEAR)
+                    dx = (spr.width - sp.width) // 2
+            elif style == "drop":  # falls in from just above with a small bounce, lifts away
+                b = _ease_back(raw_in)
+                dy = int(-(1.0 - b) * unit * 0.07 - k_out * unit * 0.05) + bob
+                alpha = min(1.0, raw_in * 2.2) * (1.0 - k_out)
             else:  # "blur": comes into focus while settling from 108 %, goes soft as it leaves
                 from PIL import ImageFilter
 

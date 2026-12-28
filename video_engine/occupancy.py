@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 GRID_W = 96  # columns of the occupancy grid (rows follow the frame's shape)
 SAMPLE_W = 384  # analysis frame width
 _CACHE: dict[tuple, np.ndarray] = {}
+PERSON_COST = 0.62  # a body (faces are 1.0)
+OBJECT_COST = 0.5  # a laptop, screen, document...
 
 
 def _frames(path: Path, start: float, seconds: float, W: int, H: int, n: int) -> list[np.ndarray]:
@@ -99,12 +101,14 @@ def _people_mask(bgr: np.ndarray) -> np.ndarray:
             mask[ys:ye, xs:xe] = np.maximum(mask[ys:ye, xs:xe], v)
 
     if detectors.available():
+        # Graded, so a shot full of people still has better and worse places: faces are never covered,
+        # bodies are avoided, objects a little less.
+        for (x0, y0, x1, y1, cid, _conf) in detectors.objects(bgr):
+            pad = 0.015
+            fill(x0 - pad, y0 - pad, x1 + pad, y1 + pad, PERSON_COST if cid == detectors.PERSON else OBJECT_COST)
         for (x0, y0, x1, y1) in detectors.faces(bgr):
             bw = x1 - x0
-            fill(x0 - 0.45 * bw, y0 - 0.4 * bw, x1 + 0.45 * bw, min(1.0, y1 + 2.0 * bw), 1.0)  # head + shoulders
-        for (x0, y0, x1, y1, cid, _conf) in detectors.objects(bgr):
-            pad = 0.02
-            fill(x0 - pad, y0 - pad, x1 + pad, y1 + pad, 1.0 if cid == detectors.PERSON else 0.85)
+            fill(x0 - 0.5 * bw, y0 - 0.45 * bw, x1 + 0.5 * bw, min(1.0, y1 + 0.6 * bw), 1.0)  # the whole head
         return mask
 
     from video.safe_zones import detect_boxes_in_frame, detectors_available
@@ -153,9 +157,12 @@ def occupancy_map(path: str | Path, *, start: float, seconds: float, W: int, H: 
         gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
         mag = cv2.magnitude(gx, gy)
         # Fine detail (text, UI, faces) counts; soft gradients and blur do not.
-        detail = np.clip(cv2.GaussianBlur(mag, (0, 0), 3.0) / 90.0, 0.0, 1.0)
+        detail = np.clip(cv2.GaussianBlur(mag, (0, 0), 3.0) / 150.0, 0.0, 1.0)
         sal = _saliency(gray)
-        occ = np.maximum(0.62 * detail + 0.38 * sal, _people_mask(bgr))
+        people = _people_mask(bgr)
+        texture = 0.55 * detail + 0.3 * sal  # at most 0.85: busy texture alone never ties with a face
+        # People with busy detail (a patterned shirt, a gesturing hand) rank above calm bodies in the background.
+        occ = np.clip(np.maximum(people, texture) + 0.25 * people * detail, 0.0, 1.0)
         acc = occ if acc is None else np.maximum(acc, occ)
     gh = max(4, int(round(GRID_W * H / W)))
     grid = cv2.resize(acc, (GRID_W, gh), interpolation=cv2.INTER_AREA)
