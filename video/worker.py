@@ -1463,7 +1463,8 @@ class VideoWorker:
         )
         from video_engine.caption_extractor import extract_content_package as _ecp
 
-        locked_vo = " ".join(str(_ecp(main_description=raw_prompt).voiceover_script or "").split())
+        _pkg = _ecp(main_description=raw_prompt)
+        locked_vo = " ".join(str(_pkg.voiceover_script or "").split()) if _pkg.voiceover_written else ""
 
         llm = self._script_llm_client()
         if llm is not None:
@@ -2146,8 +2147,8 @@ class VideoWorker:
         from video_engine.caption_extractor import extract_content_package
 
         # Words the client wrote to be spoken ("Voiceover: ...") are said exactly as written.
-        locked = " ".join(str(extract_content_package(main_description=str(job.get("prompt") or "")).voiceover_script
-                              or "").split()).strip(' "\'“”')
+        _pkg = extract_content_package(main_description=str(job.get("prompt") or ""))
+        locked = " ".join(str(_pkg.voiceover_script or "").split()).strip(' "\'“”') if _pkg.voiceover_written else ""
         try:
             proof = str(company.get("proof") or "").strip()
             parsed = self._reel_llm_json(
@@ -2499,6 +2500,8 @@ class VideoWorker:
         for score, c in ai_clients.rank_footage(visual, cands, business=business_context(company)):
             if c["uid"] in used or (0 <= score < MIN_FOOTAGE_SCORE):
                 continue
+            if score < 0 and not ai_clients.tags_match(c, visual, terms):
+                continue  # unchecked (no vision model) and its tags do not fit the shot
             try:
                 f = ai_clients.download_candidate(c)
             except Exception as exc:  # noqa: BLE001
@@ -3011,7 +3014,10 @@ class VideoWorker:
             settings = job.get("settings") or {}
             prompt = str(job.get("prompt") or "")
             explicit = extract_explicit_caption(main_description=prompt)
-            if explicit.is_explicit and explicit.text.strip():
+            # Only a caption the client labelled for this video ("Caption: ...") is kept as is. A pasted post (e.g. the
+            # image post's caption used as the brief) is source material: the video gets its own caption written
+            # from what the video actually says, so the image post and the video post do not repeat each other.
+            if explicit.is_explicit and explicit.text.strip() and explicit.label != "trailing_hashtag_caption":
                 jobs.merge_job_settings(job_id, {"caption": explicit.text.strip(), "caption_source": "client",
                                                  "caption_variants": [{"label": "Your caption", "caption": explicit.text.strip()}]})
                 return

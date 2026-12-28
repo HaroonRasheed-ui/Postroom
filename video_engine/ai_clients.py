@@ -261,7 +261,8 @@ def search_pexels_video(query: str, aspect: str, *, min_seconds: float = 4.0, sk
                 if v.get("image") and all(c["uid"] != vid for c in candidates):
                     candidates.append({"uid": vid, "url": f["link"], "thumb": v["image"], "source": "pexels",
                                        "credit": f"Video by {user} on Pexels", "page": v.get("url", ""),
-                                       "duration": float(v.get("duration") or 0), "query": query})
+                                       "duration": float(v.get("duration") or 0), "query": query,
+                                       "tags": str(v.get("url") or "").rstrip("/").rsplit("/", 1)[-1].replace("-", " ")})
                 continue
             dest = _download(f["link"], _cache_path("pexels", vid, ".mp4"))
             return Footage(dest, "video", "pexels", f"Video by {user} on Pexels", v.get("url", ""),
@@ -317,7 +318,7 @@ def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, s
                     candidates.append({"uid": vid, "url": f["url"], "thumb": thumb, "source": "pixabay",
                                        "credit": f"Video by {v.get('user') or 'a Pixabay creator'} on Pixabay",
                                        "page": v.get("pageURL", ""), "duration": float(v.get("duration") or 0),
-                                       "query": query})
+                                       "query": query, "tags": str(v.get("tags") or "")})
                 continue
             dest = _download(f["url"], _cache_path("pixabay", vid, ".mp4"))
             return Footage(dest, "video", "pixabay", f"Video by {v.get('user') or 'a Pixabay creator'} on Pixabay",
@@ -377,6 +378,21 @@ def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str 
         except Exception as exc:  # noqa: BLE001 - next model, then unscored
             logger.warning("Footage check with %s failed: %s", model, safe_error(exc))
     return [(-1.0, c) for c in candidates]
+
+
+_TAG_STOP = {"video", "stock", "footage", "people", "person", "background", "business", "work", "working", "the",
+             "and", "with", "free", "hd", "4k", "man", "woman"}
+
+
+def tags_match(c: dict[str, Any], scene: str, extra_terms: list[str] | None = None) -> bool:
+    """When no vision model could look at a clip: keep it only if its own tags (Pixabay tags, Pexels title) share a
+    real word with the scene or this business's filmable terms. Otherwise the scene gets a custom AI picture."""
+    def words(t: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z]{4,}", (t or "").lower()) if w not in _TAG_STOP}
+
+    tags = words(c.get("tags", ""))
+    want = words(scene) | words(" ".join(extra_terms or []))
+    return bool(tags and want and tags & want)
 
 
 def download_candidate(c: dict[str, Any]) -> Footage:

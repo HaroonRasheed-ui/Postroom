@@ -122,7 +122,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
     pkg = extract_content_package(main_description=brief)
     # Character lines ("Ahmed: ...", "Layla: ...") without a Voiceover section: one scene per line, so every
     # scene is spoken by exactly one of the brief's characters.
-    if not str(pkg.voiceover_script or "").strip() and len({d["speaker"] for d in pkg.character_dialogue}) >= 2:
+    if not pkg.voiceover_written and len({d["speaker"] for d in pkg.character_dialogue}) >= 2:
         from video.animated.studio3d import Beat, _add_visuals
 
         lines = [d for d in pkg.character_dialogue if d["line"].strip()]
@@ -142,7 +142,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
         plan_file.write_text(plan.to_json(), encoding="utf-8")
         return plan
     # Words the client wrote to be spoken ("Voiceover: ...") are used exactly.
-    locked = str(pkg.voiceover_script or "").strip()
+    locked = str(pkg.voiceover_script or "").strip() if pkg.voiceover_written else ""
     if not locked and len({d["speaker"] for d in pkg.character_dialogue}) >= 2:
         locked = " ".join(d["line"].strip() for d in pkg.character_dialogue if d["line"].strip())
     if locked:

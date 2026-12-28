@@ -207,6 +207,8 @@ def build_caption_package(*, company: dict[str, Any] | None, platform: str | Non
         f"on the last line. Language: {lang}. Write about the MESSAGE of the video (what it says and the value for "
         "the viewer), using the narration as the source; mention the brand at most once. NEVER describe what the "
         "video looks like: no people, clothes, faces, gestures, office, setting, camera, scenes, footage, prompts. "
+        "If the brief is an already written post (for example the company's image post on the same topic), write "
+        "a NEW caption for this video with a different hook and wording; never reuse its sentences. "
         "Never invent facts: no statistics, percentages, survey results, prices, client names, awards or claims "
         "unless they appear in the narration, titles, notes or company details given here. "
         "Never copy the narration word for word; never use the clichés unlock, elevate, game-changer, seamless, "

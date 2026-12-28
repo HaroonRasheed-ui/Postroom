@@ -1580,7 +1580,8 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         # the presenter is billed per second of speech and never runs past what was approved.
         from video_engine.caption_extractor import extract_content_package
 
-        fixed = str(extract_content_package(main_description=body.prompt or "").voiceover_script or "").strip()
+        _pkg = extract_content_package(main_description=body.prompt or "")
+        fixed = str(_pkg.voiceover_script or "").strip() if _pkg.voiceover_written else ""
         n_words = len(fixed.split())
         max_words = int((duration - 0.3) * 2.5)
         if fixed and n_words > max_words:

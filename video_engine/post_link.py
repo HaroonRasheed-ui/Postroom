@@ -39,6 +39,35 @@ class LinkedPost:
     image_path: Path | None
 
 
+def _draft_caption(d: dict[str, Any]) -> str:
+    """All caption text a draft holds (drafts keep a list of captions; older rows may have a single one)."""
+    caps = d.get("captions") or []
+    if isinstance(caps, str):
+        caps = [caps]
+    return " ".join([str(c) for c in caps if c] + [str(d.get(k) or "") for k in ("caption", "selected_caption")])
+
+
+def _draft_image_file(d: dict[str, Any]) -> Path | None:
+    """The draft's picture as a local file: from temporary storage (image_key) or its saved path."""
+    try:
+        import temp_storage
+
+        key = str(d.get("image_key") or "").strip()
+        if key:
+            data = temp_storage.get_storage().get_bytes(key)
+            if data:
+                from video_engine.config import cache_dir
+
+                out = cache_dir() / "post_images" / f"draft_{int(d['id'])}.png"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(data)
+                return out
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Post image %s not in storage: %s", d.get("id"), exc)
+    p = Path(str(d.get("image_path") or ""))
+    return p if str(d.get("image_path") or "") and p.is_file() else None
+
+
 def find_linked_post(company_id: int, brief: str, *, draft_id: int | None = None, limit: int = 30) -> LinkedPost | None:
     """The image post this video is about, or None. Never raises."""
     try:
@@ -48,19 +77,19 @@ def find_linked_post(company_id: int, brief: str, *, draft_id: int | None = None
         want = _words(brief)
         best: tuple[float, dict[str, Any]] | None = None
         for d in drafts:
-            if not d or not (d.get("image_prompt") or d.get("image_path")):
+            if not d or not (d.get("image_prompt") or d.get("image_path") or d.get("image_key")):
                 continue
-            have = _words(f"{d.get('caption') or ''} {post_scene(str(d.get('image_prompt') or ''))}")
+            have = _words(f"{_draft_caption(d)} {post_scene(str(d.get('image_prompt') or ''))}")
             share = len(want & have) / max(1, len(want)) if want else 0.0
             if draft_id or (len(want) >= 5 and share >= 0.5):
                 if best is None or share > best[0]:
                     best = (share, d)
         if best is None:
+            logger.info("No image post matches this video's brief (%d drafts checked)", len(drafts))
             return None
         d = best[1]
-        p = Path(str(d.get("image_path") or ""))
-        linked = LinkedPost(int(d["id"]), str(d.get("caption") or ""), post_scene(str(d.get("image_prompt") or "")),
-                            p if str(d.get("image_path") or "") and p.is_file() else None)
+        linked = LinkedPost(int(d["id"]), _draft_caption(d), post_scene(str(d.get("image_prompt") or "")),
+                            _draft_image_file(d))
         logger.info("Video linked to image post %s (%.0f%% of the brief's words; picture %s)", linked.draft_id,
                     best[0] * 100, "kept" if linked.image_path else "expired")
         return linked
