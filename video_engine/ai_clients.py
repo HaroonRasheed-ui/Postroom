@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import threading
 import base64
+import io
 import hashlib
 import logging
 import os
@@ -307,9 +308,11 @@ def cloudflare_image_models() -> list[str]:
     return [m.strip() for m in os.getenv("CLOUDFLARE_IMAGE_MODELS", "").split(",") if m.strip()] or list(CLOUDFLARE_IMAGE_MODELS)
 
 
-def _cloudflare_image_bytes(acct: str, tok: str, model: str, prompt: str, aspect: str) -> bytes | None:
+def _cloudflare_image_bytes(
+    acct: str, tok: str, model: str, prompt: str, aspect: str, size: tuple[int, int] | None = None
+) -> bytes | None:
     """One image from one Workers AI model (JSON base64 or raw image reply), or None."""
-    w, h = {"9:16": (768, 1344), "1:1": (1024, 1024)}.get(aspect, (1344, 768))
+    w, h = size or {"9:16": (768, 1344), "1:1": (1024, 1024)}.get(aspect, (1344, 768))
     body: dict[str, Any] = {"prompt": prompt[:2000]}
     if "flux-1-schnell" in model:
         body["steps"] = 6  # square output; the renderer crops it
@@ -343,6 +346,49 @@ def cloudflare_image(prompt: str, aspect: str) -> Footage | None:
         if data:
             dest.write_bytes(data)
             return Footage(dest, "image", "cloudflare", "", "", uid=f"cloudflare:{dest.stem}")
+    return None
+
+
+POST_IMAGE_MODELS = (
+    "@cf/leonardo/lucid-origin",
+    "@cf/leonardo/phoenix-1.0",
+    "@cf/black-forest-labs/flux-1-schnell",
+)
+
+
+def cloudflare_post_image_models() -> list[str]:
+    """Models for social post images, best quality first (env CLOUDFLARE_POST_IMAGE_MODELS overrides)."""
+    raw = os.getenv("CLOUDFLARE_POST_IMAGE_MODELS", "")
+    return [m.strip() for m in raw.split(",") if m.strip()] or list(POST_IMAGE_MODELS)
+
+
+def cloudflare_post_image(prompt: str, width: int, height: int, *, min_side: int = 700) -> tuple[bytes, str] | None:
+    """Free post image from Cloudflare Workers AI: each of :func:`cloudflare_post_image_models` in turn,
+    at the post's own aspect ratio (long side about 1344 px). Returns (image bytes, model) or None when
+    Cloudflare is not configured, the daily free quota is used up, or every model fails."""
+    acct, tok = secret("CLOUDFLARE_ACCOUNT_ID"), secret("CLOUDFLARE_API_TOKEN")
+    if not (acct and tok):
+        return None
+    scale = 1344 / max(width, height, 1)
+    size = (max(512, int(width * scale) // 64 * 64), max(512, int(height * scale) // 64 * 64))
+    from PIL import Image
+
+    for model in cloudflare_post_image_models():
+        try:
+            data = _cloudflare_image_bytes(acct, tok, model, prompt, "", size)
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            logger.warning("Cloudflare post image %s failed: %s", model, safe_error(exc))
+            continue
+        if not data:
+            continue
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                ok = min(im.size) >= min_side and im.convert("L").getextrema()[1] > 12
+        except Exception:  # noqa: BLE001 - unreadable reply counts as a failure
+            ok = False
+        if ok:
+            return data, model
+        logger.warning("Cloudflare post image %s returned an unusable image", model)
     return None
 
 

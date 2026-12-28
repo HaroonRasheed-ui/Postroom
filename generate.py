@@ -4,6 +4,7 @@ import base64
 import io
 from pathlib import Path
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -16,6 +17,8 @@ from guidelines.brand_guidelines import BrandGuidelines, resolve_brand_guideline
 from guidelines.prompt_builder import ImagePromptPlan, build_image_prompt
 from guidelines.quality_validator import QualityReport, validate_image_bytes, validate_prompt
 from guidelines.visual_styles import resolve_linkedin_format
+
+logger = logging.getLogger(__name__)
 
 #: Text providers, in order of preference. OpenAI is the default everywhere.
 PROVIDERS: tuple[str, ...] = ("openai", "gemini")
@@ -410,6 +413,48 @@ def render_image_bytes(
     plan: ImagePromptPlan | None = None,
 ) -> tuple[bytes, QualityReport]:
     fmt = resolve_linkedin_format(image_format)
+    source = image_source()
+    blob: bytes | None = None
+    if source != "paid":
+        from video_engine.ai_clients import cloudflare_post_image
+
+        free = cloudflare_post_image(prompt, fmt.width, fmt.height)
+        if free:
+            blob, cf_model = free
+            logger.info("Post image made free with Cloudflare %s", cf_model)
+        elif source == "free":
+            raise GenerationError(
+                "The free image service (Cloudflare) could not make the image right now, "
+                "possibly because today's free limit is used up. Try again later."
+            )
+        else:
+            logger.warning("Free post image failed, using the paid %s image model", provider)
+    if blob is None:
+        blob = _paid_image_blob(prompt, provider, fmt)
+    png_bytes, logo_applied = _postprocess_image_bytes(
+        blob,
+        image_format=fmt.key,
+        brand=brand,
+    )
+    report = validate_image_bytes(
+        png_bytes,
+        image_format=fmt.key,
+        brand=brand,
+        plan=plan,
+        logo_applied=logo_applied,
+    )
+    return png_bytes, report
+
+
+def image_source() -> str:
+    """IMAGE_SOURCE: auto (free Cloudflare first, paid model as fallback; default), free (Cloudflare only)
+    or paid (OpenAI/Gemini only)."""
+    value = os.getenv("IMAGE_SOURCE", "").strip().lower()
+    return value if value in {"auto", "free", "paid"} else "auto"
+
+
+def _paid_image_blob(prompt: str, provider: str, fmt: Any) -> bytes:
+    """One image from the paid OpenAI or Gemini image model."""
     if provider == "gemini":
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
@@ -453,16 +498,4 @@ def render_image_bytes(
         blob = response.content
     else:
         raise GenerationError("The image API returned no file")
-    png_bytes, logo_applied = _postprocess_image_bytes(
-        blob,
-        image_format=fmt.key,
-        brand=brand,
-    )
-    report = validate_image_bytes(
-        png_bytes,
-        image_format=fmt.key,
-        brand=brand,
-        plan=plan,
-        logo_applied=logo_applied,
-    )
-    return png_bytes, report
+    return blob
