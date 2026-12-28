@@ -858,7 +858,7 @@ def _round_rect_path(w: float, h: float, r: float) -> str:
 def _ass_panel(
     layer: int, start: float, end: float, x: float, y: float, w: float, h: float, r: float,
     color: Sequence[int], *, alpha: int = 0, fade: tuple[int, int] = (0, 0), move: tuple[int, int] | None = None,
-    blur: float = 0.0, slide_x: tuple[int, int] | None = None,
+    blur: float = 0.0, slide_x: tuple[int, int] | None = None, extra: str = "",
 ) -> str:
     """Dialogue line drawing a rounded panel whose top-left is at (x, y).
     ``move`` = (dy, ms) vertical slide-in; ``slide_x`` = (dx, ms) slide-in from the side."""
@@ -874,10 +874,42 @@ def _ass_panel(
         tags += f"\\blur{blur:g}"
     if fade != (0, 0):
         tags += f"\\fad({fade[0]},{fade[1]})"
+    tags += extra
     return (
         f"Dialogue: {layer},{_ass_time(start)},{_ass_time(end)},Panel,,0,0,0,,"
         f"{{{tags}\\p1}}{_round_rect_path(w, h, r)}{{\\p0}}"
     )
+
+
+OVERLAY_FX = ("slide", "wipe", "rise", "drop", "blur")
+
+
+def overlay_fx(kind: str, bx: float, by: float, bw: float, bh: float, from_right: bool,
+               width: int) -> tuple[tuple[int, int] | None, tuple[int, int] | None, str]:
+    """Entrance of one overlay card, applied the same to all of its layers (shadow, panel, accent, text):
+    (slide_x, move, extra ASS tags). ``slide`` glides in from the frame edge, ``wipe`` is revealed from its
+    reading edge, ``rise`` floats up, ``drop`` falls in from above, ``blur`` comes into focus."""
+    if kind == "wipe":
+        x0, x1 = int(bx - 12), int(bx + bw + 12)
+        y0, y1 = int(by - 14), int(by + bh + 14)
+        start = f"\\clip({x1},{y0},{x1},{y1})" if from_right else f"\\clip({x0},{y0},{x0},{y1})"
+        return (int(18 if from_right else -18), 420), None, f"{start}\\t(0,460,\\clip({x0},{y0},{x1},{y1}))"
+    if kind == "rise":
+        return None, (int(bh * 0.9), 520), ""
+    if kind == "drop":
+        return None, (-int(bh * 1.1), 480), ""
+    if kind == "blur":
+        return None, None, "\\blur9\\t(0,420,\\blur0)"
+    dx = int(width - bx + 20) if from_right else int(-(bx + bw + 20))
+    return (dx, 600), None, ""
+
+
+def _moved_text_tags(cx: int, top: int, slide_x: tuple[int, int] | None, move: tuple[int, int] | None) -> str:
+    if slide_x:
+        return f"\\move({cx + slide_x[0]},{top},{cx},{top},0,{slide_x[1]})"
+    if move:
+        return f"\\move({cx},{top + move[0]},{cx},{top},0,{move[1]})"
+    return ""
 
 
 def caption_band(width: int, height: int) -> tuple[int, int, int]:
@@ -1268,6 +1300,7 @@ def build_overlay_ass(
         ev.append(_text_event(3, s, e, hb, on, f"\\fad(0,260)\\move({x + sl[0]},{hb.top},{x},{hb.top},0,{sl[1]})"))
     # B-roll labels: white rounded tag with an accent bar; top-left for LTR, top-right for Arabic (RTL).
     ls0 = min(width * 0.038, height * 0.029)
+    label_n = 0
     for s, e, label in broll_labels:
         if not label.strip() or e - s <= 0.7:
             continue
@@ -1284,15 +1317,19 @@ def build_overlay_ass(
         bar_x = bx + bw - bar - fs * 0.25 if rtl else bx + fs * 0.25
         text_cx = int(bx + (bw - bar - fs * 0.2) / 2) if rtl else int(bx + bar + fs * 0.2 + (bw - bar - fs * 0.2) / 2)
         st, en = s + 0.12, e - 0.05
-        fade = (0, 220)
-        # Slide in from the nearest edge (left for LTR, right for Arabic), fade out.
-        dx = int(width - bx + 20) if rtl else int(-(bx + bw + 20))
-        sl = (dx, 600)
-        ev.append(_ass_panel(1, st, en, bx + 2, by + 4, bw, bh, fs * 0.3, _BLACK, alpha=0xA8, fade=fade, blur=5, slide_x=sl))
-        ev.append(_ass_panel(2, st, en, bx, by, bw, bh, fs * 0.3, _WHITE, alpha=0x0A, fade=fade, slide_x=sl))
-        ev.append(_ass_panel(3, st, en, bar_x, by + py * 0.8, bar, bh - py * 1.6, bar / 2, style.accent, fade=fade, slide_x=sl))
+        # A different entrance for each label (slide, wipe, rise, drop, blur), from the reading edge; fade out.
+        kind = OVERLAY_FX[(label_n + 1) % len(OVERLAY_FX)]
+        label_n += 1
+        sl, mv, fx = overlay_fx(kind, bx, by, bw, bh, rtl, width)
+        fade = (160 if kind in ("rise", "drop", "blur") else 0, 220)
+        ev.append(_ass_panel(1, st, en, bx + 2, by + 4, bw, bh, fs * 0.3, _BLACK, alpha=0xA8, fade=fade, blur=5,
+                             slide_x=sl, move=mv, extra=fx.replace("\\blur9\\t(0,420,\\blur0)", "")))
+        ev.append(_ass_panel(2, st, en, bx, by, bw, bh, fs * 0.3, _WHITE, alpha=0x0A, fade=fade, slide_x=sl, move=mv,
+                             extra=fx))
+        ev.append(_ass_panel(3, st, en, bar_x, by + py * 0.8, bar, bh - py * 1.6, bar / 2, style.accent, fade=fade,
+                             slide_x=sl, move=mv, extra=fx))
         ev.append(_text_event(3, st, en, replace(blk, cx=text_cx, top=int(by + py)), style.text_dark,
-                              f"\\fad(0,220)\\move({text_cx + dx},{int(by + py)},{text_cx},{int(by + py)},0,360)"))
+                              f"\\fad({fade[0]},220)" + _moved_text_tags(text_cx, int(by + py), sl, mv) + fx))
     # Arabic captions: a translucent dark rounded panel behind each card; the spoken word turns the
     # highlight colour with a thick dark outline (readable over any footage).
     if arabic_words:
