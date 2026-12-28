@@ -409,8 +409,29 @@ def free_chat() -> ChatFn:
                 logger.warning("Gemini %s failed: %s", model, exc)
         try:
             return cloudflare_chat(system + "\nReply with one JSON object only.", user)
-        except RuntimeError as exc:
-            raise FreeVideoError(f"No free script writer available (Gemini: {last}; Cloudflare: {exc})") from exc
+        except RuntimeError as cf_exc:
+            from video.voiceover import free_mode
+
+            if not free_mode() and secret("OPENAI_API_KEY"):
+                try:
+                    oa_client = generate.chat_client("openai")
+                    for oa_model in ("gpt-4o-mini", "gpt-4o"):
+                        try:
+                            r = oa_client.chat.completions.create(
+                                model=oa_model,
+                                temperature=0.6,
+                                max_tokens=1600,
+                                response_format={"type": "json_object"},
+                                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                            )
+                            text = r.choices[0].message.content or ""
+                            if text.strip():
+                                return text
+                        except Exception as oa_exc:  # noqa: BLE001
+                            logger.warning("OpenAI fallback %s failed: %s", oa_model, oa_exc)
+                except Exception as oa_exc:  # noqa: BLE001
+                    logger.warning("OpenAI fallback init failed: %s", oa_exc)
+            raise FreeVideoError(f"No free script writer available (Gemini: {last}; Cloudflare: {cf_exc})") from cf_exc
 
     return chat
 
