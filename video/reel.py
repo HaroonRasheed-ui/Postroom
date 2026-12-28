@@ -47,6 +47,12 @@ def reel_enabled() -> bool:
     return os.getenv("VIDEO_PRESENTER_REEL", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
+def broll_source() -> str:
+    """Where presenter B-roll comes from: "stock" (default: free real footage from Pixabay/Pexels, matched to
+    the business) or "ai" (a paid text-to-video render per cutaway). Set VIDEO_BROLL_SOURCE=ai to opt in."""
+    return "ai" if os.getenv("VIDEO_BROLL_SOURCE", "").strip().lower() == "ai" else "stock"
+
+
 def broll_model() -> str:
     from video.providers.fal_provider import H3_T2V_MODEL, LTX_T2V_MODEL
 

@@ -126,8 +126,9 @@ class VideoWorker:
             return None  # test configuration: never make real network calls
         from video.voiceover import free_mode
 
-        if free_mode():
-            # $0 path: Gemini free tier only (Flash-Lite models; ~hundreds of requests/day). Never OpenAI.
+        if free_mode() or os.getenv("GEMINI_API_KEY", "").strip():
+            # $0 path: Gemini free tier (also when free mode is off: free mode is about AI video, not scripts).
+            # OpenAI is used only when no Gemini key is configured.
             try:
                 import generate
 
@@ -565,8 +566,27 @@ class VideoWorker:
 
         prompt = portrait_prompt(persona, company_name=company_name, animated=is_anim, setting=setting, saudi=saudi)
         img_bytes: bytes | None = None
+        # Free first: Cloudflare Workers AI image models (free daily allowance); paid OpenAI/Gemini images only
+        # when Cloudflare is not configured or fails. The portrait is cached per company/persona/setting.
+        if os.getenv("CLOUDFLARE_API_TOKEN", "").strip() and os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip():
+            try:
+                from video_engine import ai_clients
+
+                fp = ai_clients.cloudflare_image(prompt, aspect)
+                if fp is not None and Path(fp.path).is_file():
+                    from PIL import Image as _Image
+
+                    import io as _io
+
+                    with _Image.open(fp.path) as im:
+                        if min(im.size) >= 700:  # big enough for a 720p avatar
+                            buf = _io.BytesIO()
+                            im.convert("RGB").save(buf, "PNG")
+                            img_bytes = buf.getvalue()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Free presenter portrait failed for job %s: %s", job_id, exc)
         oai_key = os.getenv("OPENAI_API_KEY", "").strip()
-        if oai_key:
+        if oai_key and not img_bytes:
             try:
                 import generate
 
@@ -2339,6 +2359,8 @@ class VideoWorker:
             return reused, None, 0.0
         if abort.is_set():
             raise VideoProviderError(f"{filename} skipped: job aborted.", code="aborted", retryable=False)
+        if reel.broll_source() == "stock":
+            return self._stock_reel_broll(job, idx, visual, aspect, filename, manifest)
         # The router picked the B-roll tier that fits the approved budget; older jobs fall back to the default.
         settings = job.get("settings") or {}
         model = str(settings.get("broll_model") or reel.broll_model())
@@ -2362,6 +2384,36 @@ class VideoWorker:
         self._write_clip_manifest(job, filename, manifest)
         return out
 
+    def _stock_reel_broll(self, job: dict[str, Any], idx: int, visual: str, aspect: str, filename: str,
+                          manifest: dict[str, Any]) -> tuple[Any, str | None, float]:
+        """Free B-roll: a real stock clip (Pixabay, or Pexels when keyed) matched to the shot and filtered to the
+        business (no doctors or labs for a law firm). No clip found = no cutaway; never a paid render."""
+        import shutil
+
+        from video_engine import ai_clients
+        from video_engine.renderers.realistic import find_footage, search_terms
+
+        company = db.get_company(int(job["company_id"])) or {}
+        ai_clients.set_business_context(f"{company.get('what_they_do') or ''} {company.get('offer') or ''}")
+        used = getattr(self, "_stock_broll_used", {}).setdefault(int(job["id"]), set())
+        queries = [search_terms(visual, max_words=3), search_terms(visual, max_words=2),
+                   search_terms(str(company.get("what_they_do") or "business office"), max_words=2)]
+        for q in dict.fromkeys(x for x in queries if x):
+            try:
+                f = find_footage(q, aspect, skip=used, allow_ai=False)
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Job %s stock B-roll search %r failed: %s", job["id"], q, exc)
+                continue
+            if f is not None and f.kind == "video":
+                used.add(f.key())
+                dest = self.storage.job_dir(int(job["id"])) / filename
+                shutil.copyfile(f.path, dest)
+                self._write_clip_manifest(job, filename, manifest)
+                logger.info("Job %s B-roll %d: free stock clip (%s) for %r", job["id"], idx + 1, f.source, q)
+                return dest, None, 0.0
+        raise VideoProviderError(f"No matching stock clip for B-roll {idx + 1}.", code="no_stock", retryable=False)
+
+    _stock_broll_used: dict[int, set] = {}
     _portrait_url_cache: dict[str, tuple[str, float]] = {}
     _portrait_url_lock = threading.Lock()
 

@@ -801,6 +801,9 @@ def _presenter_reel_broll(
 
     if model not in TALKING_AVATAR_MODELS or not reel.reel_enabled() or reel.broll_count_for(duration) <= 0:
         return 0.0, None, None, None
+    if reel.broll_source() == "stock":
+        n = reel.broll_count_for(duration)
+        return 0.0, (f"Includes {n} B-roll cutaway{'s' if n != 1 else ''} from real stock footage (free)."), None, None
     caps = CAPABILITIES[model]
     base = estimate_cost(
         model, resolution=_normalize_estimate_resolution(caps, resolution), duration_seconds=float(duration)
