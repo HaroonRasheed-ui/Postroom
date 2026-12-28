@@ -110,6 +110,9 @@ class ContentPackage:
     hashtags: tuple[str, ...] = field(default_factory=tuple)
     on_screen_text: tuple[str, ...] = field(default_factory=tuple)
     voiceover_script: str = ""
+    # True only when the client WROTE the spoken words ("Voiceover:" section or a scene script). Words derived
+    # from a pasted caption describe the topic; they are never read out word for word.
+    voiceover_written: bool = False
     subtitles: str = ""
     character_dialogue: tuple[dict[str, str], ...] = field(default_factory=tuple)
     brand_info: str = ""
@@ -464,6 +467,7 @@ def extract_content_package(
     if not collected_tags and cap_text:
         collected_tags = list(_extract_hashtags_list(cap_text))
 
+    voiceover_written = bool(voiceover_script)
     # Derive voiceover_script from clean caption prose (minus hashtags) if no explicit Voiceover: section
     if not voiceover_script and cap_text:
         prose_lines = [
@@ -483,6 +487,7 @@ def extract_content_package(
         hashtags=tuple(collected_tags),
         on_screen_text=on_screen_text,
         voiceover_script=voiceover_script,
+        voiceover_written=voiceover_written,
         subtitles=(subtitles_raw or voiceover_script).strip(),
         character_dialogue=tuple(dialogue),
         brand_info=final_brand,

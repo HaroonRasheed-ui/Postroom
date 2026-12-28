@@ -278,18 +278,28 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
         ranked_by_scene[i] = ranked
         return ranked
 
+    def _business_terms() -> list[str]:
+        from video_engine.business_profile import business_profile
+
+        bp = business_profile(company)
+        return list(bp.get("stock_terms") or []) + list(bp.get("activities") or []) + list(bp.get("tools") or [])
+
     def _stock(i: int, desc: str, *, videos_only: bool) -> Footage | None:
         """Real footage that really shows the scene; otherwise (first shot only) a custom AI scene of it."""
         for score, c in _candidates(i, desc):
             if c["uid"] in used:
                 continue
-            if score >= MIN_FOOTAGE_SCORE or score < 0:  # passed the check, or no vision model to check with
+            if score < 0 and not ai_clients.tags_match(c, desc, _business_terms()):
+                logger.info("Scene %d: unchecked clip %s skipped (tags do not fit the scene)", i, c["uid"])
+                continue
+            if score >= MIN_FOOTAGE_SCORE or score < 0:  # passed the eye check, or (unchecked) its tags fit
                 try:
                     return ai_clients.download_candidate(c)
                 except (httpx.HTTPError, OSError) as exc:
                     logger.warning("Download of %s failed: %s", c["uid"], ai_clients.safe_error(exc))
                     continue
-            break  # sorted best first: the rest score lower
+            if score >= 0:
+                break  # scored and sorted best first: the rest score lower
         if not _candidates(i, desc):
             for q in (_queries()[i] if i < len(_queries()) else [])[:2]:
                 hit = local_footage(q, aspect_ratio, skip=used)
