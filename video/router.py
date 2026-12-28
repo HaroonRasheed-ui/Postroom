@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -1160,6 +1161,31 @@ def footage_file(request: Request, clip_id: str):
     return JSONResponse({"ok": False, "message": "Clip not found."}, status_code=404)
 
 
+_UPBEAT = re.compile(r"\b(launch|new|offer|sale|discount|deal|event|food|restaurant|cafe|fitness|gym|fashion|travel|"
+                     r"tour|car|cars|delivery|app|tech|startup|grow|growth|fast|retail|shop|store)\w*", re.IGNORECASE)
+_CALM = re.compile(r"\b(clinic|health|hospital|care|wellness|spa|dental|therapy|umrah|hajj|mosque|charity|ramadan|"
+                   r"condolence|calm|relax|family)\w*", re.IGNORECASE)
+
+
+def _music_choice(choice: str, prompt: str, company_id: Any) -> str:
+    """'auto' picks a track that fits the content and the business (upbeat for launches, offers, food, travel and
+    tech; calm for health, care and faith; corporate otherwise). Any other value is kept as chosen."""
+    if str(choice or "").strip().lower() != "auto":
+        return choice
+    try:
+        company = db.get_company(int(company_id)) or {}
+    except Exception:  # noqa: BLE001
+        company = {}
+    text = f"{prompt} {company.get('what_they_do') or ''} {company.get('offer') or ''} {company.get('voice') or ''}"
+    if _CALM.search(text):
+        name = "ambient.wav"
+    elif _UPBEAT.search(text):
+        name = "upbeat.wav"
+    else:
+        name = "corporate.wav"
+    return name if (Path(__file__).resolve().parent.parent / "assets" / "music" / name).is_file() else "none"
+
+
 def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVideoJobPayload) -> JSONResponse:
     """Queue a $0 video for the free engine (realistic footage, 2D or 3D character)."""
     company = db.get_company(company_id)
@@ -1199,7 +1225,7 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         "voice_personality": body.voice_tone,
         "presenter_age": body.presenter_age,
         "subtitle_language": sub_lang,
-        "background_music": body.background_music,
+        "background_music": _music_choice(body.background_music, body.prompt or "", company_id),
         "target_platform": norm_platform,
         "captions_in_picture": sub_lang != "none",
         "requested_style": body.generation_mode if body.generation_mode == "talking_avatar" else body.video_mode,
@@ -1343,7 +1369,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             "subtitle_text_color": body.subtitle_text_color,
             "subtitle_position": body.subtitle_position,
             "subtitle_background_opacity": body.subtitle_background_opacity,
-            "background_music": body.background_music,
+            "background_music": _music_choice(body.background_music, body.prompt or "", company_id),
             "music_volume": body.music_volume,
             "voiceover_volume": body.voiceover_volume,
             "duck_music": body.duck_music,
@@ -1432,7 +1458,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             "subtitle_text_color": body.subtitle_text_color,
             "subtitle_position": body.subtitle_position,
             "subtitle_background_opacity": body.subtitle_background_opacity,
-            "background_music": body.background_music,
+            "background_music": _music_choice(body.background_music, body.prompt or "", company_id),
             "music_volume": body.music_volume,
             "voiceover_volume": body.voiceover_volume,
             "duck_music": body.duck_music,
@@ -1629,7 +1655,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
         "subtitle_text_color": body.subtitle_text_color,
         "subtitle_position": body.subtitle_position,
         "subtitle_background_opacity": body.subtitle_background_opacity,
-        "background_music": body.background_music,
+        "background_music": _music_choice(body.background_music, body.prompt or "", company_id),
         "music_volume": body.music_volume,
         "voiceover_volume": body.voiceover_volume,
         "duck_music": body.duck_music,

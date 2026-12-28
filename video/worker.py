@@ -1454,11 +1454,16 @@ class VideoWorker:
             "saudi" in low_prompt or "riyadh" in low_prompt or "ksa" in low_prompt
         )
         setting_rule = (
-            "Realistic Saudi corporate setting with authentic attire (white thobe and shemagh for men; abaya and "
-            "modest hijab for women). "
+            "Set in Saudi Arabia, in THIS business's own real places (see 'Where the work happens'; never a generic "
+            "office unless the business works in offices) with authentic attire (white thobe and shemagh for men; "
+            "abaya and modest hijab for women). "
             if saudi
-            else "A realistic modern corporate setting that fits the company and its audience. "
+            else "Set in THIS business's own real places, with its real people, tools and activities (never a "
+                 "generic office unless the business works in offices). "
         )
+        from video_engine.caption_extractor import extract_content_package as _ecp
+
+        locked_vo = " ".join(str(_ecp(main_description=raw_prompt).voiceover_script or "").split())
 
         llm = self._script_llm_client()
         if llm is not None:
@@ -1486,7 +1491,12 @@ class VideoWorker:
                     "exact on-screen copy, use it in order; never mention the video itself, its length, format, "
                     "aspect ratio, platform, scenes, the brief or any production term (e.g. no 'Square Video', "
                     "'20-second', 'LinkedIn video', 'Developer brief').\n"
-                    "- visual_prompt: one vivid paragraph for a photoreal text-to-video model describing CONTINUOUS "
+                    "- FOLLOW THE BRIEF: its messages, facts, names and order come first. If it describes scenes or "
+                    "what is seen, make one scene per described part in that order and show exactly that. Otherwise "
+                    "show this business's own work: its places, people, tools and activities, and for the problem "
+                    "scene the customer's real everyday problem in their own workplace.\n"
+                    + (f"- THE SPOKEN WORDS ARE FIXED: voiceover_script must be exactly: {locked_vo}\n" if locked_vo else "")
+                    + "- visual_prompt: one vivid paragraph for a photoreal text-to-video model describing CONTINUOUS "
                     f"MOTION for {int(clip_seconds)} seconds: who is in frame (age, attire), what they physically do (walking, gesturing, "
                     "shaking hands, typing, pointing at a screen, laughing), and a specific camera move (slow dolly-in, "
                     "tracking shot, orbit, handheld follow, crane down). " + setting_rule + "Natural light, shallow "
@@ -1508,7 +1518,9 @@ class VideoWorker:
                     response_format={"type": "json_object"},
                     messages=[
                         {"role": "system", "content": sys_msg},
-                        {"role": "user", "content": f"Company: {cname}\nOffer: {offer}\nBrief:\n{raw_prompt[:8000]}"},
+                        {"role": "user", "content": (
+                            f"Company: {cname}\nOffer: {offer}\n{_business_context_safe(company)}\n"
+                            f"Brief:\n{_brief_with_linked_post(job)[:8400]}")},
                     ],
                     temperature=0.6,
                     max_tokens=min(4000, 600 + 170 * scene_count + 2 * target_words),
@@ -1551,7 +1563,10 @@ class VideoWorker:
                     parsed["voiceover_script"] = " ".join(sc["line"] for sc in scenes)
                     parsed["dialogue"] = True
                 vo_script = " ".join(str(parsed.get("voiceover_script") or "").split())
-                vo_script = self._trim_script_to_sentences(vo_script, target_words + 4)
+                if locked_vo and not parsed.get("dialogue"):
+                    vo_script = locked_vo  # the client's own words, exactly
+                vo_script = locked_vo if (locked_vo and not parsed.get("dialogue")) else \
+                    self._trim_script_to_sentences(vo_script, target_words + 4)
                 # Long videos ask for many scenes; a planner that returns most of them is still usable
                 # (the rest are filled from the story-beat library below).
                 if (

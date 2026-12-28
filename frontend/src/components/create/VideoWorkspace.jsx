@@ -50,8 +50,8 @@ const QUALITY_OPTIONS = {
     { id: "fal-ai/kling-video/ai-avatar/v2/pro", title: "Best", hint: "Most realistic face and lips." },
   ],
   realistic: [
-    { id: "minimax/h3-max-turbo/text-to-video", title: "Budget", hint: "Dynamic scenes at the lowest cost." },
-    { id: "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", title: "Recommended", hint: "Cinematic people and camera moves." },
+    { id: "minimax/h3-max-turbo/text-to-video", title: "Recommended", hint: "Custom AI scenes at the lowest cost." },
+    { id: "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", title: "Cinematic", hint: "Richer people and camera moves, about 2x the cost." },
     { id: "fal-ai/veo3.1/fast", title: "Premium", hint: "People speak on camera with lip sync." },
   ],
 };
@@ -76,7 +76,7 @@ const AVATAR_MODEL_IDS = [
   "fal-ai/kling-video/ai-avatar/v2/pro",
 ];
 const VEO_DIALOGUE_MODEL = "fal-ai/veo3.1/fast";
-const DEFAULT_SCENE_MODEL = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video";
+const DEFAULT_SCENE_MODEL = "minimax/h3-max-turbo/text-to-video"; // cheapest good AI scenes (~$0.04/s at 768p)
 const STATUS_LABELS = {
   QUEUED: "Queued",
   CLAIMED: "Starting",
@@ -192,7 +192,7 @@ export default function VideoWorkspace({
   const [presenterAge, setPresenterAge] = useState("auto");
   const [voiceStyle, setVoiceStyle] = useState("auto");
   const [subtitles, setSubtitles] = useState("en");
-  const [music, setMusic] = useState("none");
+  const [music, setMusic] = useState("auto"); // a track that fits the content (paid ads always have music)
 
   const [falModel, setFalModel] = useState(DEFAULT_SCENE_MODEL);
   const [falRes, setFalRes] = useState("768P");
@@ -2397,6 +2397,7 @@ export default function VideoWorkspace({
               <label>
                 Background music
                 <select value={music} onChange={(e) => setMusic(e.target.value)}>
+                  <option value="auto">Auto (fits the content)</option>
                   <option value="none">None</option>
                   {musicTracks.map((t) => (
                     <option key={t.filename} value={t.filename}>

@@ -350,7 +350,7 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
         footage.append(f)
         backdrops[key] = f.path
         # Second shot: only when the first is moving footage (a still stays one calm shot).
-        if (f.kind != "video" and f.source != "post") or _est_seconds(b) < SECOND_SHOT_SECONDS:
+        if (f.kind != "video" and f.source not in ("post", "cloudflare")) or _est_seconds(b) < SECOND_SHOT_SECONDS:
             continue
         k2 = f"{key}#2"
         f2 = _cached(k2)
@@ -362,6 +362,11 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
                 f2 = _stock(i, desc, videos_only=True)
                 if f2 is None and source == "mix":
                     f2, start2 = _mine_footage()
+                if f2 is None and f.source in ("cloudflare", "post"):
+                    # A custom scene gets a second, closer shot of the same moment (hands, tools, faces), so
+                    # the picture cuts like an edited ad instead of resting on one still.
+                    f2 = _ai_scene(i, f"Close-up detail of the same moment: {desc}. Hands, tools and expressions "
+                                      "in sharp focus, different camera angle")
             if f2 is None or f2.key() == f.key():
                 continue
             _store(k2, f2, start2)
