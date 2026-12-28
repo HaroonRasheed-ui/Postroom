@@ -443,7 +443,8 @@
     "Captions are written from the finished video's narration for each platform, never from the prompt; 'Suggest an idea' gives real, platform-trending, business-specific ideas (3ecece2).",
     "Stock footage and B-roll match the business (no doctors or labs for non-medical companies) (3ecece2).",
     "Free 3D animation: a cast of 2 to 3 people chosen from the content, acting together, each speaking in a voice that fits their gender and age; modern flowing garments (161927b).",
-    "Small lower-third end bar instead of a big end card (f3fba83)."
+    "Small lower-third end bar instead of a big end card (f3fba83).",
+    "Paid fal.ai B-roll cutaways wait until the presenter portrait and main avatar succeed, and non-completed jobs never charge credits (e9e8d56)."
    ],
    "migration_notes": "No database change. New files: assets/models (two ONNX detectors, MIT and Apache 2.0). Optional .env keys: PIXABAY_API_KEY (recommended), PEXELS_API_KEY. After 'git pull', restart the app and any separate video worker. Client clips are stored under .data/client_footage/company_<id>."
   }
