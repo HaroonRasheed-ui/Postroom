@@ -131,7 +131,7 @@ export default function FootagePanel({ value, onChange }) {
           {clips.map((c, i) => (
             <li key={c.id} className="relative rounded-lg overflow-hidden border border-line bg-black">
               <video
-                src={`/api/video/footage/${c.id}/file`}
+                src={`/api/video/footage/${c.id}/file#t=0.6`}
                 muted
                 playsInline
                 preload="metadata"

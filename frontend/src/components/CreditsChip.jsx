@@ -110,7 +110,7 @@ export default function CreditsChip({ buttonClass }) {
             </div>
           </div>
           <p className="m-0 px-4 pt-3 text-[0.75rem] text-muted">
-            Real people, talking presenters and modern 3D animation use credits. Free styles never do. A failed
+            Talking presenters, AI generated scenes and modern 3D animation use credits. Free styles never do. A failed
             video costs nothing.
           </p>
           <div className="px-4 py-3 grid gap-1.5">

@@ -25,6 +25,13 @@ _RENDER_FILES = (
     "video_engine/pipeline.py",
     "video_engine/timeline.py",
     "video_engine/renderers/realistic.py",
+    "video_engine/renderers/choreography.py",
+    "video_engine/occupancy.py",
+    "video_engine/detectors.py",
+    "video_engine/framing.py",
+    "video_engine/client_footage.py",
+    "video_engine/ai_clients.py",
+    "assets/3d/scene.js",
 )
 
 

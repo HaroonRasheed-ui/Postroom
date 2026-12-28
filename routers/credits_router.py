@@ -250,12 +250,22 @@ def admin_health(admin: dict[str, Any] = Depends(require_admin)):
 
         import cv2 as _cv2
 
+        from video_engine import detectors as _det
+
         ok_det = detectors_available()
-        add("faces", "Face detection (titles avoid people)", "ok" if ok_det else "warn",
-            f"OpenCV {_cv2.__version__}." if ok_det else
+        modern = _det.available()
+        add("faces", "People and object detection (overlays avoid them)", "ok" if (ok_det and modern) else "warn",
+            (f"OpenCV {_cv2.__version__}, YuNet faces + NanoDet objects." if modern else
+             f"OpenCV {_cv2.__version__}, basic detectors only: assets/models is missing (git pull).") if ok_det else
             f"OpenCV {_cv2.__version__} has no face detector: pip install \"opencv-python-headless>=4.9,<5\".")
     except Exception:  # noqa: BLE001
         add("faces", "Face detection (titles avoid people)", "warn", "OpenCV not installed: pip install \"opencv-python-headless>=4.9,<5\".")
+    if env("PIXABAY_API_KEY") or env("PEXELS_API_KEY"):
+        add("stock", "Stock footage (realistic videos)", "ok",
+            "Pixabay" + (" + Pexels" if env("PEXELS_API_KEY") else "") + " key set: real moving footage for every scene.")
+    else:
+        add("stock", "Stock footage (realistic videos)", "warn",
+            "No PIXABAY_API_KEY: realistic videos use still images unless the client uploads their own clips.")
     try:
         from video.composer import check_ffmpeg_available
 
