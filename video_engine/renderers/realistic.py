@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import time
@@ -138,11 +139,20 @@ _QUERY_SYSTEM = (
 
 def stock_queries(plan: Any, chat: ChatFn | None = None) -> list[list[str]]:
     """Stock-site search queries per scene (one free LLM call); falls back to words from the scene text."""
-    fallback = [[search_terms(b.visual or b.say, max_words=3), search_terms(b.visual or b.say, max_words=2),
-                 "business office"] for b in plan.beats]
+    from video_engine.business_profile import business_context, business_profile
+
+    company = ai_clients.business_company()
+    terms = list(business_profile(company).get("stock_terms") or []) if company else []
+    # Never a generic "business office" fallback: the last resort is this business's own filmable terms.
+    fallback = [[search_terms(b.visual or b.say, max_words=3), search_terms(b.visual or b.say, max_words=2)]
+                + terms[i % len(terms):][:2] if terms else
+                [search_terms(b.visual or b.say, max_words=3), search_terms(b.visual or b.say, max_words=2)]
+                for i, b in enumerate(plan.beats)]
     lines = "\n".join(f"{i + 1}. shows: {b.visual or '-'} | narration: {b.say}" for i, b in enumerate(plan.beats))
     industry = ai_clients.business_industry()
-    context = (f"The business is: {industry}. Every query must show this kind of business and its customers at "
+    ops = business_context(company) if company else ""
+    context = ((f"What this business looks like:\n{ops}\n" if ops else "")
+               + f"The business is: {industry}. Every query must show this kind of business and its customers at "
                "work (people, places and tools of THIS field); never hospitals, labs, doctors or scientists unless "
                "the business itself is medical or scientific.\n" if industry else "")
     try:
@@ -161,6 +171,9 @@ def stock_queries(plan: Any, chat: ChatFn | None = None) -> list[list[str]]:
     return out
 
 
+# Social-ready look: livelier colour and a little punch and crispness (stock clips are often flat and soft).
+VIBRANT_GRADE = "eq=saturation=1.2:contrast=1.07:brightness=0.012:gamma=0.98,unsharp=5:5:0.45:3:3:0.0"
+MIN_FOOTAGE_SCORE = float(os.getenv("FOOTAGE_MIN_SCORE", "6") or 6)  # 0-10 vision check: below this, custom AI scene
 SECOND_SHOT_SECONDS = 3.4  # scenes at least this long (estimated) get a second shot: a cut every ~2-3 s
 
 
@@ -188,7 +201,8 @@ def _client_shot(clips: list[Path], n: int) -> tuple[Path, float]:
 
 
 def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_source: str = "stock",
-                      company_id: int | None = None) -> tuple[list[Footage], dict[str, Path]]:
+                      company_id: int | None = None, company: dict[str, Any] | None = None,
+                      hero: Path | None = None) -> tuple[list[Footage], dict[str, Path]]:
     """Per scene: one or two shots (a second shot for scenes over ~4 s, so the picture cuts every 2-3 seconds
     like an edited ad). ``footage_source``:
 
@@ -202,6 +216,7 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
     vis_file = work / "visuals.json"
     cached = json.loads(vis_file.read_text(encoding="utf-8")) if vis_file.is_file() else {}
     source = (footage_source or "stock").lower()
+    company = company or ai_clients.business_company()
     mine: list[Path] = []
     if source in ("mine", "mix") and company_id is not None:
         from video_engine.client_footage import clip_paths
@@ -240,19 +255,66 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             logger.info("Stock queries: %s", queries)
         return queries
 
-    def _stock(i: int, desc: str, *, videos_only: bool) -> Footage | None:
+    ranked_by_scene: dict[int, list[tuple[float, dict]]] = {}
+
+    def _candidates(i: int, desc: str) -> list[tuple[float, dict]]:
+        """Stock candidates for scene ``i`` from every query, each checked by eye (free vision model): best first."""
+        if i in ranked_by_scene:
+            return ranked_by_scene[i]
         qs = _queries()
-        qlist = qs[i] if i < len(qs) else [search_terms(desc, max_words=3), "business office"]
-        for q in qlist:  # real footage for every query first; only then a free AI still for niche scenes
-            f = find_footage(q, aspect_ratio, skip=used, allow_ai=False)
-            if f is not None:
-                return f
+        qlist = qs[i] if i < len(qs) else [search_terms(desc, max_words=3)]
+        cands: list[dict] = []
+        for q in qlist[:4]:
+            for fn in (ai_clients.search_pexels_video, ai_clients.search_pixabay_video):
+                try:
+                    fn(q, aspect_ratio, skip=used, candidates=cands)
+                except (httpx.HTTPError, ValueError, KeyError) as exc:
+                    logger.warning("%s failed for %r: %s", fn.__name__, q, ai_clients.safe_error(exc))
+            if len(cands) >= 8:
+                break
+        from video_engine.business_profile import business_context
+
+        ranked = ai_clients.rank_footage(desc, cands, business=business_context(company)) if cands else []
+        ranked_by_scene[i] = ranked
+        return ranked
+
+    def _stock(i: int, desc: str, *, videos_only: bool) -> Footage | None:
+        """Real footage that really shows the scene; otherwise (first shot only) a custom AI scene of it."""
+        for score, c in _candidates(i, desc):
+            if c["uid"] in used:
+                continue
+            if score >= MIN_FOOTAGE_SCORE or score < 0:  # passed the check, or no vision model to check with
+                try:
+                    return ai_clients.download_candidate(c)
+                except (httpx.HTTPError, OSError) as exc:
+                    logger.warning("Download of %s failed: %s", c["uid"], ai_clients.safe_error(exc))
+                    continue
+            break  # sorted best first: the rest score lower
+        if not _candidates(i, desc):
+            for q in (_queries()[i] if i < len(_queries()) else [])[:2]:
+                hit = local_footage(q, aspect_ratio, skip=used)
+                if hit is not None:
+                    return hit
         if videos_only:
             return None
+        return _ai_scene(i, desc)
+
+    def _ai_scene(i: int, desc: str) -> Footage | None:
+        """A custom photoreal still of exactly this scene in THIS business's world (free, Cloudflare)."""
+        from video_engine.business_profile import business_profile
+
+        bp = business_profile(company)
+        where = (bp.get("places") or [""])[i % max(1, len(bp.get("places") or [""]))]
+        prompt = (f"Photorealistic cinematic film still, vibrant natural colours: {desc}. "
+                  + (f"Setting: {where}. " if where and where.lower() not in desc.lower() else "")
+                  + (f"Industry: {bp.get('industry')}. " if bp.get("industry") else "")
+                  + "Real people at work, true-to-life detail, shallow depth of field, soft daylight. "
+                    "No text, no logos, no watermark.")
         try:
-            return ai_clients.cloudflare_image(f"Photorealistic cinematic film still, {desc}. Modern office, "
-                                               "natural light, real people at work. No text, no logos, no watermark.",
-                                               aspect_ratio)
+            f = ai_clients.cloudflare_image(prompt, aspect_ratio)
+            if f is not None:
+                logger.info("Scene %d: custom AI scene (no stock clip showed it well enough)", i)
+            return f
         except Exception as exc:  # noqa: BLE001 - fall through to the photo library
             logger.warning("Cloudflare still failed for scene %d: %s", i, ai_clients.safe_error(exc))
         return None
@@ -271,6 +333,9 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             start = 0.0
             if source in ("mine", "mix"):
                 f, start = _mine_footage()
+            elif i == 0 and hero is not None and Path(hero).is_file():
+                # The company's own image post on this message opens the video (then real footage follows).
+                f = Footage(Path(hero), "image", "post", "", uid=f"post:{Path(hero).stem}")
             else:
                 f = _stock(i, desc, videos_only=False)
             if f is None and library:
@@ -285,7 +350,7 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
         footage.append(f)
         backdrops[key] = f.path
         # Second shot: only when the first is moving footage (a still stays one calm shot).
-        if f.kind != "video" or _est_seconds(b) < SECOND_SHOT_SECONDS:
+        if (f.kind != "video" and f.source != "post") or _est_seconds(b) < SECOND_SHOT_SECONDS:
             continue
         k2 = f"{key}#2"
         f2 = _cached(k2)
@@ -376,8 +441,21 @@ class ImageStream:
     """A still with a Ken Burns move."""
 
     def __init__(self, path: Path, W: int, H: int, t0: float, t1: float, index: int) -> None:
+        from video_engine.framing import crop_window, subject_center
+
         with Image.open(path) as im:
-            self.src = _cover(im.convert("RGB"), W, H)
+            img = im.convert("RGB")
+        # Keep the main subject in frame when the still's shape differs from the video's (room for the camera move).
+        iw, ih = img.size
+        if abs(iw / ih - W / H) > 0.05:
+            ox, oy, cw, ch = crop_window(iw, ih, W, H, subject_center(path))
+            ex, ey = min(ox, (1 - cw) - ox, cw * (OVERSCAN - 1) / 2), min(oy, (1 - ch) - oy, ch * (OVERSCAN - 1) / 2)
+            img = img.crop((int((ox - max(0.0, ex)) * iw), int((oy - max(0.0, ey)) * ih),
+                            int((ox + cw + max(0.0, ex)) * iw), int((oy + ch + max(0.0, ey)) * ih)))
+        from PIL import ImageEnhance
+
+        img = ImageEnhance.Contrast(ImageEnhance.Color(img).enhance(1.14)).enhance(1.05)  # same lively grade as clips
+        self.src = _cover(img, W, H)
         self.kb = KenBurns(W, H, t0, t1, index)
 
     def get(self, t: float) -> Image.Image:
@@ -425,14 +503,18 @@ class VideoStream:
         self.sh = int(math.ceil(H * overscan / 2) * 2)
         self.kb = KenBurns(W, H, t0, t1, index, strength=0.5)
         dur = max(0.5, t1 - t0 + XFADE + 0.5)
-        from video_engine.framing import ffmpeg_fit_filter, fit_mode
+        from video_engine.framing import (
+            ffmpeg_cover_filter,
+            ffmpeg_fit_filter,
+            fit_mode,
+            subject_center,
+        )
 
         cw, ch = clip_size(clip)
-        if fit_mode(cw, ch, W, H) == "fit":  # e.g. a portrait phone clip in a landscape video: no face-cutting crop
+        if fit_mode(cw, ch, W, H) == "fit":  # a portrait phone clip in a landscape video: no face-cutting crop
             vf = ffmpeg_fit_filter(self.sw, self.sh, fps)
-        else:
-            vf = (f"scale={self.sw}:{self.sh}:force_original_aspect_ratio=increase:flags=bicubic,"
-                  f"crop={self.sw}:{self.sh},fps={fps},eq=saturation=1.05:contrast=1.03")
+        else:  # fill the frame, the crop following the main subject
+            vf = f"{ffmpeg_cover_filter(self.sw, self.sh, cw, ch, subject_center(clip))},fps={fps},{VIBRANT_GRADE}"
         self.proc: subprocess.Popen | None = subprocess.Popen(
             [ffmpeg_exe, "-v", "error", "-threads", str(limits().ffmpeg_threads), "-stream_loop", "-1",
              *(["-ss", f"{start:.2f}"] if start > 0 else []), "-i", str(clip),

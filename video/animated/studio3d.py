@@ -215,7 +215,10 @@ def plan_beats(
             system += (
                 " 'visual' = one sentence describing a photorealistic film shot for that beat, set in Saudi Arabia "
                 "(people, place, action, lighting, camera angle) that illustrates what is said; when the brief "
-                "describes what is seen in that part (a place, people, an action), the visual shows exactly that. No "
+                "describes what is seen in that part (a place, people, an action), the visual shows exactly that; "
+                "otherwise use THIS business's own places, people, tools and activities given below, and for a "
+                "problem show the customer's real everyday problem in their own workplace. Never a generic office "
+                "unless the business works in offices. No "
                 "text, screens with readable words, or logos in the shot."
             )
         locked = " ".join((locked_script or "").split()).strip(' "\'“”')
@@ -224,9 +227,12 @@ def plan_beats(
                 " THE SPOKEN WORDS ARE FIXED: the 'say' fields, read in order, must be EXACTLY this script, word for "
                 "word, nothing added, removed or changed (split it into the beats at natural pauses): " + locked
             )
+        from video_engine.business_profile import business_context
+
         user = (
             f"Company: {company.get('company_name') or ''}\nWhat they do: {company.get('what_they_do') or ''}\n"
             f"Offer: {company.get('offer') or ''}\nAudience: {company.get('audience') or ''}\n"
+            f"Proof: {company.get('proof') or ''}\n{business_context(company, chat=chat)}\n"
             f"Video length: {int(round(seconds))} seconds\nBrief:\n{(prompt or '')[:8000]}"
         )
         if locked:
@@ -304,11 +310,14 @@ def _add_visuals(chat: Callable[[str, str], str], plan: StudioPlan, company: dic
         'Reply with JSON only: {"visuals":["...", ...]}, one entry per numbered line, in order. Each entry is '
         "one sentence describing a photorealistic film shot (people, place, action, lighting, camera angle) that "
         "illustrates that line. When the brief describes what is seen in that part (a place, people, an action, "
-        "a product), the shot shows exactly that, in the brief's order. Set it where the business works (Saudi "
-        "Arabia unless the brief says otherwise). No text, readable screens or logos in the shot."
+        "a product), the shot shows exactly that, in the brief's order; otherwise it uses this business's own "
+        "places, people, tools and activities listed below. Set it where the business works (Saudi Arabia unless "
+        "the brief says otherwise). No text, readable screens or logos in the shot."
     )
+    from video_engine.business_profile import business_context
+
     user = (f"Company: {company.get('company_name') or ''}\nWhat they do: {company.get('what_they_do') or ''}\n"
-            f"Brief:\n{(brief or '')[:6000]}\n\nLines:\n{lines}")
+            f"{business_context(company, chat=chat)}\nBrief:\n{(brief or '')[:6000]}\n\nLines:\n{lines}")
     try:
         m = re.search(r"\{.*\}", chat(system, user) or "", re.DOTALL)
         visuals = json.loads(m.group(0)).get("visuals") if m else None
@@ -840,7 +849,7 @@ class Studio3DTimeline:
         try:
             from video.safe_zones import analyze_media_safe_zones
 
-            from video_engine.framing import map_box
+            from video_engine.framing import map_box, subject_center
 
             res = analyze_media_safe_zones(path, fps_sample=1.5, max_frames=6)
             sw, sh = self._src_size(path)
@@ -849,7 +858,7 @@ class Studio3DTimeline:
                     pad = 0.05 if b.kind == "face" else 0.02
                     raw = (max(0.0, b.x - pad), max(0.0, b.y - pad), min(1.0, b.x2 + pad), min(1.0, b.y2 + pad))
                     # The clip is cropped (or shown whole with blurred sides) in the frame: move the box with it.
-                    m = map_box(raw, sw, sh, self.W, self.H) if (sw and sh) else raw
+                    m = map_box(raw, sw, sh, self.W, self.H, subject_center(path)) if (sw and sh) else raw
                     if m is not None:
                         boxes.append(m)
         except Exception:  # noqa: BLE001 - OpenCV missing or unreadable clip: fall back to the default corner
@@ -918,9 +927,10 @@ class Studio3DTimeline:
                     bg.paste(fg, ((ow - fg.width) // 2, (oh - fg.height) // 2))
                     img = bg
                 else:
-                    k = max(self.W / sw, self.H / sh)
-                    cw, ch = self.W / k, self.H / k
-                    img = img.crop((int((sw - cw) / 2), int((sh - ch) / 2), int((sw + cw) / 2), int((sh + ch) / 2)))
+                    from video_engine.framing import crop_window, subject_center
+
+                    ox, oy, cw, ch = crop_window(sw, sh, self.W, self.H, subject_center(src))
+                    img = img.crop((int(ox * sw), int(oy * sh), int((ox + cw) * sw), int((oy + ch) * sh)))
                     img = img.resize((ow, oh), Image.Resampling.BILINEAR)
                 frames.append(np.asarray(img, dtype=np.float32))
         except Exception:  # noqa: BLE001 - unreadable media: no busyness signal

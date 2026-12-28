@@ -101,8 +101,11 @@ def plan_from_scene_script(brief: str, *, company: dict[str, Any] | None, langua
                       website=strip_url_scheme(str(c.get("website") or "")))
 
 
-def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: float, language: str) -> Any:
-    """Script + scenes (cached in ``work/plan.json``)."""
+def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: float, language: str,
+          planning_brief: str = "") -> Any:
+    """Script + scenes (cached in ``work/plan.json``). ``planning_brief`` (the brief plus notes such as the linked
+    image post's picture) guides the shots; the spoken words always come from ``brief`` itself."""
+    plan_brief = planning_brief or brief
     from video.animated.studio3d import StudioPlan, plan_beats
 
     plan_file = work / "plan.json"
@@ -132,7 +135,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
         plan = StudioPlan(beats=beats, language=language, cta=str(c.get("cta") or "Talk to us today")[:60],
                           website=str(c.get("website") or "").split("://")[-1].rstrip("/"))
         try:
-            plan = _add_visuals(free_chat(), plan, c, brief)
+            plan = _add_visuals(free_chat(), plan, c, plan_brief)
         except FreeVideoError as exc:
             logger.warning("No scene visuals for the dialogue (%s); footage follows the lines", exc)
         logger.info("Following the client's dialogue exactly (%d lines)", len(beats))
@@ -144,7 +147,7 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
         locked = " ".join(d["line"].strip() for d in pkg.character_dialogue if d["line"].strip())
     if locked:
         logger.info("Using the client's own voiceover words (%d words)", len(locked.split()))
-    plan = plan_beats(chat=free_chat(), company=company, prompt=brief, seconds=seconds, language=language,
+    plan = plan_beats(chat=free_chat(), company=company, prompt=plan_brief, seconds=seconds, language=language,
                       words_per_second=2.4, with_visuals=True, locked_script=locked,
                       fallback_script=offline_script(brief, company, language))
     plan = replace(plan, beats=tuple(replace(b, set_name=f"scene{i}") for i, b in enumerate(plan.beats)))
@@ -174,6 +177,7 @@ def render_scene_video(
     voiceover_enabled: bool = True,
     subtitle_language: str | None = None,
     footage_source: str = "stock",
+    linked_post: Any = None,
 ) -> FreeVideoResult:
     """Make one scene video.
 
@@ -305,7 +309,10 @@ def render_scene_video(
     if pruned:
         logger.info("Removed %d old cached downloads", pruned)
 
-    plan = _plan(work, company=company, brief=brief, seconds=seconds, language=language)
+    from video_engine.post_link import brief_with_post
+
+    plan = _plan(work, company=company, brief=brief, seconds=seconds, language=language,
+                 planning_brief=brief_with_post(brief, linked_post))
 
     footage: list[Footage] = []
     backdrops: dict[str, Path] = {}
@@ -315,9 +322,11 @@ def render_scene_video(
         try:
             from video_engine import ai_clients as _aic
 
-            _aic.set_business_context(" ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer")))
+            _aic.set_business_context(" ".join(str((company or {}).get(k) or "") for k in ("what_they_do", "offer")),
+                                      company)
             footage, backdrops = realistic_visuals(plan, aspect_ratio, work, footage_source=footage_source,
-                                                   company_id=(company or {}).get("id"))
+                                                   company_id=(company or {}).get("id"), company=company,
+                                                   hero=getattr(linked_post, "image_path", None))
         except FreeVideoError as exc:
             if strict_style:
                 raise FreeVideoError(

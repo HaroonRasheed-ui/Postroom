@@ -33,7 +33,12 @@ def _frames(path: Path, start: float, seconds: float, W: int, H: int, n: int) ->
     """``n`` BGR frames of what the scene shows, at SAMPLE_W wide, framed like the renderer frames it."""
     import cv2
 
-    from video_engine.framing import fit_mode
+    from video_engine.framing import (
+        crop_window,
+        ffmpeg_cover_filter,
+        fit_mode,
+        subject_center,
+    )
 
     sw = SAMPLE_W
     sh = max(2, int(round(SAMPLE_W * H / W / 2)) * 2)
@@ -43,10 +48,9 @@ def _frames(path: Path, start: float, seconds: float, W: int, H: int, n: int) ->
         if img is None:
             return []
         ih, iw = img.shape[:2]
-        k = max(sw / iw, sh / ih)
-        img = cv2.resize(img, (max(sw, int(iw * k + 0.5)), max(sh, int(ih * k + 0.5))), interpolation=cv2.INTER_AREA)
-        y0, x0 = (img.shape[0] - sh) // 2, (img.shape[1] - sw) // 2
-        return [img[y0:y0 + sh, x0:x0 + sw]]
+        ox, oy, cw, ch = crop_window(iw, ih, W, H, subject_center(path))
+        img = img[int(oy * ih):int((oy + ch) * ih), int(ox * iw):int((ox + cw) * iw)]
+        return [cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)]
     try:
         from video.composer import check_ffmpeg_available
         from video_engine.renderers.realistic import clip_size
@@ -57,7 +61,7 @@ def _frames(path: Path, start: float, seconds: float, W: int, H: int, n: int) ->
             vf = (f"split[a][b];[a]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},boxblur=10:2[bg];"
                   f"[b]scale={sw}:{sh}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
         else:
-            vf = f"scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh}"
+            vf = ffmpeg_cover_filter(sw, sh, cw, ch, subject_center(path))
         for i in range(n):
             t = start + max(0.2, seconds) * (i + 0.5) / n
             r = subprocess.run([ff, "-v", "error", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1", "-vf", vf,

@@ -194,8 +194,13 @@ def _detect_prompt_style(text: str) -> tuple[str | None, str | None]:
 
 
 def _detect_prompt_aspect(text: str) -> str | None:
+    """Format the brief asks for, ONLY from an explicit "Aspect ratio: ..." line. Words in the story itself
+    ("vertical racking", "square footage", "a vertical video idea for Instagram") never override the format
+    the user picked in the form."""
     m = _ASPECT_LABEL_RE.search(text or "")
-    sample = (m.group(1) if m else text or "").lower()
+    if not m:
+        return None
+    sample = m.group(1).lower()
     if "9:16" in sample or "vertical" in sample:
         return "9:16"
     if "16:9" in sample or "landscape" in sample or "widescreen" in sample:

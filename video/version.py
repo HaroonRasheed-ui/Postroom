@@ -29,6 +29,8 @@ _RENDER_FILES = (
     "video_engine/occupancy.py",
     "video_engine/detectors.py",
     "video_engine/framing.py",
+    "video_engine/business_profile.py",
+    "video_engine/post_link.py",
     "video_engine/client_footage.py",
     "video_engine/ai_clients.py",
     "assets/3d/scene.js",

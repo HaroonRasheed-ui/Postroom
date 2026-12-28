@@ -43,6 +43,45 @@ def worker_concurrency() -> int:
         return 1
 
 
+def _business_context_safe(company: dict[str, Any] | None) -> str:
+    """What this business looks like (places, people, tools, customer problems) for the presenter's set, script
+    and B-roll; empty when it cannot be worked out."""
+    try:
+        from video_engine.business_profile import business_context
+
+        return business_context(company)
+    except Exception:  # noqa: BLE001 - a video never fails over this
+        return ""
+
+
+_LINKED_POSTS: dict[int, Any] = {}
+
+
+def _linked_post_for(job: dict[str, Any]) -> Any:
+    """The company's image post on this video's message (cached per job), or None."""
+    key = int(job.get("id") or 0)
+    if key not in _LINKED_POSTS:
+        from video_engine.post_link import find_linked_post
+
+        settings = job.get("settings") or {}
+        draft = settings.get("source_draft_id")
+        if len(_LINKED_POSTS) > 200:
+            _LINKED_POSTS.clear()
+        _LINKED_POSTS[key] = find_linked_post(int(job["company_id"]), str(job.get("prompt") or ""),
+                                              draft_id=int(draft) if draft else None)
+    return _LINKED_POSTS[key]
+
+
+def _brief_with_linked_post(job: dict[str, Any]) -> str:
+    """The brief plus the linked image post's scene, so the presenter's set and B-roll match that picture."""
+    from video_engine.post_link import brief_with_post
+
+    try:
+        return brief_with_post(str(job.get("prompt") or "").strip(), _linked_post_for(job))
+    except Exception:  # noqa: BLE001
+        return str(job.get("prompt") or "").strip()
+
+
 def worker_poll_interval() -> float:
     raw = os.getenv("VIDEO_WORKER_POLL_SECONDS", "3.0").strip()
     try:
@@ -1233,6 +1272,7 @@ class VideoWorker:
                 voiceover_enabled=voiceover_enabled,
                 subtitle_language=sub_lang,
                 footage_source=str(settings.get("footage_source") or "stock"),
+                linked_post=self._linked_post(job),
             )
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")
@@ -2028,7 +2068,8 @@ class VideoWorker:
             f"Company: {str(company.get('company_name') or '').strip()}\n"
             f"Services: {str(company.get('offer') or company.get('what_they_do') or '').strip()}\n"
             f"Platform: {settings.get('target_platform') or 'social media'}\n"
-            f"Brief:\n{str(job.get('prompt') or '').strip()[:8000]}"
+            f"{_business_context_safe(company)}\n"
+            f"Brief:\n{_brief_with_linked_post(job)[:8400]}"
         )
 
     def _plan_reel_script(
@@ -2394,27 +2435,57 @@ class VideoWorker:
         import shutil
 
         from video_engine import ai_clients
-        from video_engine.renderers.realistic import find_footage, search_terms
+        from video_engine.business_profile import business_context, business_profile
+        from video_engine.renderers.realistic import MIN_FOOTAGE_SCORE, find_footage, search_terms
 
         company = db.get_company(int(job["company_id"])) or {}
-        ai_clients.set_business_context(f"{company.get('what_they_do') or ''} {company.get('offer') or ''}")
+        ai_clients.set_business_context(f"{company.get('what_they_do') or ''} {company.get('offer') or ''}", company)
         used = getattr(self, "_stock_broll_used", {}).setdefault(int(job["id"]), set())
+        terms = list(business_profile(company).get("stock_terms") or [])
         queries = [search_terms(visual, max_words=3), search_terms(visual, max_words=2),
-                   search_terms(str(company.get("what_they_do") or "business office"), max_words=2)]
+                   *(terms[idx % len(terms):][:2] if terms else [])]
+        cands: list[dict[str, Any]] = []
         for q in dict.fromkeys(x for x in queries if x):
-            try:
-                f = find_footage(q, aspect, skip=used, allow_ai=False)
-            except Exception as exc:  # noqa: BLE001
-                logger.info("Job %s stock B-roll search %r failed: %s", job["id"], q, exc)
+            for fn in (ai_clients.search_pexels_video, ai_clients.search_pixabay_video):
+                try:
+                    fn(q, aspect, skip=used, candidates=cands)
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("Job %s stock B-roll search %r failed: %s", job["id"], q, exc)
+            if len(cands) >= 8:
+                break
+        # Checked by eye (free vision model): only a clip that really shows the shot is cut in.
+        for score, c in ai_clients.rank_footage(visual, cands, business=business_context(company)):
+            if c["uid"] in used or (0 <= score < MIN_FOOTAGE_SCORE):
                 continue
-            if f is not None and f.kind == "video":
-                used.add(f.key())
-                dest = self.storage.job_dir(int(job["id"])) / filename
-                shutil.copyfile(f.path, dest)
-                self._write_clip_manifest(job, filename, manifest)
-                logger.info("Job %s B-roll %d: free stock clip (%s) for %r", job["id"], idx + 1, f.source, q)
-                return dest, None, 0.0
+            try:
+                f = ai_clients.download_candidate(c)
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Job %s B-roll download %s failed: %s", job["id"], c["uid"], exc)
+                continue
+            used.add(f.key())
+            dest = self.storage.job_dir(int(job["id"])) / filename
+            shutil.copyfile(f.path, dest)
+            self._write_clip_manifest(job, filename, manifest)
+            logger.info("Job %s B-roll %d: free stock clip (%s, score %s) for %r", job["id"], idx + 1, f.source,
+                        score, c.get("query"))
+            return dest, None, 0.0
+        if not cands:
+            for q in dict.fromkeys(x for x in queries if x):
+                f = find_footage(q, aspect, skip=used, allow_ai=False)  # the bundled assets/footage clips
+                if f is not None and f.kind == "video":
+                    used.add(f.key())
+                    dest = self.storage.job_dir(int(job["id"])) / filename
+                    shutil.copyfile(f.path, dest)
+                    self._write_clip_manifest(job, filename, manifest)
+                    return dest, None, 0.0
         raise VideoProviderError(f"No matching stock clip for B-roll {idx + 1}.", code="no_stock", retryable=False)
+
+    @staticmethod
+    def _linked_post(job: dict[str, Any]) -> Any:
+        try:
+            return _linked_post_for(job)
+        except Exception:  # noqa: BLE001
+            return None
 
     _stock_broll_used: dict[int, set] = {}
     _portrait_url_cache: dict[str, tuple[str, float]] = {}

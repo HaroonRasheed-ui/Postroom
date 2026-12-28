@@ -19,6 +19,7 @@ import threading
 import base64
 import io
 import hashlib
+import json
 import logging
 import os
 import re
@@ -123,8 +124,10 @@ _FIELD_TAGS = {
 _ctx = threading.local()
 
 
-def set_business_context(industry: str) -> None:
-    """Remember the client's business for this render thread: clips from unrelated fields are skipped."""
+def set_business_context(industry: str, company: dict[str, Any] | None = None) -> None:
+    """Remember the client's business for this render thread: clips from unrelated fields are skipped, and the
+    footage checks and AI scene stills know what this business looks like (``company``)."""
+    _ctx.company = dict(company or {})
     low = (industry or "").lower()
     extra: set[str] = set()
     for tags, allow in _FIELD_TAGS.values():
@@ -140,6 +143,10 @@ def business_off_topic() -> frozenset[str]:
 
 def business_industry() -> str:
     return getattr(_ctx, "industry", "")
+
+
+def business_company() -> dict[str, Any]:
+    return getattr(_ctx, "company", None) or {}
 
 
 def query_words(text: str) -> set[str]:
@@ -217,7 +224,8 @@ def _pick_file(files: list[dict[str, Any]], aspect: str, *, w_key: str, h_key: s
     return ok[0][1]
 
 
-def search_pexels_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None) -> Footage | None:
+def search_pexels_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None,
+                        candidates: list[dict[str, Any]] | None = None) -> Footage | None:
     """Best Pexels clip for ``query`` (downloaded and cached), or None. Needs PEXELS_API_KEY (free).
 
     Pexels has the most realistic business footage (offices, meetings, people at work). Its search is relevance
@@ -248,14 +256,21 @@ def search_pexels_video(query: str, aspect: str, *, min_seconds: float = 4.0, sk
             f = _pick_file(files, aspect, w_key="width", h_key="height", allow_crop=allow_crop)
             if not f:
                 continue
-            dest = _download(f["link"], _cache_path("pexels", vid, ".mp4"))
             user = (v.get("user") or {}).get("name") or "a Pexels creator"
+            if candidates is not None:  # collect for a visual check instead of taking the first hit
+                if v.get("image") and all(c["uid"] != vid for c in candidates):
+                    candidates.append({"uid": vid, "url": f["link"], "thumb": v["image"], "source": "pexels",
+                                       "credit": f"Video by {user} on Pexels", "page": v.get("url", ""),
+                                       "duration": float(v.get("duration") or 0), "query": query})
+                continue
+            dest = _download(f["link"], _cache_path("pexels", vid, ".mp4"))
             return Footage(dest, "video", "pexels", f"Video by {user} on Pexels", v.get("url", ""),
                            float(v.get("duration") or 0), uid=vid)
     return None
 
 
-def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None) -> Footage | None:
+def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, skip: set[str] | None = None,
+                         candidates: list[dict[str, Any]] | None = None) -> Footage | None:
     """Best tag-matched Pixabay clip for ``query`` (downloaded and cached), or None. Needs PIXABAY_API_KEY.
 
     Only hits whose tags share a word with the query are kept (best overlap first); clips shot in the
@@ -295,10 +310,79 @@ def search_pixabay_video(query: str, aspect: str, *, min_seconds: float = 4.0, s
             f = _pick_file(files, aspect, w_key="width", h_key="height", allow_crop=allow_crop)
             if not f or not f.get("url"):
                 continue
+            if candidates is not None:  # collect for a visual check instead of taking the first hit
+                thumb = next((str(r.get("thumbnail")) for r in files if r.get("thumbnail")), "") or (
+                    f"https://i.vimeocdn.com/video/{v['picture_id']}_640x360.jpg" if v.get("picture_id") else "")
+                if thumb and all(c["uid"] != vid for c in candidates):
+                    candidates.append({"uid": vid, "url": f["url"], "thumb": thumb, "source": "pixabay",
+                                       "credit": f"Video by {v.get('user') or 'a Pixabay creator'} on Pixabay",
+                                       "page": v.get("pageURL", ""), "duration": float(v.get("duration") or 0),
+                                       "query": query})
+                continue
             dest = _download(f["url"], _cache_path("pixabay", vid, ".mp4"))
             return Footage(dest, "video", "pixabay", f"Video by {v.get('user') or 'a Pixabay creator'} on Pixabay",
                            v.get("pageURL", ""), float(v.get("duration") or 0), uid=vid)
     return None
+
+
+def vision_available() -> bool:
+    return bool(secret("GEMINI_API_KEY"))
+
+
+def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str = "") -> list[tuple[float, dict[str, Any]]]:
+    """Look at each candidate's thumbnail with a free vision model (Gemini) and score how well it shows ``scene``
+    for this business, 0-10. Best first. Unscored (no vision, or the call failed) candidates get -1."""
+    if not candidates:
+        return []
+    if not vision_available():
+        return [(-1.0, c) for c in candidates]
+    import generate
+
+    images: list[tuple[dict[str, Any], str]] = []
+    for c in candidates[:8]:
+        try:
+            r = httpx.get(c["thumb"], timeout=15.0, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+            r.raise_for_status()
+            if r.content and len(r.content) < 2_000_000:
+                images.append((c, base64.b64encode(r.content).decode("ascii")))
+        except httpx.HTTPError as exc:
+            logger.debug("Thumbnail %s unavailable: %s", c.get("uid"), safe_error(exc))
+    if not images:
+        return [(-1.0, c) for c in candidates]
+    text = (
+        "You check stock footage for a company video. Scene to show: " + scene[:400] + "\n"
+        + (f"The business:\n{business[:900]}\n" if business else "")
+        + f"Below are {len(images)} numbered thumbnails. Score each 0-10: 10 = clearly shows this scene (the right "
+        "kind of place, people and activity for THIS business), realistic, well lit, no burned-in text or "
+        "watermark; 5 = same general field but not this scene; 0 = wrong industry, off-topic, cartoon, or mostly "
+        'text. Reply with JSON only: {"scores": [n1, n2, ...]} in the same order.'
+    )
+    content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for k, (_c, b64) in enumerate(images):
+        content.append({"type": "text", "text": f"Image {k + 1}:"})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    client = generate.chat_client("gemini")
+    for model in generate.models_for("gemini"):
+        try:
+            resp = client.chat.completions.create(model=model, messages=[{"role": "user", "content": content}],
+                                                  temperature=0.0, max_tokens=200)
+            raw = resp.choices[0].message.content or ""
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            scores = json.loads(m.group(0)).get("scores") if m else None
+            if isinstance(scores, list) and scores:
+                ranked = [(float(scores[k]) if k < len(scores) else -1.0, c) for k, (c, _b) in enumerate(images)]
+                ranked.sort(key=lambda x: -x[0])
+                logger.info("Footage check for %r: %s", scene[:60], [(c["uid"], s) for s, c in ranked])
+                return ranked
+        except Exception as exc:  # noqa: BLE001 - next model, then unscored
+            logger.warning("Footage check with %s failed: %s", model, safe_error(exc))
+    return [(-1.0, c) for c in candidates]
+
+
+def download_candidate(c: dict[str, Any]) -> Footage:
+    dest = _download(c["url"], _cache_path(c["source"], c["uid"], ".mp4"))
+    return Footage(dest, "video", c["source"], c["credit"], c.get("page", ""), float(c.get("duration") or 0),
+                   uid=c["uid"])
 
 
 # ------------------------------------------------------------------------------------ Cloudflare

@@ -124,7 +124,20 @@ def _profile_block(company: dict[str, Any]) -> str:
         f"Voice: {company['voice']}\n"
         f"Brand colors: {company['brand_colors']}\n"
         f"Website: {company.get('website') or 'n/a'}"
+        + _business_lines(company)
     )
+
+
+def _business_lines(company: dict[str, Any]) -> str:
+    """What this business looks like in the real world (places, people, tools, customer problems), so posts and
+    their pictures show THIS company's work. Empty when it cannot be worked out."""
+    try:
+        from video_engine.business_profile import business_context
+
+        ctx = business_context(company)
+        return f"\n{ctx}" if ctx else ""
+    except Exception:  # noqa: BLE001 - a post never fails over this
+        return ""
 
 
 def _parse_json(text: str) -> dict[str, Any]:
@@ -220,7 +233,8 @@ def strategize(
         f"Never use these phrases: {', '.join(BANNED)}. "
         "Match the voice. Use the company name only if the sentence needs it. "
         "Write to the named audience. "
-        "art_direction is one sentence for a square photograph with no text, letters, or logos in the frame."
+        "art_direction is one sentence for a square photograph with no text, letters, or logos in the frame, "
+        "showing this business's own work (its real places, people, tools or the customer's problem it solves)."
     )
     data = _complete(provider, model, system, user, 0.9)
     captions = data.get("captions")
@@ -264,7 +278,9 @@ def edit_caption(
         "that the post did not already have. "
         f"Never use these phrases: {', '.join(BANNED)}. "
         "alt_text is one sentence for a screen reader and has no hashtags. "
-        "image_brief describes a square photograph. No words, letters, logos, or interface in the picture. "
+        "image_brief describes a square photograph of this business's own world (its real places, people, tools, "
+        "or the customer moment the post is about), never a generic office or skyline unless that IS the business. "
+        "No words, letters, logos, or interface in the picture. "
         "Use the brand colors only as a color mood."
     )
     user = (
