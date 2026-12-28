@@ -80,8 +80,14 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
     plan_file = work / "plan.json"
     if plan_file.is_file():
         return StudioPlan.from_json(plan_file.read_text(encoding="utf-8"))
+    from video_engine.caption_extractor import extract_content_package
+
+    # Words the client wrote to be spoken ("Voiceover: ...") are used exactly as written.
+    locked = str(extract_content_package(main_description=brief).voiceover_script or "").strip()
+    if locked:
+        logger.info("Using the client's own voiceover words (%d words)", len(locked.split()))
     plan = plan_beats(chat=free_chat(), company=company, prompt=brief, seconds=seconds, language=language,
-                      words_per_second=2.4, with_visuals=True,
+                      words_per_second=2.4, with_visuals=True, locked_script=locked,
                       fallback_script=offline_script(brief, company, language))
     plan = replace(plan, beats=tuple(replace(b, set_name=f"scene{i}") for i, b in enumerate(plan.beats)))
     plan_file.write_text(plan.to_json(), encoding="utf-8")

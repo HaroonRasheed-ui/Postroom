@@ -226,7 +226,7 @@ class VideoWorker:
                         },
                         {
                             "role": "user",
-                            "content": f"Company: {cname}\nServices: {offer}\nBrief:\n{(raw_text or '')[:2500]}",
+                            "content": f"Company: {cname}\nServices: {offer}\nBrief:\n{(raw_text or '')[:8000]}",
                         },
                     ],
                     temperature=0.5,
@@ -1447,7 +1447,7 @@ class VideoWorker:
                     response_format={"type": "json_object"},
                     messages=[
                         {"role": "system", "content": sys_msg},
-                        {"role": "user", "content": f"Company: {cname}\nOffer: {offer}\nBrief:\n{raw_prompt[:2500]}"},
+                        {"role": "user", "content": f"Company: {cname}\nOffer: {offer}\nBrief:\n{raw_prompt[:8000]}"},
                     ],
                     temperature=0.6,
                     max_tokens=min(4000, 600 + 170 * scene_count + 2 * target_words),
@@ -2007,7 +2007,7 @@ class VideoWorker:
             f"Company: {str(company.get('company_name') or '').strip()}\n"
             f"Services: {str(company.get('offer') or company.get('what_they_do') or '').strip()}\n"
             f"Platform: {settings.get('target_platform') or 'social media'}\n"
-            f"Brief:\n{str(job.get('prompt') or '').strip()[:2500]}"
+            f"Brief:\n{str(job.get('prompt') or '').strip()[:8000]}"
         )
 
     def _plan_reel_script(
@@ -2039,6 +2039,11 @@ class VideoWorker:
         # _fit_voiceover gently speeds up anything that still runs long.
         target_words = max(8, min(120, int(round(max(3.0, dur_s - 0.3) * words_per_second * 1.12))))
         plan: dict[str, Any] | None = None
+        from video_engine.caption_extractor import extract_content_package
+
+        # Words the client wrote to be spoken ("Voiceover: ...") are said exactly as written.
+        locked = " ".join(str(extract_content_package(main_description=str(job.get("prompt") or "")).voiceover_script
+                              or "").split()).strip(' "\'“”')
         try:
             proof = str(company.get("proof") or "").strip()
             parsed = self._reel_llm_json(
@@ -2052,8 +2057,10 @@ class VideoWorker:
                 + ", (3) a clear call to action as the final sentence. Every sentence must be complete. Never "
                 "read production notes, timings, captions, hashtags, URLs or instructions from the brief. Avoid "
                 "clichés: unlock, elevate, game-changer, seamless, cutting-edge, look no further, in today's "
-                "fast-paced world, take your business to the next level.\n"
-                f"- headline: the on-screen hook for the first two seconds, at most 5 words, {lang_name}: a tension "
+                "fast-paced world, take your business to the next level. FOLLOW THE BRIEF: its key messages, facts, "
+                "names, numbers, offer, tone and order come first and override this default structure.\n"
+                + (f"- THE SCRIPT IS FIXED by the client: script must be exactly these words: {locked}\n" if locked else "")
+                + f"- headline: the on-screen hook for the first two seconds, at most 5 words, {lang_name}: a tension "
                 "or a question for the viewer, not the company name and not a generic slogan.\n"
                 f"- cta: call-to-action button text, at most 4 words, {lang_name}, a specific action (e.g. "
                 "'Book a free review').",
@@ -2061,7 +2068,7 @@ class VideoWorker:
                 max_tokens=260,
             )
             script = " ".join(str(parsed.get("script") or "").split()).strip('"“” ')
-            script = self._trim_script_to_sentences(script, target_words + 3)
+            script = locked or self._trim_script_to_sentences(script, target_words + 3)
             if script and len(script.split()) >= 5 and not self._looks_like_brief(script, strict=True):
                 plan = {
                     "script": script,
@@ -2070,6 +2077,8 @@ class VideoWorker:
                 }
         except Exception as exc:  # noqa: BLE001
             logger.warning("Reel script planner fell back to the template script for job %s: %s", job_id, exc)
+        if plan is None and locked:
+            plan = {"script": locked, "headline": "", "cta": ""}
         if plan is None:
             plan = {
                 "script": self._clean_spoken_script(

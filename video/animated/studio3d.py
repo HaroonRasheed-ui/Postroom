@@ -179,6 +179,7 @@ def plan_beats(
     fallback_headlines: list[str] | None = None,
     fallback_callouts: list[list[str]] | None = None,
     with_visuals: bool = False,
+    locked_script: str = "",
 ) -> StudioPlan:
     """Script + beats. Uses the LLM (one cheap call) when available; otherwise derives beats from the
     fallback script (split into sentences) and the animated planner's headlines/bullets.
@@ -193,6 +194,8 @@ def plan_beats(
     words = max(12, min(170, int(round(max(4.0, seconds - END_HOLD - 0.3) * words_per_second))))
     min_words = max(8, int(words * 0.88))
     cta_fallback = str(company.get("cta") or "") or ("تواصل معنا اليوم" if language == "ar" else "Talk to us today")
+    if locked_script.strip() and chat is None:
+        fallback_script = " ".join(locked_script.split()).strip(' "\'“”')
     if chat is not None:
         lang_name = "Modern Standard Arabic" if language == "ar" else "English"
         system = (
@@ -203,23 +206,43 @@ def plan_beats(
             f"{min_words}-{words} words in total (it has to fill the video). Beat 1 is a hook, the last beat is a clear call to action. 'headline' = 2-5 word "
             "on-screen title for that beat. 'callouts' = 0-3 short key phrases (1-4 words) that appear WORD-FOR-WORD "
             "inside that beat's 'say' (they pop up on screen as the presenter says them). 'cta' = 2-6 word button "
-            "text. The brief may contain production notes or timings: never read those aloud."
+            "text. The brief may contain production notes or timings: never read those aloud. FOLLOW THE BRIEF: "
+            "its key messages, facts, names, numbers, offers and the order it gives come first, in its own wording "
+            "where it has it; if it describes scenes or parts, make one beat per described part in that order."
         )
         if with_visuals:
             system = system.replace("ONE presenter talks straight to camera", "a voiceover narrates over cinematic footage")
             system = system.replace('"callouts":["..."]}', '"callouts":["..."],"visual":"..."}')
             system += (
                 " 'visual' = one sentence describing a photorealistic film shot for that beat, set in Saudi Arabia "
-                "(people, place, action, lighting, camera angle) that illustrates what is said; no text, screens "
-                "with readable words, or logos in the shot."
+                "(people, place, action, lighting, camera angle) that illustrates what is said; when the brief "
+                "describes what is seen in that part (a place, people, an action), the visual shows exactly that. No "
+                "text, screens with readable words, or logos in the shot."
+            )
+        locked = " ".join((locked_script or "").split()).strip(' "\'“”')
+        if locked:
+            system += (
+                " THE SPOKEN WORDS ARE FIXED: the 'say' fields, read in order, must be EXACTLY this script, word for "
+                "word, nothing added, removed or changed (split it into the beats at natural pauses): " + locked
             )
         user = (
             f"Company: {company.get('company_name') or ''}\nWhat they do: {company.get('what_they_do') or ''}\n"
             f"Offer: {company.get('offer') or ''}\nAudience: {company.get('audience') or ''}\n"
-            f"Video length: {int(round(seconds))} seconds\nBrief:\n{(prompt or '')[:2500]}"
+            f"Video length: {int(round(seconds))} seconds\nBrief:\n{(prompt or '')[:8000]}"
         )
+        if locked:
+            # The client wrote the words: one try to split them into beats as written, else split them here.
+            try:
+                plan = plan_from_llm_json(chat(system, user), language=language, website=website,
+                                          cta_fallback=cta_fallback)
+                if [normalise_word(w) for w in plan.script.split()] == [normalise_word(w) for w in locked.split()]:
+                    return plan
+                logger.info("Planner changed the client's fixed script; splitting it without the LLM")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Planning the fixed script failed: %s", exc)
+            fallback_script = locked
         best: StudioPlan | None = None
-        for attempt in range(3):
+        for attempt in range(0 if locked else 3):
             try:
                 ask = user
                 if best is not None:
@@ -243,7 +266,13 @@ def plan_beats(
         f"{company.get('company_name') or 'We'} help you grow with confidence. {cta_fallback}."
     )
     sentences = [s.strip() for s in re.split(r"(?<=[.!?؟])\s+", script) if s.strip()]
-    n = max(2, min(n, len(sentences)))
+    if len(sentences) < 2:  # one sentence: split it at commas, else into two halves, so no beat is empty
+        parts = [x.strip() for x in re.split(r"(?<=[,،;])\s+", script) if x.strip()]
+        if len(parts) < 2:
+            ws = script.split()
+            parts = [" ".join(ws[: max(1, len(ws) // 2)]), " ".join(ws[max(1, len(ws) // 2):])] if len(ws) >= 4 else [script]
+        sentences = [x for x in parts if x]
+    n = max(1 if len(sentences) < 2 else 2, min(n, len(sentences)))
     groups: list[list[str]] = [[] for _ in range(n)]
     for i, s in enumerate(sentences):
         groups[min(n - 1, i * n // len(sentences))].append(s)
