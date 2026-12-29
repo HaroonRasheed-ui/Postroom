@@ -3121,6 +3121,9 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
             image_expires_at=temp_storage.compute_expiry_iso(),
         )
     )
+    from video_engine.brand_learning import forget as _forget_style
+
+    _forget_style(company["id"])  # the next post or video learns from this approved one
     try:
         from video.social.service import _record_publication_safe
 

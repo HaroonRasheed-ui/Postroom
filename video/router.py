@@ -1313,7 +1313,10 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     except content_platforms.UnsupportedPlatformError as exc:
         return _platform_error(exc)
 
-    if free_mode() or body.provider == FREE_ENGINE_PROVIDER or (
+    # "stock" was the old one-clip Pixabay path (first search hit looped, no scene plan, no vision check):
+    # every free realistic request now goes to the free engine, which plans scenes from the brief and the
+    # company and checks each clip by eye. Older cached pages that still send "stock" are fixed here too.
+    if free_mode() or body.provider in (FREE_ENGINE_PROVIDER, STOCK_PROVIDER) or (
         body.video_mode == "animated" and body.provider != "openai_video"
     ):
         record_usage(company_id=company_id, resource_type="video", provider=FREE_ENGINE_PROVIDER, model="free/scene-video-v1")

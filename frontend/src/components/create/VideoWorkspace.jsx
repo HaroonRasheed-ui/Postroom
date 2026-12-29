@@ -1257,14 +1257,7 @@ export default function VideoWorkspace({
         (durVal === null || !(m.durations || []).includes(durVal));
 
       const payload = {
-        provider:
-          freeMode || isAnim
-            ? "free_engine"
-            : useFal
-              ? "fal"
-              : useOpenAI
-                ? "openai_video"
-                : "stock",
+        provider: freeMode || isAnim || costKind === "free" ? "free_engine" : useFal ? "fal" : useOpenAI ? "openai_video" : "free_engine",
         video_mode: isAnim ? "animated" : "realistic",
         visual_look: aiLook === "modern3d" && (aiAnim || selectedStyle === "talking_avatar") ? "animated_3d" : "live_action",
         target_platform: selectedPlatform,
@@ -1272,14 +1265,7 @@ export default function VideoWorkspace({
         duration_mode: durMode,
         hybrid_extend: needsExtend,
         multi_scene: isMultiScene,
-        model:
-          freeMode || isAnim
-            ? "free/scene-video-v1"
-            : useFal
-              ? m.id
-              : useOpenAI
-                ? "openai/ai-scene-video-v1"
-                : "stock/realistic-v1",
+        model: useFal ? m.id : useOpenAI ? "openai/ai-scene-video-v1" : "free/scene-video-v1",
         generation_mode: freeMode
           ? selectedStyle === "talking_avatar"
             ? "talking_avatar"
@@ -1563,7 +1549,9 @@ export default function VideoWorkspace({
           ? "Talking Presenter"
           : activeJob.provider === "free_engine"
             ? "Realistic Video (real footage)"
-            : "Realistic Video (AI scenes)"
+            : activeJob.provider === "stock"
+              ? "Realistic Video (old single-clip engine)"
+              : "Realistic Video (AI scenes)"
     : "";
 
   const completedAssets =

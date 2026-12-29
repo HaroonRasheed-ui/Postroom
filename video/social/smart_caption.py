@@ -223,6 +223,14 @@ def build_caption_package(*, company: dict[str, Any] | None, platform: str | Non
             f"Video narration: {spoken or '(no voiceover)'}\n"
             + (f"On-screen titles: {', '.join(points[:6])}\n" if points else "")
             + (f"Topic notes (may describe visuals: use only the message): {topic[:1500]}\n" if topic and not spoken else ""))
+    try:  # write like the posts this company already approved and published (empty for a new company)
+        from video_engine.brand_learning import learned_context
+
+        style = learned_context(comp)
+    except Exception:  # noqa: BLE001
+        style = ""
+    if style:
+        user += f"Match this company's own published style (tone and wording only, no facts from it):\n{style}\n"
     variants: list[dict[str, str]] = []
     raw = _ask_llm(system, user) if (spoken or points or topic) else None
     if raw:

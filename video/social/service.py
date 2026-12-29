@@ -648,6 +648,9 @@ def publish_video_to_platforms(
                             """,
                             (r.get("platform_post_id"), r.get("platform_post_url"), _now_iso(), _now_iso(), pub_id),
                         )
+                    from video_engine.brand_learning import forget as _forget_style
+
+                    _forget_style(company_id)
                     results.append(
                         {
                             "id": pub_id,

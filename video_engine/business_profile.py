@@ -127,7 +127,13 @@ def business_context(company: dict[str, Any] | None, *, chat: Any = None) -> str
         ("Results for the customer", "; ".join(p.get("outcomes") or [])),
         ("Never show", ", ".join(p.get("avoid") or [])),
     ]
-    return "\n".join(f"{k}: {v}" for k, v in parts if v)
+    text = "\n".join(f"{k}: {v}" for k, v in parts if v)
+    # What the company itself approved (published posts and videos): its voice, themes and wording. Empty for a
+    # new company, whose first content comes from the prompt and the profile above.
+    from video_engine.brand_learning import learned_context
+
+    learned = learned_context(company, chat=chat)
+    return f"{text}\n{learned}" if learned and text else (learned or text)
 
 
 __all__ = ["business_context", "business_profile"]
