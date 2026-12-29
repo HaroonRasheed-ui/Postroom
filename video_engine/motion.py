@@ -5,7 +5,7 @@ place stay right. A still, however well cut, still looks like a photo. This modu
 very low-cost image-to-video model, so the same people move, gesture and talk in the shot.
 
 Cost: the default model (LTX Video on fal) is about $0.02 per clip, and at most MOTION_MAX_CLIPS clips are made
-per video (default 3, so about $0.06). The client's credits are not charged: it is a platform cost. Turn it off
+per video (default 4, so about $0.08). The client's credits are not charged: it is a platform cost. Turn it off
 with POST_MOTION=off; it is also off when no FAL_KEY is set or free mode is on. Any failure falls back to the
 still picture, so a video is never lost because of this step.
 """
@@ -36,9 +36,9 @@ def enabled() -> bool:
 
 def max_clips() -> int:
     try:
-        return max(0, min(6, int(os.getenv("MOTION_MAX_CLIPS", "3"))))
+        return max(0, min(6, int(os.getenv("MOTION_MAX_CLIPS", "4"))))
     except ValueError:
-        return 3
+        return 4
 
 
 def motion_prompt(desc: str, cast: str = "") -> str:
@@ -106,7 +106,7 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
             logger.warning("Motion for %s skipped (%s); the still picture is used", key, str(exc)[:200])
             return key, None
 
-    with ThreadPoolExecutor(max_workers=min(3, len(todo))) as pool:
+    with ThreadPoolExecutor(max_workers=min(4, len(todo))) as pool:
         for key, clip in pool.map(run, todo):
             if clip is not None:
                 out[key] = clip

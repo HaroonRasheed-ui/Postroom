@@ -483,7 +483,8 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
         footage.append(f)
         backdrops[key] = f.path
         # Second shot: only when the first is moving footage (a still stays one calm shot).
-        if (f.kind != "video" and f.source not in ("post", "cloudflare")) or _est_seconds(b) < SECOND_SHOT_SECONDS:
+        short = _est_seconds(b) < SECOND_SHOT_SECONDS and not (f.source == "post" and spare_post)
+        if (f.kind != "video" and f.source not in ("post", "cloudflare")) or short:
             continue
         k2 = f"{key}#2"
         f2 = _cached(k2)
@@ -542,19 +543,21 @@ def _bring_to_life(plan: Any, backdrops: dict[str, Path], work: Path, *, hero: P
         # no second logo on it (see pipeline).
         name = "post_hero_motion" if hero is not None and str(src) == str(hero) else f"{src.stem}_motion"
         dest = work / f"{name}.mp4"
-        if not _boomerang(clip, dest):  # forward then backward: a long scene loops without a visible jump
+        if not _slow_forward(clip, dest):  # always forward (no rewind), a little slower to fill the shot
             shutil.copyfile(clip, dest)
         backdrops[key] = dest
 
 
-def _boomerang(src: Path, dest: Path) -> bool:
+def _slow_forward(src: Path, dest: Path, factor: float = 1.4) -> bool:
+    """The motion clip played forward only, 1.4x slower with blended in-between frames: movement stays natural
+    (no rewinding gestures) and a 5 s clip covers a 7 s shot; longer scenes cut to the next angle instead."""
     import subprocess
 
     from video.composer import ffmpeg_bin
 
     try:
-        subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", str(src), "-filter_complex",
-                        "[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,format=yuv420p", "-an",
+        subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", str(src), "-vf",
+                        f"setpts={factor}*PTS,minterpolate=fps=24:mi_mode=blend,format=yuv420p", "-an",
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(dest)],
                        check=True, capture_output=True, timeout=180)
         return dest.is_file() and dest.stat().st_size > 10_000
