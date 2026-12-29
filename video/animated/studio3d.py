@@ -1733,7 +1733,7 @@ class Studio3DTimeline:
         chunk = next((c for c in self._caption_chunks if c[0] <= t < c[1]), None)
         if chunk is None:
             return
-        start, _end, words, boxes, f = chunk
+        start, end, words, boxes, f = chunk
         W, H = self.W, self.H
         n_lines = max(b[2] for b in boxes) + 1
         lh = int(f.size * 1.32)
@@ -1744,7 +1744,8 @@ class Studio3DTimeline:
         base_y = self._caption_bottom() - n_lines * lh
         col_x, col_w = self._text_column(side)
         pad_x = int(min(W, H) * 0.015)
-        appear = _ease_out((t - start) / 0.12)
+        # Each subtitle line rises in and fades out (a clear but quick text transition).
+        appear = min(_ease_out((t - start) / 0.22), _ease_out((end - t) / 0.14) if end - t < 0.14 else 1.0)
         layer = Image.new("RGBA", (W, n_lines * lh + 30), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         active = None
@@ -1793,7 +1794,7 @@ class Studio3DTimeline:
                        stroke_width=max(2, f.size // 12), stroke_fill=(10, 18, 32))
         if appear < 1:
             layer = _fade(layer, appear)
-        frame.alpha_composite(layer, (0, base_y - 10 + int((1 - appear) * 12)))
+        frame.alpha_composite(layer, (0, base_y - 10 + int((1 - appear) * max(12, f.size * 0.6))))
 
     # ------------------------------------------------------------------ background
 

@@ -508,8 +508,58 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             mine_n += 1
         used.add(f2.key())
         backdrops[k2] = f2.path
+    _bring_to_life(plan, backdrops, work, hero=Path(hero) if has_hero else None, cast=cast)
     logger.info("Free scene visuals (%s): %s", source, [f.source for f in footage])
     return footage, backdrops
+
+
+def _bring_to_life(plan: Any, backdrops: dict[str, Path], work: Path, *, hero: Path | None, cast: str) -> None:
+    """Turn the still shots (the image post, its angles, custom AI pictures) into short moving clips of the same
+    people, post picture first. Backdrops are swapped in place; a still stays when motion is off or fails."""
+    from video_engine import motion
+
+    if not motion.enabled():
+        return
+    import shutil
+
+    def rank(item: tuple[str, Path]) -> int:
+        _key, path = item
+        if hero is not None and str(path) == str(hero):
+            return 0
+        return 1 if path.name.startswith("post_") else 2
+
+    stills = sorted(((k, Path(v)) for k, v in backdrops.items()
+                     if Path(v).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")), key=rank)
+    todo = []
+    for key, path in stills:
+        i = int(key.split("#")[0].replace("scene", "") or 0)
+        beat = plan.beats[min(i, len(plan.beats) - 1)]
+        todo.append((key, path, motion.motion_prompt(beat.visual or beat.say, cast)))
+    clips = motion.animate(todo, work)
+    for key, clip in clips.items():
+        src = Path(backdrops[key])
+        # Keep the "post_hero" name for the animated post picture: it carries the printed logo, so the video adds
+        # no second logo on it (see pipeline).
+        name = "post_hero_motion" if hero is not None and str(src) == str(hero) else f"{src.stem}_motion"
+        dest = work / f"{name}.mp4"
+        if not _boomerang(clip, dest):  # forward then backward: a long scene loops without a visible jump
+            shutil.copyfile(clip, dest)
+        backdrops[key] = dest
+
+
+def _boomerang(src: Path, dest: Path) -> bool:
+    import subprocess
+
+    from video.composer import ffmpeg_bin
+
+    try:
+        subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", str(src), "-filter_complex",
+                        "[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,format=yuv420p", "-an",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(dest)],
+                       check=True, capture_output=True, timeout=180)
+        return dest.is_file() and dest.stat().st_size > 10_000
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def clip_starts(work: Path) -> dict[str, float]:

@@ -447,7 +447,8 @@ def render_scene_video(
                                   bg_starts=starts)
         hero = getattr(linked_post, "image_path", None)
         if hero and backdrops:  # the post picture already has the logo printed on it
-            tl.branded_sets = {k for k, v in backdrops.items() if str(v) == str(hero)}
+            tl.branded_sets = {k for k, v in backdrops.items()
+                               if str(v) == str(hero) or Path(v).name == "post_hero_motion.mp4"}
         if style == "3d" and len(cast) >= 2:
             from video_engine.renderers.choreography import scene_speakers
 
