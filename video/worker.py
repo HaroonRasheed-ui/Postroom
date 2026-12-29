@@ -3578,8 +3578,34 @@ class VideoWorker:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provider CDN cleanup skipped/failed: %s", exc)
 
+    _code_check_at = 0.0
+    _code_stale = False
+
+    def _code_current(self) -> bool:
+        """False when the code on disk changed after this worker started (a git pull or deploy without a
+        restart). A stale worker stops taking new jobs, so an old process sharing the database can never render
+        a video with yesterday's code; it finishes what it already has and asks to be restarted."""
+        now = time.monotonic()
+        if now - self._code_check_at < 30:
+            return not self._code_stale
+        self._code_check_at = now
+        try:
+            from video.version import CODE_VERSION, _fingerprint
+
+            on_disk = _fingerprint()
+            stale = on_disk != CODE_VERSION
+        except Exception:  # noqa: BLE001
+            return True
+        if stale and not self._code_stale:
+            logger.error("Video worker %s runs code %s but the files on disk are %s: it takes no new jobs until "
+                         "this server is restarted.", self.worker_id, CODE_VERSION, on_disk)
+        self._code_stale = stale
+        return not stale
+
     def run_once(self) -> bool:
         """Claim and process a single queued job if available. Returns True if a job ran."""
+        if not self._code_current():
+            return False
         job = jobs.claim_next_job(self.worker_id)
         if job is None:
             return False
@@ -3628,7 +3654,7 @@ class VideoWorker:
                                 logger.info("Periodic job recovery: %s", rec)
                         except Exception as exc:  # noqa: BLE001
                             logger.warning("Periodic job recovery failed: %s", exc)
-                    while len(in_flight) < concurrency and not stop.is_set():
+                    while len(in_flight) < concurrency and not stop.is_set() and self._code_current():
                         claimed = jobs.claim_next_job(f"{self.worker_id}-{len(in_flight)}")
                         if claimed is None:
                             break

@@ -14,7 +14,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 # Bump to stop older workers from claiming new jobs (see video.jobs.fence_ts). Workers only claim jobs of their
 # own generation or older, and workers from before generations existed claim none of them.
-WORKER_GENERATION = 2  # 2: business-aware footage, vision checks, scene scripts (28 Dec 2026)
+WORKER_GENERATION = 3  # 3: post angles, cast lock, sliding cards; also stale workers stop claiming (29 Dec 2026)
+# 2: business-aware footage, vision checks, scene scripts (28 Dec 2026)
 
 _RENDER_FILES = (
     "video/worker.py",
