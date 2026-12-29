@@ -307,7 +307,20 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
                     return hit
         if videos_only:
             return None
-        return _ai_scene(i, desc)
+        ai = _ai_scene(i, desc)
+        if ai is not None:
+            return ai
+        # No custom picture (e.g. Cloudflare's daily free limit is used up): the best clip from the same field
+        # (vision score 4+) rather than an empty or repeated scene.
+        for score, c in _candidates(i, desc):
+            if c["uid"] not in used and score >= 4:
+                try:
+                    logger.info("Scene %d: closest clip %s (score %s) used, no custom AI picture available", i,
+                                c["uid"], score)
+                    return ai_clients.download_candidate(c)
+                except (httpx.HTTPError, OSError):
+                    continue
+        return None
 
     def _ai_scene(i: int, desc: str) -> Footage | None:
         """A custom photoreal still of exactly this scene in THIS business's world (free, Cloudflare)."""

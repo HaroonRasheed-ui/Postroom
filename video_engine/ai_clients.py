@@ -452,10 +452,12 @@ def cloudflare_image(prompt: str, aspect: str) -> Footage | None:
     return None
 
 
+# FLUX schnell first: about 1% of the daily free Workers AI allowance per picture, against roughly half of it for
+# one Lucid Origin or Phoenix picture at post size, which used to leave nothing for the free videos' AI scenes.
 POST_IMAGE_MODELS = (
+    "@cf/black-forest-labs/flux-1-schnell",
     "@cf/leonardo/lucid-origin",
     "@cf/leonardo/phoenix-1.0",
-    "@cf/black-forest-labs/flux-1-schnell",
 )
 
 
@@ -474,7 +476,7 @@ def cloudflare_post_image(
     acct, tok = secret("CLOUDFLARE_ACCOUNT_ID"), secret("CLOUDFLARE_API_TOKEN")
     if not (acct and tok):
         return None
-    scale = 1344 / max(width, height, 1)
+    scale = 1024 / max(width, height, 1)  # upscaled to the post size afterwards; keeps the free allowance
     size = (max(512, int(width * scale) // 64 * 64), max(512, int(height * scale) // 64 * 64))
     from PIL import Image
 

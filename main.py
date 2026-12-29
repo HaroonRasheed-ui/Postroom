@@ -54,6 +54,9 @@ async def lifespan(_app: FastAPI):
             _cfg = _AlembicConfig(str(Path(__file__).resolve().parent / "alembic.ini"))
             _cfg.set_main_option("script_location", str(Path(__file__).resolve().parent / "alembic"))
             await run_in_threadpool(_alembic_command.upgrade, _cfg, "head")
+            # alembic.ini's logging config sets the root logger to WARN, which hid every Postroom INFO line
+            # (footage checks, image post links, timings). LOG_LEVEL (default INFO) brings them back.
+            logging.getLogger("postroom").setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
             logger.info("Database migrations are up to date (alembic head).")
         except Exception as exc:  # noqa: BLE001 - the app still starts; run `alembic upgrade head` by hand
             logger.warning("Automatic database migration failed (run 'alembic upgrade head'): %s", exc)
