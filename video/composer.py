@@ -754,22 +754,39 @@ def apply_banner_to_clip(
 
     y_pos = int(round(th * (0.045 if th > tw else 0.05)))
     margin = int(round(tw * 0.035))
-    if corner not in ("tl", "tr", "ml", "mr"):
-        corner = _pick_banner_corner(clip_path, rtl=rtl)
-    if corner in ("ml", "mr"):
-        y_pos = int(round(th * 0.34))
     seconds = float(trim_seconds) if trim_seconds and trim_seconds > 1.0 else 5.0
+    from video_engine.framing import ffmpeg_cover_filter, subject_center
+
+    try:
+        from PIL import Image as _Img
+
+        with _Img.open(banner_png) as _b:
+            bw, bh = _b.size
+    except Exception:  # noqa: BLE001
+        bw, bh = int(tw * 0.4), int(th * 0.12)
+    xy = None if corner in ("tl", "tr", "ml", "mr") else _pick_banner_xy(clip_path, bw, bh, tw, th, seconds, rtl=rtl)
+    if xy is not None:
+        x_pos, y_pos, from_right = xy
+    else:
+        if corner not in ("tl", "tr", "ml", "mr"):
+            corner = _pick_banner_corner(clip_path, rtl=rtl)
+        if corner in ("ml", "mr"):
+            y_pos = int(round(th * 0.34))
+        from_right = corner in ("tr", "mr")
+        x_pos = tw - bw - margin if from_right else margin
     t_in = 0.3
     t_out = max(t_in + 1.2, min(t_in + float(hold_seconds), seconds - 0.55))
     travel = int(round(tw * 0.12))
     ease_in = f"pow(1-min(1,max(0,(t-{t_in})/0.45)),3)"
     ease_out = f"pow(min(1,max(0,(t-{t_out})/0.4)),2)"
-    if corner in ("tr", "mr"):
-        x_expr = f"W-w-{margin}+{travel}*{ease_in}+{travel}*{ease_out}"
+    # Slides in from the nearer side edge to the free spot, holds, then slides back out.
+    if from_right:
+        x_expr = f"{x_pos}+{travel}*{ease_in}+{travel}*{ease_out}"
     else:
-        x_expr = f"{margin}-{travel}*{ease_in}-{travel}*{ease_out}"
+        x_expr = f"{x_pos}-{travel}*{ease_in}-{travel}*{ease_out}"
+    cw, ch = _clip_size(clip_path)
     fc = (
-        f"[0:v]scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},"
+        f"[0:v]{ffmpeg_cover_filter(tw, th, cw, ch, subject_center(clip_path))},"
         f"setsar=1,fps=24,format=yuv420p[vb];"
         f"[1:v]format=rgba,fade=t=in:st={t_in}:d=0.35:alpha=1,fade=t=out:st={t_out:.2f}:d=0.4:alpha=1[ban];"
         f"[vb][ban]overlay=x='{x_expr}':y='{y_pos}':eval=frame:shortest=1,format=yuv420p[vout]"
@@ -795,6 +812,51 @@ def apply_banner_to_clip(
     probe_media_file(tmp_out, expect_audio=False)
     tmp_out.replace(output_path)
     return output_path
+
+
+def _clip_size(path: Path) -> tuple[int, int]:
+    try:
+        import cv2
+
+        cap = cv2.VideoCapture(str(path))
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        cap.release()
+        return w, h
+    except Exception:  # noqa: BLE001
+        return 0, 0
+
+
+def _pick_banner_xy(clip_path: Path, bw: int, bh: int, tw: int, th: int, seconds: float, *,
+                    rtl: bool = False) -> tuple[int, int, bool] | None:
+    """The emptiest place in the frame for the headline card during the scene (people, faces and busy detail
+    found by the bundled detectors are avoided), anywhere except the logo's top-right corner and the caption band
+    at the bottom. Returns (x, y, slides_from_right) or None when the frame cannot be analysed."""
+    try:
+        from video_engine.occupancy import occupancy_map, rect_cost
+
+        grid = occupancy_map(clip_path, start=0.0, seconds=min(6.0, max(1.0, seconds)), W=tw, H=th, n=5)
+    except Exception:  # noqa: BLE001
+        grid = None
+    if grid is None:
+        return None
+    margin = int(round(tw * 0.035))
+    best: tuple[float, int, int] | None = None
+    y_max = int(th * 0.70) - bh  # keep above the subtitle band
+    for y in range(int(th * 0.04), max(int(th * 0.04) + 1, y_max + 1), max(8, int(th * 0.03))):
+        for x in range(margin, max(margin + 1, tw - bw - margin + 1), max(8, int(tw * 0.03))):
+            if x + bw > tw * 0.62 and y < th * 0.17:
+                continue  # the logo watermark's corner
+            r = (x / tw, y / th, (x + bw) / tw, (y + bh) / th)
+            edge = min(x, tw - (x + bw)) / tw  # mild pull toward a side edge, where cards read naturally
+            reading = 0.02 if (rtl and x + bw / 2 < tw / 2) or (not rtl and x + bw / 2 > tw / 2) else 0.0
+            cost = rect_cost(grid, r) + 0.12 * edge + reading + 0.04 * (y / th)
+            if best is None or cost < best[0]:
+                best = (cost, x, y)
+    if best is None:
+        return None
+    _, x, y = best
+    logger.info("Headline card placed at x=%d y=%d (occupancy %.2f)", x, y, best[0])
+    return x, y, x + bw / 2 > tw / 2
 
 
 def _pick_banner_corner(clip_path: Path, *, rtl: bool = False) -> str:

@@ -430,25 +430,93 @@ def _cloudflare_image_bytes(
     return base64.b64decode(img) if img else None
 
 
+_POLL_LOCK = threading.Lock()
+_POLL_LAST = [0.0]
+
+
+def _pollinations_image(prompt: str, width: int, height: int) -> bytes | None:
+    """Free FLUX picture from Pollinations (image.pollinations.ai). Works without a key at one request every
+    15 s; POLLINATIONS_TOKEN (free at auth.pollinations.ai) lifts that limit and the watermark."""
+    import urllib.parse
+
+    token = secret("POLLINATIONS_TOKEN")
+    gap = 3.0 if token else 16.0
+    with _POLL_LOCK:  # keep to the anonymous rate limit across scenes and posts
+        wait = _POLL_LAST[0] + gap - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _POLL_LAST[0] = time.monotonic()
+    params = {"width": int(width), "height": int(height), "model": "flux", "nologo": "true", "enhance": "false",
+              "seed": abs(hash(prompt)) % 1_000_000, "safe": "true"}
+    headers = {"User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt[:1500])}"
+    r = httpx.get(url, params=params, headers=headers, timeout=httpx.Timeout(90.0, connect=10.0), follow_redirects=True)
+    r.raise_for_status()
+    return r.content if (r.headers.get("content-type") or "").startswith("image/") and r.content else None
+
+
+def _together_image(prompt: str, width: int, height: int) -> bytes | None:
+    """Free FLUX.1 schnell picture from Together AI's free endpoint (needs TOGETHER_API_KEY, free account)."""
+    key = secret("TOGETHER_API_KEY")
+    if not key:
+        return None
+    body = {"model": os.getenv("TOGETHER_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell-Free"), "prompt": prompt[:2000],
+            "width": int(width) // 16 * 16, "height": int(height) // 16 * 16, "steps": 4, "n": 1,
+            "response_format": "b64_json"}
+    r = httpx.post("https://api.together.xyz/v1/images/generations", json=body,
+                   headers={"Authorization": f"Bearer {key}"}, timeout=httpx.Timeout(90.0, connect=10.0))
+    r.raise_for_status()
+    data = (r.json().get("data") or [{}])[0]
+    return base64.b64decode(data["b64_json"]) if data.get("b64_json") else None
+
+
+def other_free_image(prompt: str, width: int, height: int) -> tuple[bytes, str] | None:
+    """When Cloudflare is not configured or its daily free allowance is used up: Pollinations, then Together AI.
+    Returns (image bytes, source) or None."""
+    for name, fn in (("pollinations", _pollinations_image), ("together", _together_image)):
+        try:
+            data = fn(prompt, width, height)
+        except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+            logger.warning("Free image from %s failed: %s", name, safe_error(exc))
+            continue
+        if data:
+            logger.info("Free image made with %s (Cloudflare unavailable)", name)
+            return data, name
+    return None
+
+
+def _cf_quota_hit(exc: Exception) -> bool:
+    """A 429 from Workers AI means the account's daily free allowance is used up: every model will refuse."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+
+
 def cloudflare_image(prompt: str, aspect: str) -> Footage | None:
     """Free AI still from Cloudflare Workers AI (cached): each model in :func:`cloudflare_image_models` in turn
     (FLUX.1 schnell, then Leonardo Lucid Origin, then Phoenix). None when Cloudflare is not configured or
     every model fails."""
     acct, tok = secret("CLOUDFLARE_ACCOUNT_ID"), secret("CLOUDFLARE_API_TOKEN")
-    if not (acct and tok):
-        return None
     dest = _cache_path("cloudflare", f"{aspect}|{prompt}", ".jpg")
     if dest.is_file():
         return Footage(dest, "image", "cloudflare", "", "", uid=f"cloudflare:{dest.stem}")
-    for model in cloudflare_image_models():
+    for model in cloudflare_image_models() if (acct and tok) else []:
         try:
             data = _cloudflare_image_bytes(acct, tok, model, prompt, aspect)
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             logger.warning("Cloudflare image %s failed: %s", model, safe_error(exc))
+            if _cf_quota_hit(exc):
+                break
             continue
         if data:
             dest.write_bytes(data)
             return Footage(dest, "image", "cloudflare", "", "", uid=f"cloudflare:{dest.stem}")
+    # Same "cloudflare" source label: the renderer treats every free AI scene picture alike.
+    w, h = {"9:16": (768, 1344), "1:1": (1024, 1024), "4:5": (896, 1120)}.get(aspect, (1344, 768))
+    other = other_free_image(prompt, w, h)
+    if other:
+        dest.write_bytes(other[0])
+        return Footage(dest, "image", "cloudflare", "", "", uid=f"cloudflare:{dest.stem}")
     return None
 
 
@@ -474,17 +542,17 @@ def cloudflare_post_image(
     at the post's own aspect ratio (long side about 1344 px). Returns (image bytes, model) or None when
     Cloudflare is not configured, the daily free quota is used up, or every model fails."""
     acct, tok = secret("CLOUDFLARE_ACCOUNT_ID"), secret("CLOUDFLARE_API_TOKEN")
-    if not (acct and tok):
-        return None
     scale = 1024 / max(width, height, 1)  # upscaled to the post size afterwards; keeps the free allowance
     size = (max(512, int(width * scale) // 64 * 64), max(512, int(height * scale) // 64 * 64))
     from PIL import Image
 
-    for model in cloudflare_post_image_models():
+    for model in cloudflare_post_image_models() if (acct and tok) else []:
         try:
             data = _cloudflare_image_bytes(acct, tok, model, prompt, "", size, negative)
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             logger.warning("Cloudflare post image %s failed: %s", model, safe_error(exc))
+            if _cf_quota_hit(exc):
+                break  # daily free allowance used up: the other free sources next
             continue
         if not data:
             continue
@@ -496,6 +564,9 @@ def cloudflare_post_image(
         if ok:
             return data, model
         logger.warning("Cloudflare post image %s returned an unusable image", model)
+    other = other_free_image(prompt, *size)
+    if other:
+        return other[0], other[1]
     return None
 
 
