@@ -630,14 +630,16 @@ def render_scene_banner_png(
     W = int(width)
     H = int(height) if height else next((h for (w, h) in ASPECT_DIMENSIONS.values() if w == W), int(round(W * 9 / 16)))
     # Compact corner card (it used to be a big centred banner across the top of every scene).
-    unit = min(W * 0.06, H * 0.05) * 0.62
-    head_txt = " ".join((headline or "").split())
-    sub_txt = " ".join((subtext or "").split())
+    unit = min(W * 0.06, H * 0.05) * 0.5
+    from video.animated.studio3d import _title_case
+
+    head_txt = _title_case(" ".join((headline or "").split()))  # Every Word Capitalised, acronyms kept
+    sub_txt = _title_case(" ".join((subtext or "").split()))
     rtl = contains_arabic(head_txt) or (not head_txt and contains_arabic(sub_txt))
 
     pad = int(round(unit * 0.55))
     bar_w = max(6, int(round(unit * 0.14)))
-    max_panel_w = int(W * (0.62 if H > W else 0.40))
+    max_panel_w = int(W * (0.50 if H > W else 0.32))
 
     badge: Image.Image | None = None
     if logo_path is not None and Path(logo_path).is_file() and os.getenv("SCENE_BANNER_LOGO", "0").strip() == "1":

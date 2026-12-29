@@ -423,11 +423,19 @@ def _fit_wrap(text: str, font_fn: Any, base_size: float, max_w: float, max_lines
         size = max(min_size, size * 0.91)
 
 
+_ACRONYMS = {"AI", "SAP", "ERP", "CRM", "HR", "VAT", "ZATCA", "API", "KSA", "UAE", "ROI", "B2B", "B2C", "IT", "POS",
+             "QR", "B1", "HRMS", "OCR", "KPI", "SEO", "UI", "UX", "SMS", "GPS", "IOT", "CEO", "CFO", "SME", "SMES"}
+
+
 def _title_case(text: str) -> str:
     """Every word starts with a capital ("custom software" -> "Custom Software"); acronyms and mixed-case brand
     words (ERP, SAP, iPhone) and non-Latin scripts are left exactly as written."""
     out = []
     for w in (text or "").split():
+        core = re.sub(r"[^A-Za-z0-9]", "", w).upper()
+        if core in _ACRONYMS:  # "ai invoice" -> "AI Invoice", "sap b1" -> "SAP B1"
+            out.append(re.sub(re.escape(re.sub(r"[^A-Za-z0-9]", "", w)), core, w, count=1))
+            continue
         if any(c.isupper() for c in w[1:]) or not any(c.isalpha() and c.isascii() for c in w):
             out.append(w)
             continue
@@ -550,6 +558,8 @@ class Studio3DTimeline:
         self._vbg: dict[int, Image.Image] = {}
         self._scaled_cache: dict[float, dict[str, Any]] = {}
         self._logo = self._logo_badge()  # before the beats: corner layouts keep clear of it
+        # Scenes whose picture already carries the logo (the linked image post): no second logo on top.
+        self.branded_sets: set[str] = set()
         self.beats = self._build_beats()
         self._caption_chunks = self._build_captions()
         self._particles = self._make_particles()
@@ -1122,17 +1132,17 @@ class Studio3DTimeline:
         unit = min(W, H)
         navy = self.brand.bg_top
         accent = self.brand.accent
-        max_w = int(W * (0.42 if self.portrait else 0.24))
+        max_w = int(W * (0.36 if self.portrait else 0.20))
         f, lines = _fit_wrap(
             _title_case(st.beat.headline),
             lambda sz: self._font(sz, "bold"),
-            unit * (0.029 if self.portrait else 0.026),
-            max_w - unit * 0.07,
+            unit * (0.024 if self.portrait else 0.019),
+            max_w - unit * 0.05,
             2,
-            min_scale=0.6,
+            min_scale=0.7,
         )
         lh = int(f.size * 1.16)
-        pad = int(unit * 0.016)
+        pad = int(unit * 0.012)
         tw = int(max(text_width(f, shape_for_pillow(ln)) for ln in lines)) if lines else 10
         bw, bh = tw + pad * 2 + int(unit * 0.014), lh * len(lines) + pad * 2 - int(f.size * 0.12)
         card = _rounded(bw, bh, int(unit * 0.018), (*navy, 225))
@@ -1144,7 +1154,7 @@ class Studio3DTimeline:
             s = shape_for_pillow(ln)
             lx = o + pad + int(unit * 0.012) if not self.arabic else o + bw - pad - int(unit * 0.012) - int(text_width(f, s))
             d.text((lx, o + pad + k * lh - int(f.size * 0.08)), s, font=f, fill=(255, 255, 255))
-        chip_font = self._font(unit * (0.021 if self.portrait else 0.019), "semibold")
+        chip_font = self._font(unit * (0.018 if self.portrait else 0.015), "semibold")
         chips = [self._chip(_title_case(c), chip_font, max_w, small=True) for c in list(st.beat.callouts)[:3]]
         gap = int(unit * 0.008)
         # Chips take turns in ONE slot under the title (slide in, hold, slide out, next one), so the block stays
@@ -1161,7 +1171,8 @@ class Studio3DTimeline:
             x0, y0, x1, _ = self._corner_rect(corner, block_w, block_h)
             right = self._is_right(corner)
         st.corner = corner
-        st.fx = self._next_fx(1 + len(chips))
+        # Every card glides in from the nearest frame edge and back out (no wipes, pops or flips).
+        st.fx = ["slide"] * (1 + len(chips))
         st.headline_sprite = card
         st.panel_xy = ((x1 - (card.width - 28)) - 14 if right else x0 - 14, y0 - 14)
         cy = y0 + card.height - 28 + gap
@@ -1313,6 +1324,22 @@ class Studio3DTimeline:
         W, H = self.W, self.H
         probe = render_receipt(InvoiceData(), 200, accent=self.brand.accent)
         ratio = probe.height / probe.width
+        if self.corner_overlays and self.pack is None and not self.bg_character:
+            # Real footage: a compact receipt on the emptiest part of the shot (never over people), with the
+            # headline card kept small beside it.
+            bottom = self._caption_top() - int(min(W, H) * 0.03)
+            rw = int(min(W * (0.30 if self.portrait else 0.21), (bottom - int(H * 0.04)) / ratio))
+            rw = max(rw, MIN_RECEIPT_W)
+            card = with_shadow(render_receipt(InvoiceData(), rw, accent=self.brand.accent), blur=max(6, rw // 30))
+            pad = card.info.get("pad", 0)
+            found = self._best_rect(st, card.width - 2 * pad, card.height - 2 * pad)
+            if found is not None:
+                x, y, _right = found
+                st.prop_sprite = card
+                st.prop_xy = (x - pad, y - pad)
+                st.headline_sprite = None  # the receipt carries the scene; captions carry the words
+                st.callout_sprites, st.callout_xy, st.callout_times = [], [], []
+                return
         if self.portrait and self.pack is None and self.bg_character:
             # 2D / 3D scene: the receipt prints on the left; the character steps right and points at it.
             top = int(H * 0.27)
@@ -1661,12 +1688,27 @@ class Studio3DTimeline:
         cur: list[TimedWord] = []
         for w in self.words:
             gap = (w.start - cur[-1].end) if cur else 0.0
-            if cur and (_lines(cur + [w]) > max_lines or gap > 0.55 or len(cur) >= max_words):
+            ends = bool(re.search(r"[.!?؟]$", w.text))
+            # A sentence's last word stays with its sentence when it still fits on the line (no subtitle that
+            # starts with the tail of the previous sentence, like "assistant. It reads...").
+            too_many = len(cur) >= max_words and not (ends and len(cur) <= max_words)
+            if cur and (_lines(cur + [w]) > max_lines or gap > 0.55 or too_many):
                 chunks.append(cur)
                 cur = []
             cur.append(w)
-            if re.search(r"[.!?؟]$", w.text) and len(cur) >= 3:
-                chunks.append(cur)
+            if ends:
+                prev = chunks[-1] if chunks else None
+                if len(cur) < 3 and prev and not re.search(r"[.!?؟]$", prev[-1].text):
+                    if _lines(prev + cur) <= max_lines and len(prev) + len(cur) <= max_words + 1:
+                        prev.extend(cur)  # "...our new AI assistant." on one line
+                        cur = []
+                    else:
+                        # Rebalance so the sentence's tail is never one orphan word: "Grow stronger with our" /
+                        # "new AI assistant."
+                        while len(cur) < 3 and len(prev) > 3:
+                            cur.insert(0, prev.pop())
+                if cur:
+                    chunks.append(cur)
                 cur = []
         if cur:
             chunks.append(cur)
@@ -2091,7 +2133,7 @@ class Studio3DTimeline:
                 other = self._render_beat(prv, t, i)
                 img = Image.blend(other, img, 0.5 + d / BEAT_XFADE)
         # Global overlays: logo badge and captions.
-        if self._logo is not None and st.beat.kind != "cta":
+        if self._logo is not None and st.beat.kind != "cta" and st.beat.set_name not in self.branded_sets:
             unit = min(self.W, self.H)
             # Transparent logo, always top-right (text cards and panels keep clear of it).
             lx = self.W - self._logo.width - int(unit * 0.02) + 14
