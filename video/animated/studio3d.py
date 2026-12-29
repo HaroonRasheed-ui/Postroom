@@ -1298,6 +1298,14 @@ class Studio3DTimeline:
         st.callout_times = st.callout_times[: len(st.callout_sprites)]
 
     def _layout_invoice(self, st: _BeatState) -> None:
+        """The printed invoice prop; a prop that cannot be drawn is dropped, it never stops the video."""
+        try:
+            self._layout_invoice_card(st)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Invoice prop skipped (%s)", exc)
+            st.prop = None
+
+    def _layout_invoice_card(self, st: _BeatState) -> None:
         """Size and place the printed invoice: portrait = lower left beside the presenter (who moves right);
         landscape/square = the text column (the headline steps aside for it). Never over the presenter."""
         from video.animated.invoice_card import InvoiceData, render_receipt, with_shadow

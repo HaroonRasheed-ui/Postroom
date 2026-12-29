@@ -102,14 +102,14 @@ def invoice_qr_payload(inv: InvoiceData) -> str:
     )
 
 
-def qr_image(text: str, size: int, *, ffmpeg_exe: str = "ffmpeg") -> Image.Image:
+def qr_image(text: str, size: int, *, ffmpeg_exe: str = "") -> Image.Image:
     """Black-on-white QR code (with quiet zone) as an RGB image of ``size`` px."""
     with tempfile.TemporaryDirectory() as td:
         Path(td, "qr.txt").write_text(text, encoding="utf-8")
         out = Path(td, "qr.png")
         # Relative textfile path: a Windows drive colon would otherwise need filter-graph escaping.
         subprocess.run(
-            [ffmpeg_exe, "-v", "error", "-y", "-f", "lavfi", "-i",
+            [_ffmpeg(ffmpeg_exe), "-v", "error", "-y", "-f", "lavfi", "-i",
              f"qrencodesrc=textfile=qr.txt:level=M:expansion=none:q={size}:Q={size}",
              "-frames:v", "1", str(out)],
             cwd=td, check=True, capture_output=True, timeout=30,
@@ -124,8 +124,27 @@ def qr_image(text: str, size: int, *, ffmpeg_exe: str = "ffmpeg") -> Image.Image
                            border=margin, fill="white")
 
 
-def qr_matrix(text: str, *, ffmpeg_exe: str = "ffmpeg") -> "list[list[bool]]":
-    """The QR's module grid (True = dark), read back from a large libqrencode render.
+def _ffmpeg(ffmpeg_exe: str = "") -> str:
+    """The FFmpeg the rest of the app uses (FFMPEG_BIN in .env, else PATH). A bare "ffmpeg" fails on Windows
+    servers where FFmpeg is not on PATH."""
+    if ffmpeg_exe:
+        return ffmpeg_exe
+    from video.composer import ffmpeg_bin
+
+    return ffmpeg_bin()
+
+
+def _matrix_segno(text: str) -> list[list[bool]] | None:
+    try:
+        import segno
+    except ImportError:
+        return None
+    q = segno.make_qr(text, error="m", boost_error=False)
+    return [[bool(v) for v in row] for row in q.matrix]
+
+
+def _matrix_ffmpeg(text: str, ffmpeg_exe: str) -> "list[list[bool]]":
+    """The QR's module grid read back from a large libqrencode render (needs FFmpeg built with libqrencode).
 
     The top-left finder pattern's first row is exactly 7 dark modules, which gives the module size."""
     import numpy as np
@@ -134,7 +153,7 @@ def qr_matrix(text: str, *, ffmpeg_exe: str = "ffmpeg") -> "list[list[bool]]":
         Path(td, "qr.txt").write_text(text, encoding="utf-8")
         out = Path(td, "qr.png")
         subprocess.run(
-            [ffmpeg_exe, "-v", "error", "-y", "-f", "lavfi", "-i",
+            [_ffmpeg(ffmpeg_exe), "-v", "error", "-y", "-f", "lavfi", "-i",
              "qrencodesrc=textfile=qr.txt:level=M:expansion=none:q=1050:Q=1050", "-frames:v", "1", str(out)],
             cwd=td, check=True, capture_output=True, timeout=30,
         )
@@ -149,7 +168,23 @@ def qr_matrix(text: str, *, ffmpeg_exe: str = "ffmpeg") -> "list[list[bool]]":
     return [[bool(a[min(a.shape[0] - 1, r), c]) for c in centers] for r in centers]
 
 
-def draw_qr_crisp(matrix: "list[list[bool]]", max_size: int) -> Image.Image:
+def qr_matrix(text: str, *, ffmpeg_exe: str = "") -> list[list[bool]] | None:
+    """The QR's module grid (True = dark): pure Python (segno) first, FFmpeg's libqrencode second, None when
+    neither is available (the receipt is then printed without a QR instead of failing the whole video)."""
+    try:
+        m = _matrix_segno(text)
+        if m:
+            return m
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("QR with segno failed (%s); trying FFmpeg", exc)
+    try:
+        return _matrix_ffmpeg(text, ffmpeg_exe)
+    except Exception as exc:  # noqa: BLE001 - missing FFmpeg, or a build without libqrencode
+        logger.warning("QR code unavailable (%s); the invoice is shown without it. Run: pip install segno", exc)
+        return None
+
+
+def draw_qr_crisp(matrix: list[list[bool]], max_size: int) -> Image.Image:
     """QR with a 4-module quiet zone, every module a whole number of pixels (sharp at any video size)."""
     n = len(matrix)
     mod = max(1, max_size // (n + 8))
@@ -164,15 +199,18 @@ def draw_qr_crisp(matrix: "list[list[bool]]", max_size: int) -> Image.Image:
     return img
 
 
-def decode_qr(img: Image.Image, *, ffmpeg_exe: str = "ffmpeg") -> list[str]:
+def decode_qr(img: Image.Image, *, ffmpeg_exe: str = "") -> list[str]:
     """Payloads of the QR codes found in an image (FFmpeg quirc filter)."""
     with tempfile.TemporaryDirectory() as td:
         p = Path(td, "in.png")
         img.convert("RGB").save(p)
-        r = subprocess.run(
-            [ffmpeg_exe, "-v", "info", "-i", "in.png", "-vf", "format=gray,quirc,metadata=mode=print",
-             "-f", "null", "-"], cwd=td, capture_output=True, timeout=30,
-        )
+        try:
+            r = subprocess.run(
+                [_ffmpeg(ffmpeg_exe), "-v", "info", "-i", "in.png", "-vf", "format=gray,quirc,metadata=mode=print",
+                 "-f", "null", "-"], cwd=td, capture_output=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
         err = r.stderr.decode("utf-8", "replace")
         return [m.group(1).strip() for m in re.finditer(r"lavfi\.quirc\.\d+\.payload=(.*)", err)]
 
@@ -273,12 +311,13 @@ def render_receipt(inv: InvoiceData, width: int, *, accent: tuple[int, int, int]
     center("SAMPLE", f_small, (170, 170, 170), gap=1.6)
     out = img.resize((width, max(1, img.height // S)), Image.Resampling.LANCZOS)
     # The QR is drawn AFTER downsampling, on whole-pixel modules, so it stays sharp and scannable.
-    qr = draw_qr_crisp(matrix, qr_size // S)
     slot_x, slot_y = (W - qr_size) // 2 // S, qr_y // S
-    off = (qr_size // S - qr.width) // 2
-    qx, qy = slot_x + off, slot_y + off
-    out.paste(qr, (qx, qy))
-    out.info["qr_box"] = (qx, qy, qx + qr.width, qy + qr.height)
+    if matrix:
+        qr = draw_qr_crisp(matrix, qr_size // S)
+        off = (qr_size // S - qr.width) // 2
+        qx, qy = slot_x + off, slot_y + off
+        out.paste(qr, (qx, qy))
+        out.info["qr_box"] = (qx, qy, qx + qr.width, qy + qr.height)
     out.info["badge_y"] = (qr_y + qr_size + badge_gap // 2) // S  # centre line of the free badge slot
     return out
 

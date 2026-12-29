@@ -443,24 +443,43 @@ _POLL_LAST = [0.0]
 
 
 def _pollinations_image(prompt: str, width: int, height: int) -> bytes | None:
-    """Free FLUX picture from Pollinations (image.pollinations.ai). Works without a key at one request every
-    15 s; POLLINATIONS_TOKEN (free at auth.pollinations.ai) lifts that limit and the watermark."""
+    """FLUX picture from Pollinations. With POLLINATIONS_TOKEN (key from enter.pollinations.ai) the current API
+    (gen.pollinations.ai) is used; without one, the old anonymous endpoint, which now meters requests and soon
+    answers 402 Payment Required."""
     import urllib.parse
 
     token = secret("POLLINATIONS_TOKEN")
     gap = 3.0 if token else 16.0
-    with _POLL_LOCK:  # keep to the anonymous rate limit across scenes and posts
+    with _POLL_LOCK:  # keep to the rate limit across scenes and posts
         wait = _POLL_LAST[0] + gap - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         _POLL_LAST[0] = time.monotonic()
-    params = {"width": int(width), "height": int(height), "model": "flux", "nologo": "true", "enhance": "false",
-              "seed": abs(hash(prompt)) % 1_000_000, "safe": "true"}
+    params: dict[str, Any] = {"width": int(width), "height": int(height), "model": "flux", "nologo": "true",
+                              "enhance": "false", "seed": abs(hash(prompt)) % 1_000_000, "safe": "true"}
     headers = {"User-Agent": USER_AGENT}
+    q = urllib.parse.quote(prompt[:1500])
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt[:1500])}"
+        url = f"https://gen.pollinations.ai/image/{q}"
+    else:
+        url = f"https://image.pollinations.ai/prompt/{q}"
     r = httpx.get(url, params=params, headers=headers, timeout=httpx.Timeout(90.0, connect=10.0), follow_redirects=True)
+    r.raise_for_status()
+    return r.content if (r.headers.get("content-type") or "").startswith("image/") and r.content else None
+
+
+def _huggingface_image(prompt: str, width: int, height: int) -> bytes | None:
+    """FLUX.1 schnell through Hugging Face Inference Providers (HF_TOKEN, free account, small monthly credit)."""
+    key = secret("HF_TOKEN")
+    if not key:
+        return None
+    model = os.getenv("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
+    body = {"inputs": prompt[:1500], "parameters": {"width": int(width) // 16 * 16, "height": int(height) // 16 * 16,
+                                                     "num_inference_steps": 4}}
+    r = httpx.post(f"https://router.huggingface.co/hf-inference/models/{model}", json=body,
+                   headers={"Authorization": f"Bearer {key}", "Accept": "image/png"},
+                   timeout=httpx.Timeout(90.0, connect=10.0))
     r.raise_for_status()
     return r.content if (r.headers.get("content-type") or "").startswith("image/") and r.content else None
 
@@ -481,9 +500,11 @@ def _together_image(prompt: str, width: int, height: int) -> bytes | None:
 
 
 def other_free_image(prompt: str, width: int, height: int) -> tuple[bytes, str] | None:
-    """When Cloudflare is not configured or its daily free allowance is used up: Pollinations, then Together AI.
+    """When Cloudflare is not configured or its daily free allowance is used up: Pollinations, Hugging Face, then
+    Together AI.
     Returns (image bytes, source) or None."""
-    for name, fn in (("pollinations", _pollinations_image), ("together", _together_image)):
+    for name, fn in (("pollinations", _pollinations_image), ("huggingface", _huggingface_image),
+                     ("together", _together_image)):
         try:
             data = fn(prompt, width, height)
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:

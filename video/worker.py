@@ -57,6 +57,34 @@ def _business_context_safe(company: dict[str, Any] | None) -> str:
 _LINKED_POSTS: dict[int, Any] = {}
 
 
+def _portrait_lipsync_ready(img_bytes: bytes) -> tuple[bool, str]:
+    """Is this portrait good for an animated talking head? Exactly one face, large enough that the mouth is
+    clearly visible, and roughly centred. Without the face model every portrait passes."""
+    try:
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        from video_engine.detectors import YUNET, faces
+
+        if not YUNET.is_file():
+            return True, "face check unavailable"
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            rgb = np.asarray(im.convert("RGB"))
+        found = faces(rgb[:, :, ::-1].copy(), score=0.6)
+        if len(found) != 1:
+            return False, f"{len(found)} faces"
+        x0, y0, x1, y1 = found[0]
+        if (x1 - x0) < 0.12:
+            return False, f"face too small ({x1 - x0:.2f} of the width)"
+        if not 0.2 < (x0 + x1) / 2 < 0.8 or (y0 + y1) / 2 > 0.6:
+            return False, "face off-centre"
+        return True, f"one face, {x1 - x0:.2f} of the width"
+    except Exception as exc:  # noqa: BLE001
+        return True, f"face check skipped ({exc})"
+
+
 def _linked_post_for(job: dict[str, Any]) -> Any:
     """The company's image post on this video's message (cached per job), or None."""
     key = int(job.get("id") or 0)
@@ -579,7 +607,13 @@ class VideoWorker:
         company_id = int(job["company_id"])
         settings = job.get("settings") or {}
         if settings.get("source_draft_id"):
-            return self._load_source_image_bytes(job)
+            # The chosen post picture becomes the presenter only if a single clear face can be animated;
+            # otherwise a proper portrait is made and the picture still opens the cutaways.
+            src_bytes, src_type = self._load_source_image_bytes(job)
+            ok, why = _portrait_lipsync_ready(src_bytes)
+            if ok:
+                return src_bytes, src_type
+            logger.warning("Job %s post picture is not a usable presenter (%s); making a portrait", job_id, why)
 
         # Portrait follows the same casting decision as the voice, so face, age and voice always match.
         cast = self._voice_cast(job)
@@ -606,63 +640,79 @@ class VideoWorker:
 
         prompt = portrait_prompt(persona, company_name=company_name, animated=is_anim, setting=setting, saudi=saudi)
         img_bytes: bytes | None = None
-        # Free first: Cloudflare Workers AI image models (free daily allowance); paid OpenAI/Gemini images only
-        # when Cloudflare is not configured or fails. The portrait is cached per company/persona/setting.
-        if os.getenv("CLOUDFLARE_API_TOKEN", "").strip() and os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip():
+
+        def _cloudflare() -> bytes | None:
+            if not (os.getenv("CLOUDFLARE_API_TOKEN", "").strip() and os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()):
+                return None
+            import io as _io
+
+            from PIL import Image as _Image
+
+            from video_engine import ai_clients
+
+            fp = ai_clients.cloudflare_image(prompt, aspect)
+            if fp is None or not Path(fp.path).is_file():
+                return None
+            with _Image.open(fp.path) as im:
+                if min(im.size) < 700:  # too small for a 720p avatar
+                    return None
+                buf = _io.BytesIO()
+                im.convert("RGB").save(buf, "PNG")
+                return buf.getvalue()
+
+        def _openai() -> bytes | None:
+            oai_key = os.getenv("OPENAI_API_KEY", "").strip()
+            if not oai_key:
+                return None
+            import generate
+
+            oclient = OpenAI(api_key=oai_key, timeout=120.0, max_retries=1)
+            oresp = oclient.images.generate(
+                model=generate.image_model("openai"),
+                prompt=prompt,
+                size=size,
+                # "medium" is indistinguishable once the avatar model re-renders it at 720p; cached per persona.
+                quality=os.getenv("PRESENTER_IMAGE_QUALITY", "medium").strip() or "medium",
+                n=1,
+            )
+            b64 = getattr(oresp.data[0], "b64_json", None)
+            return base64.b64decode(b64) if b64 else None
+
+        def _gemini() -> bytes | None:
+            gem_key = os.getenv("GEMINI_API_KEY", "").strip()
+            if not gem_key:
+                return None
+            gem_base = os.getenv("GEMINI_BASE_URL", "").strip() or "https://generativelanguage.googleapis.com/v1beta/openai/"
+            gem_model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip() or "gemini-2.5-flash-image"
+            gclient = OpenAI(api_key=gem_key, base_url=gem_base.rstrip("/") + "/", timeout=60.0, max_retries=0)
+            gresp = gclient.images.generate(model=gem_model, prompt=prompt, size=size, response_format="b64_json", n=1)
+            b64 = getattr(gresp.data[0], "b64_json", None)
+            return base64.b64decode(b64) if b64 else None
+
+        # The presenter is the paid part of the video and the avatar model animates exactly this face: a clean,
+        # front-facing, well-lit portrait gives accurate lip sync, a distorted free one does not. So OpenAI comes
+        # first (made once per company/persona/setting, then cached); free models are the fallback.
+        # PRESENTER_PORTRAIT_SOURCE=free_first puts Cloudflare first again.
+        order = [("cloudflare", _cloudflare), ("openai", _openai), ("gemini", _gemini)]
+        if os.getenv("PRESENTER_PORTRAIT_SOURCE", "openai_first").strip().lower() != "free_first":
+            order = [order[1], order[0], order[2]]
+        fallback: bytes | None = None
+        for name, fn in order:
             try:
-                from video_engine import ai_clients
-
-                fp = ai_clients.cloudflare_image(prompt, aspect)
-                if fp is not None and Path(fp.path).is_file():
-                    from PIL import Image as _Image
-
-                    import io as _io
-
-                    with _Image.open(fp.path) as im:
-                        if min(im.size) >= 700:  # big enough for a 720p avatar
-                            buf = _io.BytesIO()
-                            im.convert("RGB").save(buf, "PNG")
-                            img_bytes = buf.getvalue()
+                got = fn()
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Free presenter portrait failed for job %s: %s", job_id, exc)
-        oai_key = os.getenv("OPENAI_API_KEY", "").strip()
-        if oai_key and not img_bytes:
-            try:
-                import generate
-
-                oclient = OpenAI(api_key=oai_key, timeout=120.0, max_retries=1)
-                oresp = oclient.images.generate(
-                    model=generate.image_model("openai"),
-                    prompt=prompt,
-                    size=size,
-                    # "medium" renders in roughly a third of the time of "high" and is indistinguishable once
-                    # the avatar model re-renders it at 720p; the result is cached per company/persona.
-                    quality=os.getenv("PRESENTER_IMAGE_QUALITY", "medium").strip() or "medium",
-                    n=1,
-                )
-                b64 = getattr(oresp.data[0], "b64_json", None)
-                if b64:
-                    img_bytes = base64.b64decode(b64)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("OpenAI presenter portrait attempt failed for job %s: %s", job_id, exc)
-
-        gem_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if gem_key and not img_bytes:
-            try:
-                gem_base = (
-                    os.getenv("GEMINI_BASE_URL", "").strip()
-                    or "https://generativelanguage.googleapis.com/v1beta/openai/"
-                )
-                gem_model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip() or "gemini-2.5-flash-image"
-                gclient = OpenAI(api_key=gem_key, base_url=gem_base.rstrip("/") + "/", timeout=60.0, max_retries=0)
-                gresp = gclient.images.generate(
-                    model=gem_model, prompt=prompt, size=size, response_format="b64_json", n=1
-                )
-                b64 = getattr(gresp.data[0], "b64_json", None)
-                if b64:
-                    img_bytes = base64.b64decode(b64)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Gemini presenter portrait attempt failed for job %s: %s", job_id, exc)
+                logger.warning("Presenter portrait from %s failed for job %s: %s", name, job_id, exc)
+                continue
+            if not got or len(got) < 10_000:
+                continue
+            ok, why = _portrait_lipsync_ready(got)
+            if ok:
+                img_bytes = got
+                logger.info("Job %s presenter portrait from %s (%s)", job_id, name, why)
+                break
+            logger.warning("Job %s portrait from %s rejected for lip sync: %s", job_id, name, why)
+            fallback = fallback or got
+        img_bytes = img_bytes or fallback
 
         if not img_bytes or len(img_bytes) < 10_000:
             raise VideoProviderError(
@@ -2434,6 +2484,40 @@ class VideoWorker:
         except OSError:
             pass
 
+    def _post_image_broll(self, job: dict[str, Any], aspect: str, filename: str) -> Any:
+        """A 5 s slow push-in on the linked image post's picture (smart-cropped so people stay in frame), or None
+        when the video has no linked post or FFmpeg fails."""
+        from pathlib import Path
+
+        try:
+            post = _linked_post_for(job)
+            src = getattr(post, "image_path", None)
+            if not src or not Path(src).is_file():
+                return None
+            from video.composer import ASPECT_DIMENSIONS, ffmpeg_bin
+            from video_engine.framing import ffmpeg_cover_filter, subject_center
+            from video_engine.renderers.realistic import VIBRANT_GRADE
+
+            w, h = ASPECT_DIMENSIONS.get(aspect, (1280, 720))
+            from PIL import Image
+
+            with Image.open(src) as im:
+                iw, ih = im.size
+            cover = ffmpeg_cover_filter(w * 2, h * 2, iw, ih, subject_center(src))
+            dest = self.storage.job_dir(int(job["id"])) / filename
+            frames = 5 * 25
+            vf = (f"{cover},"
+                  f"zoompan=z='1+0.07*on/{frames}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                  f"s={w}x{h}:fps=25,{VIBRANT_GRADE},format=yuv420p")
+            subprocess.run([ffmpeg_bin(), "-y", "-v", "error", "-loop", "1", "-i", str(src), "-vf", vf, "-frames:v",
+                            str(frames), "-c:v", "libx264", "-preset", "veryfast", "-an", str(dest)],
+                           check=True, capture_output=True, timeout=120)
+            logger.info("Job %s B-roll 1 is the linked image post's picture (no cost)", job["id"])
+            return dest
+        except Exception as exc:  # noqa: BLE001 - a normal cutaway then
+            logger.warning("Job %s linked post picture not usable as B-roll: %s", job.get("id"), exc)
+            return None
+
     def _render_reel_broll(
         self, job: dict[str, Any], idx: int, visual: str, aspect: str, abort: threading.Event, submitted: list
     ) -> tuple[Any, str | None, float]:
@@ -2446,6 +2530,10 @@ class VideoWorker:
             return reused, None, 0.0
         if abort.is_set():
             raise VideoProviderError(f"{filename} skipped: job aborted.", code="aborted", retryable=False)
+        if idx == 0:  # the image post this video belongs to opens the cutaways: same picture, no extra cost
+            post_clip = self._post_image_broll(job, aspect, filename)
+            if post_clip is not None:
+                return post_clip, None, 0.0
         if reel.broll_source() == "stock":
             return self._stock_reel_broll(job, idx, visual, aspect, filename, manifest)
         # The router picked the B-roll tier that fits the approved budget; older jobs fall back to the default.

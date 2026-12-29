@@ -31,3 +31,4 @@ alembic>=1.13
 # Optional heavy ML dependencies (3D presenter neural lip-sync / local voice cloning)
 # live in requirements-lipsync.txt so the core Windows Server install stays lightweight:
 #   pip install -r requirements-lipsync.txt
+segno>=1.6  # pure-Python QR codes (no FFmpeg libqrencode needed)
