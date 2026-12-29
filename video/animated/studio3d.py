@@ -1875,8 +1875,9 @@ class Studio3DTimeline:
             return self._draw_panel(frame, st, t, lt)
         bg = self._bg_for(st)
         # Scene videos (no presenter): a stronger, Ken Burns-style camera move carries the shot.
-        zoom_b = 1.0 + (0.10 if scene else 0.035) * push
-        drift = (0.5 - push) * (0.05 if scene else 0.035) * W * (1 if st.char_side == "right" else -1)
+        # Scene videos: a clear push-in with a sideways drift, so stills (the post picture and its angles) move.
+        zoom_b = 1.0 + (0.16 if scene else 0.035) * push
+        drift = (0.5 - push) * (0.07 if scene else 0.035) * W * (1 if st.char_side == "right" else -1)
         cx, cy = bg.width / 2 + drift, bg.height / 2
         a = 1.0 / zoom_b
         frame = bg.transform((W, H), Image.Transform.AFFINE, (a, 0, cx - a * W / 2, 0, a, cy - a * H / 2),

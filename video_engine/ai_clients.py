@@ -330,7 +330,8 @@ def vision_available() -> bool:
     return bool(secret("GEMINI_API_KEY"))
 
 
-def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str = "") -> list[tuple[float, dict[str, Any]]]:
+def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str = "",
+                 cast: str = "") -> list[tuple[float, dict[str, Any]]]:
     """Look at each candidate's thumbnail with a free vision model (Gemini) and score how well it shows ``scene``
     for this business, 0-10. Best first. Unscored (no vision, or the call failed) candidates get -1."""
     if not candidates:
@@ -356,6 +357,8 @@ def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str 
     text = (
         "You check stock footage for a company video. Scene to show: " + scene[:400] + "\n"
         + (f"The business:\n{business[:900]}\n" if business else "")
+        + (f"The video's people and place (every shot must fit them): {cast[:400]}\nA clip with people who "
+           "clearly differ (other dress, head covering or culture) scores 2 or lower.\n" if cast else "")
         + f"Below are {len(images)} numbered thumbnails. Score each 0-10: 10 = clearly shows this scene (the right "
         "kind of place, people and activity for THIS business), realistic, well lit, no burned-in text or "
         "watermark; 5 = same general field but not this scene; 0 = wrong industry, off-topic, cartoon, or mostly "

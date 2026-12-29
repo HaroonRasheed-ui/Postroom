@@ -326,7 +326,8 @@ def render_scene_video(
                                       company)
             footage, backdrops = realistic_visuals(plan, aspect_ratio, work, footage_source=footage_source,
                                                    company_id=(company or {}).get("id"), company=company,
-                                                   hero=getattr(linked_post, "image_path", None))
+                                                   hero=getattr(linked_post, "image_path", None),
+                                                   cast_hint=getattr(linked_post, "scene", "") or brief)
         except FreeVideoError as exc:
             if strict_style:
                 raise FreeVideoError(

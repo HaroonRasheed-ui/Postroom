@@ -30,7 +30,7 @@ from PIL import Image
 
 from video_engine import ai_clients
 from video_engine.ai_clients import ChatFn, Footage
-from video_engine.config import FOOTAGE_DIR, SCENES_DIR, limits
+from video_engine.config import FOOTAGE_DIR, SCENES_DIR, frame_size, limits
 from video_engine.errors import FreeVideoError
 from video_engine.renderers.base import BgStream, Opener, SceneFeeder, ease
 
@@ -200,9 +200,77 @@ def _client_shot(clips: list[Path], n: int) -> tuple[Path, float]:
     return clip, start
 
 
+STRONG_FOOTAGE_SCORE = float(os.getenv("FOOTAGE_STRONG_SCORE", "7") or 7)  # with a linked post, weaker clips
+# lose to a new camera angle cut from the post picture itself (same people, same place)
+
+_CAST_SYSTEM = (
+    "From a social media picture brief, list who appears and how they look, and the place, so every shot of the "
+    "video can show the SAME people. Reply with JSON only: "
+    '{"people": "who, with age range, ethnicity or nationality if stated, clothing and head covering", '
+    '"place": "the setting in a few words"}. Only what the brief states or clearly implies; max 40 words each.'
+)
+
+
+def scene_cast(hint: str, work: Path, *, chat: ChatFn | None = None) -> str:
+    """One line describing the video's people (dress, head covering) and place, taken from the linked post's
+    picture brief (or the video brief), so stock clips and AI shots keep the same cast. Cached per job."""
+    path = work / "cast.txt"
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip()
+    hint = " ".join((hint or "").split())[:1500]
+    if not hint:
+        return ""
+    cast = ""
+    try:
+        raw = (chat or ai_clients.free_chat())(_CAST_SYSTEM, hint) or ""
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        data = json.loads(m.group(0)) if m else {}
+        people, place = str(data.get("people") or "").strip(), str(data.get("place") or "").strip()
+        cast = "; ".join(x for x in (f"People: {people}" if people else "", f"Place: {place}" if place else "") if x)
+    except Exception as exc:  # noqa: BLE001 - the brief itself is the next best description
+        logger.info("Cast extraction skipped (%s)", exc)
+    cast = cast or f"People and place as in: {hint[:300]}"
+    path.write_text(cast, encoding="utf-8")
+    logger.info("Video cast: %s", cast)
+    return cast
+
+
+def post_shots(hero: Path, aspect_ratio: str, work: Path) -> list[Path]:
+    """New camera angles cut from the linked post picture: a medium shot on the people and a close shot on their
+    hands and what they hold, framed below the post's printed logo. Same people, same clothes, same place, so
+    the video stays consistent where stock footage would show strangers."""
+    from video_engine.framing import subject_center
+
+    out: list[Path] = []
+    try:
+        im = Image.open(hero).convert("RGB")
+    except OSError:
+        return out
+    W, H = im.size
+    tw, th = frame_size(aspect_ratio)
+    ratio = tw / th
+    cx, cy = subject_center(hero)
+    cx, cy = cx * W, cy * H
+    top_free = int(H * 0.14)  # the image post prints the logo in the top corner
+    for name, scale, dy in (("medium", 0.72, 0.04), ("close", 0.52, 0.0)):
+        ch = int(min(H - top_free, H * scale))
+        cw = int(min(W, ch * ratio))
+        ch = int(cw / ratio)
+        x0 = int(min(max(0, cx - cw / 2), W - cw))
+        y0 = int(min(max(top_free, cy + dy * H - ch / 2), H - ch))
+        crop = im.crop((x0, y0, x0 + cw, y0 + ch)).resize((tw, th), Image.LANCZOS)
+        from PIL import ImageFilter
+
+        crop = crop.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=3))
+        dest = work / f"post_{name}.jpg"
+        crop.save(dest, quality=93)
+        out.append(dest)
+    return out
+
+
 def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_source: str = "stock",
                       company_id: int | None = None, company: dict[str, Any] | None = None,
-                      hero: Path | None = None) -> tuple[list[Footage], dict[str, Path]]:
+                      hero: Path | None = None, cast_hint: str = "") -> tuple[list[Footage], dict[str, Path]]:
     """Per scene: one or two shots (a second shot for scenes over ~4 s, so the picture cuts every 2-3 seconds
     like an edited ad). ``footage_source``:
 
@@ -232,6 +300,16 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
     q_file = work / "queries.json"
     queries: list[list[str]] | None = None
     mine_n = 0
+    has_hero = hero is not None and Path(hero).is_file()
+    cast = scene_cast(cast_hint, work) if (cast_hint or has_hero) else ""
+    spare_post: list[Path] = post_shots(Path(hero), aspect_ratio, work) if has_hero and source == "stock" else []
+
+    def _post_shot(i: int) -> Footage | None:
+        if not spare_post:
+            return None
+        shot = spare_post.pop(0)
+        logger.info("Scene %d: new angle from the image post (%s): same people and place", i, shot.stem)
+        return Footage(shot, "image", "post", "", uid=f"postshot:{shot.stem}")
 
     def _store(key: str, f: Footage, start: float = 0.0) -> None:
         cached[key] = {"path": str(f.path), "kind": f.kind, "source": f.source, "credit": f.credit, "uid": f.key(),
@@ -274,7 +352,8 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
                 break
         from video_engine.business_profile import business_context
 
-        ranked = ai_clients.rank_footage(desc, cands, business=business_context(company)) if cands else []
+        ranked = (ai_clients.rank_footage(desc, cands, business=business_context(company), cast=cast)
+                  if cands else [])
         ranked_by_scene[i] = ranked
         return ranked
 
@@ -292,7 +371,8 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             if score < 0 and not ai_clients.tags_match(c, desc, _business_terms()):
                 logger.info("Scene %d: unchecked clip %s skipped (tags do not fit the scene)", i, c["uid"])
                 continue
-            if score >= MIN_FOOTAGE_SCORE or score < 0:  # passed the eye check, or (unchecked) its tags fit
+            need = STRONG_FOOTAGE_SCORE if spare_post else MIN_FOOTAGE_SCORE
+            if score >= need or (score < 0 and not spare_post):  # passed the eye check, or its tags fit
                 try:
                     return ai_clients.download_candidate(c)
                 except (httpx.HTTPError, OSError) as exc:
@@ -305,6 +385,9 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
                 hit = local_footage(q, aspect_ratio, skip=used)
                 if hit is not None:
                     return hit
+        post = _post_shot(i)  # the post's own people from another angle beat strangers in stock footage
+        if post is not None:
+            return post
         if videos_only:
             return None
         ai = _ai_scene(i, desc)
@@ -331,6 +414,7 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
         prompt = (f"Photorealistic cinematic film still, vibrant natural colours: {desc}. "
                   + (f"Setting: {where}. " if where and where.lower() not in desc.lower() else "")
                   + (f"Industry: {bp.get('industry')}. " if bp.get("industry") else "")
+                  + (f"Same people and dress in every shot: {cast}. " if cast else "")
                   + "Real people at work, true-to-life detail, shallow depth of field, soft daylight. "
                     "No text, no logos, no watermark.")
         try:
@@ -382,7 +466,8 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             if source == "mine":
                 f2, start2 = _mine_footage()
             else:
-                f2 = _stock(i, desc, videos_only=True)
+                f2 = _post_shot(i) if f.source == "post" else None
+                f2 = f2 or _stock(i, desc, videos_only=True)
                 if f2 is None and source == "mix":
                     f2, start2 = _mine_footage()
                 if f2 is None and f.source in ("cloudflare", "post"):
