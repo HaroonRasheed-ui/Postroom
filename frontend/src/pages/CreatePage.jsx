@@ -22,6 +22,7 @@ export default function CreatePage() {
 
   const urlPlatform = searchParams.get("platform") || "linkedin";
   const urlFormat = searchParams.get("format") || "image";
+  const urlDraftId = searchParams.get("draft_id") || "";
 
   useEffect(() => {
     let active = true;
@@ -31,6 +32,7 @@ export default function CreatePage() {
           platform: urlPlatform,
           format: urlFormat,
         });
+        if (urlDraftId) qs.set("draft_id", urlDraftId);
         const { resp, data, ok } = await apiGet(`/api/studio/context?${qs.toString()}`, {
           cache: "no-store",
         });
@@ -204,7 +206,7 @@ export default function CreatePage() {
         <>
           {effectiveFormat === "image" && (
             <LinkedInImageWorkspace
-              key={`img-${selectedPlatform}`}
+              key={`img-${selectedPlatform}-${urlDraftId || "new"}`}
               company={ctx.company || company}
               initialDraft={ctx.draft}
               initialHasImage={ctx.has_image}

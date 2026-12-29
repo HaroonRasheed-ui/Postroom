@@ -1303,11 +1303,16 @@ def _build_history_data(company: dict, *, days: int = 30) -> dict:
     return {"video_items": video_items, "image_items": image_items, "content_items": content_history_items, "window_days": int(days)}
 
 
-def _build_studio_context_data(company: dict, platform: str = "linkedin", format_name: str = "image") -> dict:
+def _build_studio_context_data(
+    company: dict,
+    platform: str = "linkedin",
+    format_name: str = "image",
+    draft_id: int | None = None,
+) -> dict:
     from video import platforms as content_platforms
     from video.router import list_model_options
 
-    draft = db.latest_draft(company["id"])
+    draft = db.get_draft(int(draft_id), company["id"]) if draft_id else None
     connection = db.get_linkedin(company["id"])
     linkedin_page_name = ""
     try:
@@ -1803,11 +1808,20 @@ def api_delete_history_video(job_id: int, request: Request):
 
 
 @app.get("/api/studio/context")
-def api_studio_context(request: Request, platform: str = "linkedin", format: str = "image"):  # noqa: A002
+def api_studio_context(
+    request: Request,
+    platform: str = "linkedin",
+    format: str = "image",  # noqa: A002
+    draft_id: int | None = None,
+):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    return {"ok": True, **_build_studio_context_data(company, platform, format), "flash": _pop_flash(request)}
+    return {
+        "ok": True,
+        **_build_studio_context_data(company, platform, format, draft_id=draft_id),
+        "flash": _pop_flash(request),
+    }
 
 
 @app.get("/")
