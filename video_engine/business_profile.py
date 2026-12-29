@@ -18,7 +18,7 @@ import logging
 import re
 from typing import Any
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("postroom.video_engine.business_profile")
 
 _FIELDS = ("company_name", "what_they_do", "offer", "audience", "proof", "website")
 _KEYS = ("industry", "places", "people", "tools", "activities", "customer_problems", "outcomes", "stock_terms", "avoid")

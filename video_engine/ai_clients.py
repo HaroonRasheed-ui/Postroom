@@ -336,6 +336,7 @@ def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str 
     if not candidates:
         return []
     if not vision_available():
+        logger.warning("Footage check skipped: GEMINI_API_KEY is not set, so clips are judged by their tags only")
         return [(-1.0, c) for c in candidates]
     import generate
 
@@ -347,8 +348,10 @@ def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str 
             if r.content and len(r.content) < 2_000_000:
                 images.append((c, base64.b64encode(r.content).decode("ascii")))
         except httpx.HTTPError as exc:
-            logger.debug("Thumbnail %s unavailable: %s", c.get("uid"), safe_error(exc))
+            logger.info("Thumbnail %s unavailable: %s", c.get("uid"), safe_error(exc))
     if not images:
+        logger.warning("Footage check skipped for %r: none of %d thumbnails could be downloaded", scene[:60],
+                       len(candidates))
         return [(-1.0, c) for c in candidates]
     text = (
         "You check stock footage for a company video. Scene to show: " + scene[:400] + "\n"
@@ -377,11 +380,15 @@ def rank_footage(scene: str, candidates: list[dict[str, Any]], *, business: str 
                 return ranked
         except Exception as exc:  # noqa: BLE001 - next model, then unscored
             logger.warning("Footage check with %s failed: %s", model, safe_error(exc))
+    logger.warning("Footage check failed on every Gemini model for %r; clips judged by their tags only", scene[:60])
     return [(-1.0, c) for c in candidates]
 
 
 _TAG_STOP = {"video", "stock", "footage", "people", "person", "background", "business", "work", "working", "the",
-             "and", "with", "free", "hd", "4k", "man", "woman"}
+             "and", "with", "free", "hd", "4k", "man", "woman", "time", "real", "life", "team", "light", "city",
+             "technology", "digital", "data", "future", "success", "modern", "concept", "abstract", "animation",
+             "motion", "graphic", "graphics", "loop", "looping", "render", "rendering", "number", "numbers",
+             "control", "fast", "smart", "every", "your", "this", "that", "from", "into", "more", "time-lapse"}
 
 
 def tags_match(c: dict[str, Any], scene: str, extra_terms: list[str] | None = None) -> bool:
@@ -392,7 +399,8 @@ def tags_match(c: dict[str, Any], scene: str, extra_terms: list[str] | None = No
 
     tags = words(c.get("tags", ""))
     want = words(scene) | words(" ".join(extra_terms or []))
-    return bool(tags and want and tags & want)
+    # Two shared real words (e.g. "warehouse" + "pallet"): one loose word like "time" let a countdown clip through.
+    return bool(tags and want and len(tags & want) >= 2)
 
 
 def download_candidate(c: dict[str, Any]) -> Footage:

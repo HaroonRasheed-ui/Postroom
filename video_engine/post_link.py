@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("postroom.video_engine.post_link")
 
 _STOP = set("""a an the and or but of to in on for with at by from is are was were be been it its this that these
 those you your we our they their as not no do does did can will just about into over than then so very more most
@@ -73,15 +73,17 @@ def find_linked_post(company_id: int, brief: str, *, draft_id: int | None = None
     try:
         import db
 
-        drafts = [db.get_draft(int(draft_id), int(company_id))] if draft_id else db.list_drafts(int(company_id), limit)
+        drafts = [db.get_draft(int(draft_id), int(company_id))] if draft_id else db.list_drafts(int(company_id), 10)
         want = _words(brief)
         best: tuple[float, dict[str, Any]] | None = None
         for d in drafts:
             if not d or not (d.get("image_prompt") or d.get("image_path") or d.get("image_key")):
                 continue
-            have = _words(f"{_draft_caption(d)} {post_scene(str(d.get('image_prompt') or ''))}")
+            # The brief may be the post's caption OR the same post idea typed for the picture; the draft keeps the
+            # caption, the alt text and the full picture prompt (written from that idea), so all of them count.
+            have = _words(f"{_draft_caption(d)} {d.get('alt_text') or ''} {d.get('image_prompt') or ''}")
             share = len(want & have) / max(1, len(want)) if want else 0.0
-            if draft_id or (len(want) >= 5 and share >= 0.5):
+            if draft_id or (len(want) >= 5 and share >= 0.45):
                 if best is None or share > best[0]:
                     best = (share, d)
         if best is None:

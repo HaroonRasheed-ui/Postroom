@@ -825,8 +825,18 @@ export default function VideoWorkspace({
       });
     }
 
-    if (TERMINAL_STATUSES.includes(job.status)) {
+    // The caption is written a few seconds AFTER the video is marked ready, so keep checking briefly
+    // (up to about 45 s) until it arrives instead of stopping at "Ready" with an empty caption box.
+    const waitingForCaption =
+      job.status === "COMPLETED" && !job.settings?.caption && (p.captionTries = (p.captionTries || 0) + 1) <= 15;
+    if (TERMINAL_STATUSES.includes(job.status) && !waitingForCaption) {
+      p.captionTries = 0;
       stopPolling();
+      return;
+    }
+    if (waitingForCaption) {
+      clearTimeout(p.timer);
+      if (p.id && !document.hidden) p.timer = setTimeout(pollOnce, 3000);
       return;
     }
     checkQueueWait(job);
