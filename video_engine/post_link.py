@@ -76,7 +76,11 @@ def find_linked_post(company_id: int, brief: str, *, draft_id: int | None = None
         drafts = [db.get_draft(int(draft_id), int(company_id))] if draft_id else db.list_drafts(int(company_id), 10)
         want = _words(brief)
         best: tuple[float, dict[str, Any]] | None = None
-        for d in drafts:
+        best_rank = -1.0
+        # Newest first. The same idea is often used for several posts in a row: the video belongs to the post
+        # made just before it, so recency outweighs a few more shared words with an older post.
+        drafts = sorted((d for d in drafts if d), key=lambda d: int(d.get("id") or 0), reverse=True)
+        for pos, d in enumerate(drafts):
             if not d or not (d.get("image_prompt") or d.get("image_path") or d.get("image_key")):
                 continue
             # The brief may be the post's caption OR the same post idea typed for the picture; the draft keeps the
@@ -84,8 +88,9 @@ def find_linked_post(company_id: int, brief: str, *, draft_id: int | None = None
             have = _words(f"{_draft_caption(d)} {d.get('alt_text') or ''} {d.get('image_prompt') or ''}")
             share = len(want & have) / max(1, len(want)) if want else 0.0
             if draft_id or (len(want) >= 5 and share >= 0.45):
-                if best is None or share > best[0]:
-                    best = (share, d)
+                rank = share + 0.25 * (1.0 - pos / max(1, len(drafts)))
+                if best is None or rank > best_rank:
+                    best, best_rank = (share, d), rank
         if best is None:
             logger.info("No image post matches this video's brief (%d drafts checked)", len(drafts))
             return None

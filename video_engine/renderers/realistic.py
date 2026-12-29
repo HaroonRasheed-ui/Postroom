@@ -236,9 +236,12 @@ def scene_cast(hint: str, work: Path, *, chat: ChatFn | None = None) -> str:
 
 
 def post_shots(hero: Path, aspect_ratio: str, work: Path) -> list[Path]:
-    """New camera angles cut from the linked post picture: a medium shot on the people and a close shot on their
-    hands and what they hold, framed below the post's printed logo. Same people, same clothes, same place, so
+    """New camera angles cut from the linked post picture, framed relative to the full-frame shot so they read as
+    real cuts in any format: a two-shot on the people, a close shot on the main face and, with two people, a
+    reverse close shot on the other. Framed below the logo the image post prints in its top corner. Same people, clothes and place, so
     the video stays consistent where stock footage would show strangers."""
+    from PIL import ImageFilter
+
     from video_engine.framing import subject_center
 
     out: list[Path] = []
@@ -249,18 +252,39 @@ def post_shots(hero: Path, aspect_ratio: str, work: Path) -> list[Path]:
     W, H = im.size
     tw, th = frame_size(aspect_ratio)
     ratio = tw / th
-    cx, cy = subject_center(hero)
-    cx, cy = cx * W, cy * H
-    top_free = int(H * 0.14)  # the image post prints the logo in the top corner
-    for name, scale, dy in (("medium", 0.72, 0.04), ("close", 0.52, 0.0)):
-        ch = int(min(H - top_free, H * scale))
-        cw = int(min(W, ch * ratio))
-        ch = int(cw / ratio)
-        x0 = int(min(max(0, cx - cw / 2), W - cw))
-        y0 = int(min(max(top_free, cy + dy * H - ch / 2), H - ch))
-        crop = im.crop((x0, y0, x0 + cw, y0 + ch)).resize((tw, th), Image.LANCZOS)
-        from PIL import ImageFilter
+    base_w, base_h = (W, W / ratio) if W / H < ratio else (H * ratio, H)  # the full-frame (cover) crop
+    # People in the picture: every face (normalised boxes). Shots are framed on the group, then on the main face.
+    found: list[tuple[float, float, float, float]] = []
+    try:
+        import numpy as np
 
+        from video_engine.detectors import faces
+
+        found = faces(np.asarray(im)[:, :, ::-1].copy(), score=0.5)
+    except Exception:  # noqa: BLE001
+        found = []
+    if found:
+        fx = [((a + c) / 2) * W for a, _b, c, _d in found]
+        fy = [((b + d) / 2) * H for _a, b, _c, d in found]
+        main = max(found, key=lambda f: (f[2] - f[0]) * (f[3] - f[1]))
+        group = ((min(fx) + max(fx)) / 2, sum(fy) / len(fy))
+        solo = (((main[0] + main[2]) / 2) * W, ((main[1] + main[3]) / 2) * H)
+    else:
+        sx, sy = subject_center(hero)
+        group = solo = (sx * W, sy * H)
+    top_free = H * 0.13  # the image post prints the logo in the top corner
+    # (name, size of the full-frame crop, centre, where the faces sit vertically in the shot)
+    shots = [("two", 0.72, group, 0.36), ("close", 0.50, solo, 0.34)]
+    if len(found) >= 2:
+        other = min(found, key=lambda f: (f[2] - f[0]) * (f[3] - f[1]))
+        # A covered face (niqab) is found from the eyes only, so leave more room above it.
+        shots.append(("reverse", 0.50, (((other[0] + other[2]) / 2) * W, ((other[1] + other[3]) / 2) * H), 0.44))
+    for name, scale, (cx, cy), face_y in shots:
+        cw, ch = base_w * scale, base_h * scale
+        x0 = min(max(0.0, cx - cw / 2), W - cw)
+        y0 = min(max(top_free if ch < H - top_free else 0.0, cy - ch * face_y), H - ch)
+        box = tuple(round(v) for v in (x0, y0, x0 + cw, y0 + ch))
+        crop = im.crop(box).resize((tw, th), Image.LANCZOS)
         crop = crop.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=3))
         dest = work / f"post_{name}.jpg"
         crop.save(dest, quality=93)
@@ -411,10 +435,12 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
 
         bp = business_profile(company)
         where = (bp.get("places") or [""])[i % max(1, len(bp.get("places") or [""]))]
-        prompt = (f"Photorealistic cinematic film still, vibrant natural colours: {desc}. "
-                  + (f"Setting: {where}. " if where and where.lower() not in desc.lower() else "")
+        # The cast goes first: image models weigh the start of a prompt most, and the people must stay the same.
+        prompt = ((f"{cast}. " if cast else "")
+                  + f"Photorealistic cinematic film still, vibrant natural colours: {desc}. "
+                  + (f"Setting: {where}. " if where and where.lower() not in desc.lower() and not cast else "")
                   + (f"Industry: {bp.get('industry')}. " if bp.get("industry") else "")
-                  + (f"Same people and dress in every shot: {cast}. " if cast else "")
+
                   + "Real people at work, true-to-life detail, shallow depth of field, soft daylight. "
                     "No text, no logos, no watermark.")
         try:
@@ -482,8 +508,58 @@ def realistic_visuals(plan: Any, aspect_ratio: str, work: Path, *, footage_sourc
             mine_n += 1
         used.add(f2.key())
         backdrops[k2] = f2.path
+    _bring_to_life(plan, backdrops, work, hero=Path(hero) if has_hero else None, cast=cast)
     logger.info("Free scene visuals (%s): %s", source, [f.source for f in footage])
     return footage, backdrops
+
+
+def _bring_to_life(plan: Any, backdrops: dict[str, Path], work: Path, *, hero: Path | None, cast: str) -> None:
+    """Turn the still shots (the image post, its angles, custom AI pictures) into short moving clips of the same
+    people, post picture first. Backdrops are swapped in place; a still stays when motion is off or fails."""
+    from video_engine import motion
+
+    if not motion.enabled():
+        return
+    import shutil
+
+    def rank(item: tuple[str, Path]) -> int:
+        _key, path = item
+        if hero is not None and str(path) == str(hero):
+            return 0
+        return 1 if path.name.startswith("post_") else 2
+
+    stills = sorted(((k, Path(v)) for k, v in backdrops.items()
+                     if Path(v).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")), key=rank)
+    todo = []
+    for key, path in stills:
+        i = int(key.split("#")[0].replace("scene", "") or 0)
+        beat = plan.beats[min(i, len(plan.beats) - 1)]
+        todo.append((key, path, motion.motion_prompt(beat.visual or beat.say, cast)))
+    clips = motion.animate(todo, work)
+    for key, clip in clips.items():
+        src = Path(backdrops[key])
+        # Keep the "post_hero" name for the animated post picture: it carries the printed logo, so the video adds
+        # no second logo on it (see pipeline).
+        name = "post_hero_motion" if hero is not None and str(src) == str(hero) else f"{src.stem}_motion"
+        dest = work / f"{name}.mp4"
+        if not _boomerang(clip, dest):  # forward then backward: a long scene loops without a visible jump
+            shutil.copyfile(clip, dest)
+        backdrops[key] = dest
+
+
+def _boomerang(src: Path, dest: Path) -> bool:
+    import subprocess
+
+    from video.composer import ffmpeg_bin
+
+    try:
+        subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", str(src), "-filter_complex",
+                        "[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,format=yuv420p", "-an",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(dest)],
+                       check=True, capture_output=True, timeout=180)
+        return dest.is_file() and dest.stat().st_size > 10_000
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def clip_starts(work: Path) -> dict[str, float]:
