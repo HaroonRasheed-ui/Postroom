@@ -155,6 +155,52 @@ def _plan(work: Path, *, company: dict[str, Any] | None, brief: str, seconds: fl
     return plan
 
 
+def _breathe_to_length(voice: Path, words: list[Any], target: float) -> bool:
+    """A written voiceover shorter than the length the client chose: add natural pauses between its sentences
+    (up to 2.2 s each) and a short opening beat on the first picture (up to 1 s), so the video runs close to
+    the chosen length instead of ending early. The words are not changed or slowed down. Returns True when the
+    voice file was rewritten."""
+    import re
+    import wave
+
+    import numpy as np
+
+    from video.animated.studio3d import END_HOLD
+
+    have = float(words[-1].end)
+    extra = target - END_HOLD - 0.3 - have
+    ends = [i for i, w in enumerate(words[:-1]) if re.search(r"[.!?\u061f]$", w.text)]
+    if extra < 1.5 or not ends:
+        return False
+    lead = min(1.0, extra * 0.15)
+    gap = min(2.2, (extra - lead) / len(ends))
+    try:
+        with wave.open(str(voice), "rb") as wf:
+            params = wf.getparams()
+            raw = wf.readframes(wf.getnframes())
+        dtype = {1: np.uint8, 2: np.int16, 4: np.int32}[params.sampwidth]
+        audio = np.frombuffer(raw, dtype=dtype).reshape(-1, params.nchannels)
+        sr = params.framerate
+        silence = np.full((int(gap * sr), params.nchannels), 128 if dtype is np.uint8 else 0, dtype=dtype)
+        parts, prev = [np.zeros((int(lead * sr), params.nchannels), dtype=dtype) + silence[:1]], 0
+        for i in ends:
+            cut = int(((words[i].end + words[i + 1].start) / 2) * sr)
+            if prev < cut < len(audio):
+                parts += [audio[prev:cut], silence]
+                prev = cut
+        parts.append(audio[prev:])
+        out = np.concatenate(parts)
+        with wave.open(str(voice), "wb") as wf:
+            wf.setparams(params)
+            wf.writeframes(out.astype(dtype).tobytes())
+    except Exception as exc:  # noqa: BLE001 - the video is then just shorter
+        logger.warning("Could not pace the voiceover to %.0fs: %s", target, exc)
+        return False
+    logger.info("Scene video: %.1fs opening and %d pauses of %.1fs added so the %.0fs voice fills the chosen %.0fs",
+                lead, len(ends), gap, have, target)
+    return True
+
+
 def render_scene_video(
     *,
     company: dict[str, Any] | None,
@@ -380,6 +426,11 @@ def render_scene_video(
             personality=voice_personality or "auto",
             dialogue_segments=segments or None,
         )
+        words, loudness, method = word_timings(voice, plan.script, language=language)
+    if voiceover_enabled and words and _breathe_to_length(voice, words, float(seconds)):
+        from video.voiceover import validate_wav_bytes
+
+        voice_seconds = float(validate_wav_bytes(voice.read_bytes())[0])
         words, loudness, method = word_timings(voice, plan.script, language=language)
     logger.info("Scene video: %d words timed via %s, %.1fs voice", len(words), method, voice_seconds)
     silent = work / "silent.mp4"
