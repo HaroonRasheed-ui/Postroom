@@ -2834,11 +2834,26 @@ def _do_studio_generate(
     previous = db.latest_draft(company["id"])
     avoid = previous["angle"] if previous else ""
     previous_style = previous.get("visual_style") if previous else None
+    # Writing (captions, image brief) goes to free Gemini when its key is set, so OpenAI credit is spent only on
+    # the picture itself; TEXT_PROVIDER=openai keeps the writing on OpenAI. Any Gemini failure falls back to OpenAI.
+    text_provider, text_model = provider, model
+    if os.getenv("TEXT_PROVIDER", "gemini").strip().lower() == "gemini" and os.getenv("GEMINI_API_KEY", "").strip():
+        text_provider, text_model = "gemini", generate.resolve_model("gemini", model_gemini)
     try:
-        plan = generate.strategize(company, provider, model, avoid, visual_brief, platform=platform or "linkedin")
-        chosen = plan["captions"][plan["recommended"]]
-        edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"],
+        try:
+            plan = generate.strategize(company, text_provider, text_model, avoid, visual_brief,
                                        platform=platform or "linkedin")
+            chosen = plan["captions"][plan["recommended"]]
+            edited = generate.edit_caption(company, text_provider, text_model, chosen, plan["art_direction"],
+                                           platform=platform or "linkedin")
+        except generate.GenerationError:
+            if text_provider == provider:
+                raise
+            logger.warning("Gemini could not write the post; writing it with %s instead", provider)
+            plan = generate.strategize(company, provider, model, avoid, visual_brief, platform=platform or "linkedin")
+            chosen = plan["captions"][plan["recommended"]]
+            edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"],
+                                           platform=platform or "linkedin")
         final_caption = format_post(extracted.text if extracted.is_explicit else edited["caption"], platform or "")
         img_plan = generate.build_image_plan(
             company,

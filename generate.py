@@ -545,9 +545,9 @@ def _paid_image_blob(prompt: str, provider: str, fmt: Any) -> bytes:
             "model": image_model("openai"),
             "prompt": prompt,
             "size": fmt.api_size,
-            # "low" costs about a quarter of "medium" and is enough for a social post at 1080 px;
-            # OPENAI_IMAGE_QUALITY=medium or high for more detail.
-            "quality": (os.getenv("OPENAI_IMAGE_QUALITY", "low").strip().lower() or "low"),
+            # medium: full detail for client posts at about a quarter of "high". Credit is saved elsewhere: one
+            # picture per post and the writing done by free Gemini. OPENAI_IMAGE_QUALITY=high for hero images.
+            "quality": (os.getenv("OPENAI_IMAGE_QUALITY", "medium").strip().lower() or "medium"),
             "n": 1,
         }
     try:
