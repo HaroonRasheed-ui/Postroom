@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import base64
 import io
-from pathlib import Path
 import json
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,7 +15,11 @@ from PIL import Image, ImageFilter, ImageOps, ImageStat
 
 from guidelines.brand_guidelines import BrandGuidelines, resolve_brand_guidelines
 from guidelines.prompt_builder import ImagePromptPlan, build_image_prompt
-from guidelines.quality_validator import QualityReport, validate_image_bytes, validate_prompt
+from guidelines.quality_validator import (
+    QualityReport,
+    validate_image_bytes,
+    validate_prompt,
+)
 from guidelines.visual_styles import resolve_linkedin_format
 
 logger = logging.getLogger(__name__)
@@ -433,23 +437,38 @@ def render_image_bytes(
     fmt = resolve_linkedin_format(image_format)
     source = image_source()
     blob: bytes | None = None
-    if source != "paid":
+    paid_error: Exception | None = None
+    if source in ("auto", "paid"):
+        # Paid model first (best quality, cheapest settings). Out of credit or failing: the free models below.
+        try:
+            blob = _paid_image_blob(prompt, provider, fmt)
+        except Exception as exc:  # a failing paid model must not stop the post
+            paid_error = exc
+            from services.provider_alerts import (
+                is_quota_error,
+                report_provider_exhausted,
+            )
+
+            if is_quota_error(exc):
+                report_provider_exhausted(provider, str(exc)[:300], feature="image posts")
+            if source == "paid":
+                raise
+            logger.warning("Paid %s image failed (%s); using the free image models", provider, str(exc)[:200])
+    if blob is None and source in ("auto", "free", "free_first"):
         from video_engine.ai_clients import cloudflare_post_image
 
         free_prompt, negative = free_model_prompt(prompt)
         free = cloudflare_post_image(free_prompt, fmt.width, fmt.height, negative=negative)
         if free:
-            blob, cf_model = free
-            logger.info("Post image made free with Cloudflare %s", cf_model)
-        elif source == "free":
-            raise GenerationError(
-                "The free image service (Cloudflare) could not make the image right now, "
-                "possibly because today's free limit is used up. Try again later."
-            )
-        else:
-            logger.warning("Free post image failed, using the paid %s image model", provider)
-    if blob is None:
+            blob, free_source = free
+            logger.info("Post image made free with %s", free_source)
+    if blob is None and source == "free_first":
         blob = _paid_image_blob(prompt, provider, fmt)
+    if blob is None:
+        raise GenerationError(
+            "The image could not be made right now: the paid image model and the free image services all failed"
+            + (f" ({str(paid_error)[:160]})" if paid_error else "") + ". Try again in a few minutes."
+        )
     png_bytes, logo_applied = _postprocess_image_bytes(
         blob,
         image_format=fmt.key,
@@ -489,10 +508,13 @@ def free_model_prompt(prompt: str, limit: int = 1400) -> tuple[str, str]:
 
 
 def image_source() -> str:
-    """IMAGE_SOURCE: auto (free Cloudflare first, paid model as fallback; default), free (Cloudflare only)
-    or paid (OpenAI/Gemini only)."""
+    """IMAGE_SOURCE:
+    auto (default): the paid model (OpenAI/Gemini, cheapest settings) first; when it is out of credit or fails,
+        the free models (Cloudflare, then Pollinations, then Together AI), and the super admins are alerted.
+    free_first: the free models first, the paid model only if they all fail.
+    free: free models only.  paid: the paid model only."""
     value = os.getenv("IMAGE_SOURCE", "").strip().lower()
-    return value if value in {"auto", "free", "paid"} else "auto"
+    return value if value in {"auto", "free", "paid", "free_first"} else "auto"
 
 
 def _paid_image_blob(prompt: str, provider: str, fmt: Any) -> bytes:
@@ -523,7 +545,9 @@ def _paid_image_blob(prompt: str, provider: str, fmt: Any) -> bytes:
             "model": image_model("openai"),
             "prompt": prompt,
             "size": fmt.api_size,
-            "quality": "medium",
+            # "low" costs about a quarter of "medium" and is enough for a social post at 1080 px;
+            # OPENAI_IMAGE_QUALITY=medium or high for more detail.
+            "quality": (os.getenv("OPENAI_IMAGE_QUALITY", "low").strip().lower() or "low"),
             "n": 1,
         }
     try:
