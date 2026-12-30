@@ -14,6 +14,7 @@ import { UiIcon } from "../Icons";
 import { accountMismatch } from "../../ui/accountMatch";
 import ScheduleBox, { LiveLinks } from "./ScheduleBox";
 import ImageTextEditor from "./ImageTextEditor";
+import ChannelVersions from "./ChannelVersions";
 
 const STEP_RAIL_CARD =
   "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-[1.875rem] before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-[linear-gradient(180deg,var(--brand-line),var(--accent-line))] last:before:hidden max-[720px]:before:hidden";
@@ -160,8 +161,10 @@ export default function LinkedInImageWorkspace({
     }
   }
 
-  async function handleApprove(e) {
-    e.preventDefault();
+  const [accountWarning, setAccountWarning] = useState("");
+
+  async function handleApprove(e, confirmAccount = false) {
+    e?.preventDefault?.();
     if (anyBusy || !draft) return;
     setBanner(null);
     setApproving(true);
@@ -169,7 +172,13 @@ export default function LinkedInImageWorkspace({
       const { resp, data, ok } = await apiPost("/api/studio/approve", {
         draft_id: draft.id,
         caption: captionText,
+        confirm_account: confirmAccount,
       });
+      if (data?.code === "account_mismatch") {
+        setAccountWarning(data.message);
+        return;
+      }
+      setAccountWarning("");
       if (!ok) {
         setBanner({ message: apiError(resp, data, "Could not approve caption."), kind: "error" });
         return;
@@ -520,6 +529,17 @@ export default function LinkedInImageWorkspace({
                     onChange={(e) => setCaptionText(e.target.value)}
                   />
                 </label>
+                {accountWarning && (
+                  <div className="mb-2 p-2.5 rounded-[10px] border border-danger bg-danger-soft text-[0.8125rem] grid gap-1.5" role="alert">
+                    <span className="text-danger">{accountWarning}</span>
+                    <span className="flex gap-2 flex-wrap">
+                      <Link to="/accounts">Connect the right account</Link>
+                      <button type="button" className="underline" onClick={() => handleApprove(null, true)}>
+                        This account is correct, approve
+                      </button>
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2 items-center">
                   <button
                     type="submit"
@@ -679,6 +699,7 @@ export default function LinkedInImageWorkspace({
             )}
           </article>
         )}
+        {draft && <ChannelVersions draftId={draft.id} tick={imageTick} />}
       </section>
     </section>
   );

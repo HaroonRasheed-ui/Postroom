@@ -585,3 +585,13 @@ html[data-motion="reduced"] .nav-active::before { animation: none; }
 html[data-motion="reduced"] .motion-sweep,
 html[data-motion="reduced"] .motion-orb,
 html[data-motion="reduced"] .motion-beam { animation-duration: 70s; }
+
+
+/* Arabic and mixed text (F-29): every text box takes its direction from what is typed, so Arabic punctuation and
+   numbers sit on the correct side. */
+input:not([type="number"]):not([type="date"]):not([type="datetime-local"]):not([type="email"]):not([type="password"]),
+textarea {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+[dir="rtl"] .text-left { text-align: right; }

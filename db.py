@@ -577,6 +577,10 @@ def get_draft(
         params.append(int(created_by))
     with session() as conn:
         row = conn.execute(sql, params).fetchone()
+    if row is None and created_by is None:
+        from services.separation import note_miss
+
+        note_miss("draft", draft_id, company_id)
     return _draft_from_row(row)
 
 

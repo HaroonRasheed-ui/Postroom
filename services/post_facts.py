@@ -179,3 +179,36 @@ def use_saved_price(brief: str, conflicts: list[dict]) -> str:
         return brief
     saved = conflicts[0]["saved_price"]
     return _PRICE.sub(saved, brief)
+
+
+# Wording that makes a claim the business must be able to prove (credentials, guarantees, results, events).
+_CLAIM_WORDS = (
+    "certified", "accredited", "licensed", "award", "award-winning", "guarantee", "guaranteed", "100%", "#1",
+    "number one", "leading", "best in", "trusted by", "years of experience", "clients served", "happy clients",
+    "avoid costly", "avoid penalties", "penalties", "save up to", "increase your", "proven", "official partner",
+    "link in bio", "our latest", "last week", "yesterday", "webinar", "session", "event",
+    "معتمد", "مرخص", "جائزة", "ضمان", "مضمون", "الأفضل", "الرائد", "سنوات من الخبرة", "غرامات",
+)
+
+
+def unsupported_claims(caption: str, sources: str, *, platform: str = "") -> list[str]:
+    """Numbers and claim wording in the caption that the brief, profile, saved offers and approved facts do not
+    support. These are flagged for the user before approval (F-23)."""
+    cap = _norm(caption or "").lower()
+    src = _norm(sources or "").lower()
+    flags: list[str] = []
+    allowed_nums = _numbers(sources or "")
+    for n in sorted(_numbers(caption or "") - allowed_nums):
+        if len(n) >= 2 or n not in {"1", "2", "3"}:
+            flags.append(n)
+    for w in _CLAIM_WORDS:
+        wl = w.lower()
+        if wl in cap and wl not in src:
+            if wl == "link in bio" and platform.startswith("instagram"):
+                continue
+            flags.append(w)
+    seen: list[str] = []
+    for f in flags:
+        if f not in seen:
+            seen.append(f)
+    return seen[:8]

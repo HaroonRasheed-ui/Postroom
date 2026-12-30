@@ -4,6 +4,7 @@ import { apiError, apiGet, apiPost } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import { UiIcon } from "../components/Icons";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { getUiLanguage } from "../i18n/arabic";
 import {
   BTN_GHOST,
   BTN_PRIMARY,
@@ -218,7 +219,7 @@ export default function CalendarPage() {
     return map;
   }, [visible]);
   const needsAttention = items.filter((it) => it.status === "failed" || it.status === "partly_published");
-  const monthTitle = new Date(Date.UTC(cursor.y, cursor.m - 1, 15)).toLocaleString("en", {
+  const monthTitle = new Date(Date.UTC(cursor.y, cursor.m - 1, 15)).toLocaleString(getUiLanguage() === "ar" ? "ar-SA-u-ca-gregory" : "en", {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
@@ -289,7 +290,7 @@ export default function CalendarPage() {
             Today
           </button>
           <span className="flex-1" />
-          <select value={channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel">
+          <select value={channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel" className="!w-auto min-w-[10rem]">
             <option value="all">All channels</option>
             <option value="linkedin_personal">LinkedIn</option>
             <option value="facebook_page">Facebook</option>
@@ -297,7 +298,7 @@ export default function CalendarPage() {
             <option value="twitter_x">X</option>
             <option value="tiktok">TikTok</option>
           </select>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="!w-auto min-w-[10rem]">
             <option value="all">All statuses</option>
             {Object.entries(STATUS).map(([k, v]) => (
               <option key={k} value={k}>

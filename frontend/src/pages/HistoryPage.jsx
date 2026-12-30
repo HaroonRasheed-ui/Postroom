@@ -116,6 +116,83 @@ function DeleteControl({ label, isConfirming, isDeleting, onRequestConfirm, onCa
   );
 }
 
+const LIVE_LABELS = {
+  linkedin_personal: "LinkedIn",
+  facebook_page: "Facebook",
+  instagram_reels: "Instagram",
+  twitter_x: "X",
+  tiktok: "TikTok",
+};
+
+/** D-10: what happened to this post: version, approval, live links, brief, version history and reuse. */
+function LibraryDetails({ d, platform }) {
+  const [versions, setVersions] = useState(null);
+  const live = Object.entries(d.published || {});
+  if (typeof d.id !== "number") return null;
+  async function loadVersions() {
+    if (versions) {
+      setVersions(null);
+      return;
+    }
+    const { data, ok } = await apiGet(`/api/drafts/${d.id}/versions`, { cache: "no-store" });
+    setVersions(ok ? data.versions || [] : []);
+  }
+  const reuse = `/create?platform=${platform === "all" ? d.platform || "linkedin" : platform}&lang=${
+    d.content_language || "en"
+  }&brief=${encodeURIComponent(d.brief || "")}`;
+  return (
+    <div className="grid gap-1 text-[0.75rem]">
+      <span className="text-muted">
+        Version {d.version || 1} ·{" "}
+        {d.approval_valid ? "Approved" : d.approved ? "Edited after approval" : "Not approved yet"}
+        {d.content_language ? ` · ${d.content_language === "ar" ? "Arabic" : d.content_language === "both" ? "English and Arabic" : "English"}` : ""}
+      </span>
+      {live.map(([plat, info]) => (
+        <span key={plat}>
+          Live on {LIVE_LABELS[plat] || plat}
+          {info?.url ? (
+            <>
+              {": "}
+              <a href={info.url} target="_blank" rel="noreferrer">
+                open post
+              </a>
+            </>
+          ) : null}
+        </span>
+      ))}
+      {live.length > 0 && <span className="text-muted">Performance: not available yet</span>}
+      {d.brief && (
+        <span className="text-muted line-clamp-2" dir="auto">
+          Brief: {d.brief}
+        </span>
+      )}
+      <span className="flex gap-2 flex-wrap">
+        <button type="button" className="underline text-brand-text" onClick={loadVersions}>
+          {versions ? "Hide history" : "Version history"}
+        </button>
+        {d.brief && (
+          <Link to={reuse} className="underline">
+            Reuse this brief
+          </Link>
+        )}
+      </span>
+      {versions && (
+        <ol className="m-0 pl-4 grid gap-0.5">
+          {versions.length === 0 && <li className="text-muted">No changes recorded yet.</li>}
+          {versions.map((v, i) => (
+            <li key={`${v.version}-${i}`}>
+              v{v.version}: {v.note}{" "}
+              <span className="text-muted">
+                ({v.created_at ? new Date(v.created_at).toLocaleString("en-GB", { timeZone: "Asia/Riyadh", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""} Riyadh time)
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 export default function HistoryPage() {
   useDocumentTitle("Content History");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -561,10 +638,11 @@ export default function HistoryPage() {
                           Created {d.created_label}
                         </p>
                         {d.caption && (
-                          <p className="m-0 text-ink-2 text-[0.8125rem] line-clamp-3 break-words">
+                          <p className="m-0 text-ink-2 text-[0.8125rem] line-clamp-3 break-words" dir="auto">
                             {d.caption}
                           </p>
                         )}
+                        <LibraryDetails d={d} platform={item.platform} />
 
                         <div className="mt-auto pt-2.5 border-t border-line flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap gap-1.5 items-center">

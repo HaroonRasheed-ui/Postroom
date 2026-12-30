@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { getUiLanguage, setUiLanguage } from "../i18n/arabic";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import LogoBadge from "./LogoBadge";
@@ -75,6 +76,7 @@ function GroupLabel({ children, collapsed }) {
 }
 
 export default function Sidebar({ collapsed = false, onToggleCollapse }) {
+  const uiLang = getUiLanguage();
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -235,6 +237,16 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
             <a className="text-side-muted hover:text-white no-underline" href="/privacy">Privacy</a>
           </p>
         )}
+        <div className={`mt-2 px-2 flex gap-1.5 ${collapsed ? "justify-center" : ""}`} data-no-translate>
+          <button type="button" onClick={() => setUiLanguage("en")} aria-pressed={uiLang === "en"}
+            className={`text-[0.6875rem] px-2 py-0.5 rounded-md border ${uiLang === "en" ? "border-white/60 text-white" : "border-white/15 text-side-muted"}`}>
+            English
+          </button>
+          <button type="button" onClick={() => setUiLanguage("ar")} aria-pressed={uiLang === "ar"}
+            className={`text-[0.6875rem] px-2 py-0.5 rounded-md border ${uiLang === "ar" ? "border-white/60 text-white" : "border-white/15 text-side-muted"}`}>
+            العربية
+          </button>
+        </div>
         <div className={`mt-auto pt-3 max-[900px]:order-1 max-[900px]:m-0 max-[900px]:p-0 ${collapsed ? "grid justify-items-center gap-2" : "px-1"}`}>
           <div className={`flex items-center gap-2.5 rounded-[12px] ${collapsed ? "" : "border border-white/[0.07] bg-white/[0.03] p-2"} max-[900px]:border-0 max-[900px]:bg-transparent max-[900px]:p-0`}>
             <span

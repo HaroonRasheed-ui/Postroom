@@ -196,6 +196,11 @@ export default function VideoWorkspace({
   const [voiceStyle, setVoiceStyle] = useState("auto");
   const [subtitles, setSubtitles] = useState("en");
   const [music, setMusic] = useState("auto"); // a track that fits the content (paid ads always have music)
+  // The language is the one choice a new user makes: voiceover and subtitles follow it (they can still change them).
+  useEffect(() => {
+    setSubtitles(language);
+    setVoiceover((v) => (v === "none" ? v : language === "en" ? "en" : "ar"));
+  }, [language]);
 
   const [falModel, setFalModel] = useState(DEFAULT_SCENE_MODEL);
   const [falRes, setFalRes] = useState("768P");
@@ -1558,7 +1563,7 @@ export default function VideoWorkspace({
           : activeJob.generation_mode === "talking_avatar"
           ? "Talking Presenter"
           : activeJob.provider === "free_engine"
-            ? "Realistic Video (real footage)"
+            ? "Realistic Video (stock, your post and AI clips)"
             : activeJob.provider === "stock"
               ? "Realistic Video (old single-clip engine)"
               : "Realistic Video (AI scenes)"
@@ -2003,7 +2008,7 @@ export default function VideoWorkspace({
                 <p className="m-0 mb-2 text-[0.875rem] font-semibold">Footage type</p>
                 <div className="grid gap-2 sm:grid-cols-2" role="radiogroup">
                   {[
-                    { id: "free", title: "Real footage", hint: "Real video picked for your business, or your own clips. Free.", paid: false },
+                    { id: "free", title: "Stock and your clips", hint: "Licensed stock video matched to your business, your post picture or your own clips. Free. Every clip's source is listed with the video.", paid: false },
                     { id: "ai", title: "AI generated scenes", hint: "Every scene created by an AI video model. Uses credits.", paid: true },
                   ].map((o) => (
                     <button
@@ -2371,7 +2376,7 @@ export default function VideoWorkspace({
 
           <div className={STEP_RAIL_CARD}>
             <p className={STEP_TITLE_CLS}>
-              <span className={STEP_NUM_CLS}>4</span>Voice, subtitles and music
+              <span className={STEP_NUM_CLS}>4</span>Language
             </p>
             <div className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-x-4 gap-y-3.5">
               <label>
@@ -2382,6 +2387,15 @@ export default function VideoWorkspace({
                   <option value="both">English and Arabic</option>
                 </select>
               </label>
+            </div>
+            {/* F-30: a new user only picks the language here. Voice, subtitles and music are set automatically
+                from it and stay one click away. */}
+            <details className="group mt-3">
+              <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+                <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
+                Voice, subtitles and music (optional: chosen for you from the language)
+              </summary>
+            <div className="grid grid-cols-2 max-[720px]:grid-cols-1 gap-x-4 gap-y-3.5 mt-3">
               <label>
                 Voiceover
                 <select value={voReady ? voiceover : "none"} onChange={(e) => setVoiceover(e.target.value)}>
@@ -2455,6 +2469,7 @@ export default function VideoWorkspace({
                 </div>
               </details>
             </div>
+            </details>
             <p className={`${HINT_CLS} mt-3 mb-0`}>
               On Auto, the voice follows the presenter's gender, age and personality. Without a
               presenter, it is picked to suit the content, industry and platform.
@@ -2801,6 +2816,19 @@ export default function VideoWorkspace({
               <p className="m-0 mb-3.5 text-[0.8125rem] text-muted whitespace-pre-line">
                 {jobInfoText}
               </p>
+              {(activeJob?.settings?.footage_sources || []).length > 0 && (
+                <details className="mb-3.5 text-[0.8125rem]">
+                  <summary className="cursor-pointer font-semibold">Where each clip comes from</summary>
+                  <ul className="m-0 mt-1.5 pl-4 grid gap-1">
+                    {activeJob.settings.footage_sources.map((f, i) => (
+                      <li key={`${f.scene}-${i}`}>
+                        <strong>{f.scene}</strong>: {f.source}
+                        {f.credit ? ` (${f.credit})` : ""}. <span className="text-muted">{f.licence}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <div className="flex flex-wrap gap-2 items-center">
                 <a href={`${primaryAsset.media_url}?download=1`} className={BTN_PRIMARY}>
                   Download MP4

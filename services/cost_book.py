@@ -183,7 +183,8 @@ def admin_report(days_back_months: int = 0) -> dict[str, Any]:
             cid = int(r["id"])
             sp = spend_this_month(conn, cid)
             charged = conn.execute(
-                "SELECT COALESCE(SUM(CASE WHEN kind = 'charge' THEN -delta ELSE 0 END), 0), "
+                "SELECT COALESCE(SUM(CASE WHEN kind IN ('hold', 'charge') THEN -delta ELSE 0 END), 0) "
+                "- COALESCE(SUM(CASE WHEN kind = 'refund' THEN delta ELSE 0 END), 0), "
                 "COALESCE(SUM(CASE WHEN kind = 'refund' THEN delta ELSE 0 END), 0) FROM credit_ledger "
                 "WHERE company_id = ? AND created_at >= ?", (cid, start)).fetchone() if _has(conn, "credit_ledger") \
                 else (0, 0)

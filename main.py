@@ -807,6 +807,7 @@ _IMAGE_POST_PLATFORM_RULES: dict[str, str] = {
 class StudioApprovePayload(BaseModel):
     draft_id: int
     caption: str
+    confirm_account: bool = False  # the person confirmed a connected account that looks like another business
 
 
 class StudioDraftIdPayload(BaseModel):
@@ -1294,8 +1295,10 @@ def _build_history_data(company: dict, *, days: int = 30) -> dict:
     for d in raw_drafts:
         has_img = _draft_has_image(d)
         img_url = f"/media/{d['id']}" if has_img else None
-        if d.get("linkedin_post_id"):
+        if d.get("linkedin_post_id") or d.get("published"):
             img_status = "Published"
+        elif d.get("approved") and not d.get("approval_valid", True):
+            img_status = "Edited after approval"
         else:
             raw_status = str(d.get("image_status") or "").upper()
             img_status = _IMAGE_STATUS_LABELS.get(raw_status, raw_status.replace("_", " ").capitalize() or "Ready")
@@ -2110,6 +2113,11 @@ def dashboard_page() -> Response:
 
 @app.get("/history")
 def history_page() -> Response:
+    return _spa_response()
+
+
+@app.get("/calendar")
+def calendar_page() -> Response:
     return _spa_response()
 
 
@@ -3082,6 +3090,18 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
         what = plan.get("brief_business") or "a different business"
         notes.append(f"This brief looks like {what}, but this workspace is {company.get('company_name')}. "
                      "Switch workspace or edit the brief if that is not intended.")
+    # F-23: numbers or claims (credentials, guarantees, results, events) that nothing the business gave supports.
+    try:
+        offers_all, approved_facts = db.company_offers(db.get_company(int(company["id"])) or company)
+        sources = " ".join([fact_brief or brief, brief, json.dumps(offers_all, ensure_ascii=False),
+                            " ".join(approved_facts)] + [str(company.get(k) or "") for k in (
+                                "company_name", "what_they_do", "audience", "offer", "proof", "voice", "website")])
+        claims = post_facts.unsupported_claims(caption, sources, platform=platform)
+        if claims:
+            notes.append("Check before approving, not in your brief or approved facts: " + "; ".join(claims)
+                         + ". Remove it or add it to Settings › Services, offers and approved facts.")
+    except Exception:  # noqa: BLE001
+        logger.debug("Claim check skipped", exc_info=True)
     return caption, plan, edited, facts, missing, notes
 
 
@@ -3098,7 +3118,6 @@ def _do_studio_generate(
     platform: str = "linkedin",
 ) -> tuple[bool, int, str, dict | None]:
     from services.entitlements import check_generation_entitlement
-    from services.usage_tracker import record_usage
     from video_engine.caption_extractor import extract_explicit_caption
     from video_engine.logo_system import company_logo_path, composite_logo_on_image_bytes
 
@@ -3280,7 +3299,7 @@ def _do_studio_approve(company: dict, draft_id: int, caption: str) -> tuple[bool
     if draft.get("linkedin_post_id"):
         return False, "This post is already on LinkedIn.", draft
     db.update_draft(draft["id"], company["id"], caption=clean[:3000], approved=1)
-    return True, "Approved. Post it to LinkedIn when you are ready.", db.get_draft(draft["id"], company["id"])
+    return True, "Approved. Publish it now or schedule it for later.", db.get_draft(draft["id"], company["id"])
 
 
 @app.post("/studio/approve")
@@ -3306,10 +3325,57 @@ def api_studio_approve(request: Request, payload: StudioApprovePayload):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
+    # D-07: a connected Page that looks like another business blocks approval until the person confirms it.
+    if not payload.confirm_account:
+        mismatch = _account_mismatch_for_draft(company, payload.draft_id)
+        if mismatch:
+            return JSONResponse({"ok": False, "code": "account_mismatch", "message": mismatch}, status_code=409)
     ok, msg, draft = _do_studio_approve(company, payload.draft_id, payload.caption)
     if not ok:
         return JSONResponse({"ok": False, "message": msg}, status_code=400)
     return {"ok": True, "message": msg, "draft": draft, "has_image": _draft_has_image(draft)}
+
+
+def _account_mismatch_for_draft(company: dict, draft_id: int) -> str:
+    """Message when this post's channel is connected to a Page whose name does not match the business."""
+    draft = db.get_draft(draft_id, int(company["id"]))
+    key = {"facebook_page": "facebook_page", "instagram_reels": "instagram_reels",
+           "linkedin_organization": "linkedin_organization"}.get(str((draft or {}).get("platform") or ""))
+    if not key:
+        return ""
+    try:
+        from services import channel_readiness
+
+        ch = next((c for c in channel_readiness.for_company(int(company["id"])) if c["platform"] == key), None)
+    except Exception:  # noqa: BLE001
+        return ""
+    if ch and ch.get("connected") and ch.get("account_matches") is False:
+        return (f"The connected {ch['label']} is \"{ch['account_name']}\", which does not look like "
+                f"{company.get('company_name')}. Connect the right account, or confirm this is correct.")
+    return ""
+
+
+@app.get("/api/drafts/{draft_id}/siblings")
+def api_draft_siblings(request: Request, draft_id: int):
+    """D-04: the other channel versions written from the same brief, to compare side by side."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    draft = db.get_draft(draft_id, int(company["id"]))
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    brief = " ".join(str(draft.get("brief") or "").split())
+    if not brief:
+        return {"ok": True, "versions": []}
+    out = []
+    for d in db.list_drafts(int(company["id"]), limit=60):
+        if " ".join(str(d.get("brief") or "").split()) != brief:
+            continue
+        out.append({"id": d["id"], "platform": d.get("platform") or "linkedin", "caption": d.get("caption") or "",
+                    "language": d.get("content_language") or "", "approved": bool(d.get("approval_valid")),
+                    "facts": d.get("facts") or [], "has_image": _draft_has_image(d),
+                    "published": d.get("published") or {}, "is_current": int(d["id"]) == int(draft_id)})
+    return {"ok": True, "versions": out[:8]}
 
 
 def _do_studio_revise(company: dict, draft_id: int) -> tuple[bool, str, dict | None]:
@@ -3430,6 +3496,10 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
     live_url = f"https://www.linkedin.com/feed/update/{post_id}/" if post_id else ""
     await run_in_threadpool(db.record_draft_published, draft["id"], company["id"], "linkedin_personal",
                             url=live_url, post_id=post_id)
+    # Recorded like every other channel, so counts and the library agree (F-24).
+    await run_in_threadpool(lambda: social_service._record_publication_safe(
+        int(company["id"]), platform="linkedin_personal", status="published", draft_id=int(draft["id"]),
+        caption=caption[:3000], external_post_id=post_id, external_url=live_url))
     from video_engine.brand_learning import forget as _forget_style
 
     _forget_style(company["id"])  # the next post or video learns from this approved one
@@ -3988,12 +4058,12 @@ def media(request: Request, draft_id: int, download: bool = False):
         local_p = storage.local_path(key)
         if local_p is not None:
             if download:
-                return FileResponse(local_p, media_type="image/png", filename=f"postroom-draft-{draft_id}.png")
+                return FileResponse(local_p, media_type="image/png", filename=f"taslim-post-{draft_id}.png")
             return FileResponse(local_p, media_type="image/png")
         blob = storage.get_bytes(key)
         if blob is not None:
             headers = (
-                {"Content-Disposition": f'attachment; filename="postroom-draft-{draft_id}.png"'}
+                {"Content-Disposition": f'attachment; filename="taslim-post-{draft_id}.png"'}
                 if download
                 else {}
             )
@@ -4003,7 +4073,7 @@ def media(request: Request, draft_id: int, download: bool = False):
     if not path or not path.is_file():
         return RedirectResponse(_back_to(request), status_code=303)
     if download:
-        return FileResponse(path, media_type="image/png", filename=f"postroom-draft-{draft_id}.png")
+        return FileResponse(path, media_type="image/png", filename=f"taslim-post-{draft_id}.png")
     return FileResponse(path, media_type="image/png")
 
 
@@ -4077,6 +4147,7 @@ def api_profile_save(request: Request, payload: ProfilePayload):
         profile_data["company_name"] = company.get("company_name") or profile_data.get("company_name")
     db.update_company(company["id"], **profile_data)
     updated = db.get_company(company["id"])
+    _sync_brand_kit_from_profile(updated)
     return {
         "ok": True,
         "message": "Profile saved.",
@@ -4430,6 +4501,29 @@ def api_accounts_get(request: Request):
         "is_admin": bool(company.get("is_admin")),
         "flash": _pop_flash(request),
     }
+
+
+def _sync_brand_kit_from_profile(company: dict | None) -> None:
+    """F-33: one brand record. Colours and website are entered once, on the profile; the brand kit used for
+    logos, end cards and captions follows them."""
+    if not company:
+        return
+    try:
+        kit = db.get_brand_kit(int(company["id"])) or {}
+        raw = str(company.get("brand_colors") or "")
+        colours = [c.strip() for c in raw.replace(";", ",").split(",") if c.strip()]
+        db.upsert_brand_kit(
+            int(company["id"]),
+            display_name=str(kit.get("display_name") or company.get("company_name") or ""),
+            primary_colour=colours[0] if colours else str(kit.get("primary_colour") or ""),
+            secondary_colour=colours[1] if len(colours) > 1 else str(kit.get("secondary_colour") or ""),
+            website=str(company.get("website") or kit.get("website") or ""),
+            email=str(kit.get("email") or ""),
+            phone=str(kit.get("phone") or ""),
+            cta_text=str(kit.get("cta_text") or ""),
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Brand kit sync skipped", exc_info=True)
 
 
 @app.get("/api/channels/readiness")

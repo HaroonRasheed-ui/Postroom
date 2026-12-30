@@ -1204,6 +1204,49 @@ class VideoWorker:
                 retryable=False,
             )
 
+    @staticmethod
+    def _record_footage_sources(job_id: int, work: Any) -> None:
+        """B-18 / F-35: save where every clip came from and under which licence, so the video can prove it."""
+        import json
+        licences = {
+            "pexels": ("Stock video (Pexels)", "Pexels License: free for commercial use, no attribution required"),
+            "pixabay": ("Stock video (Pixabay)", "Pixabay Content License: free for commercial use"),
+            "post": ("Your image post", "Made for you by Taslim; yours to use"),
+            "mine": ("Your own footage", "Uploaded by you; you confirmed you hold the rights"),
+            "client": ("Your own footage", "Uploaded by you; you confirmed you hold the rights"),
+            "library": ("Taslim picture library", "Licensed to Taslim for client videos"),
+            "ai": ("AI generated for this video", "Generated for you; no third-party rights"),
+            "fal": ("AI generated for this video", "Generated for you; no third-party rights"),
+            "motion": ("AI motion from your post picture", "Generated for you from your own picture"),
+        }
+        rows: list[dict[str, Any]] = []
+        try:
+            for vis in sorted(work.rglob("visuals.json")):
+                data = json.loads(vis.read_text(encoding="utf-8"))
+                for key, item in sorted(data.items()):
+                    if not isinstance(item, dict):
+                        continue
+                    src = str(item.get("source") or "").lower()
+                    base = next((k for k in licences if k in src), "")
+                    label, lic = licences.get(base, (src.title() or "Unknown", "Check before publishing"))
+                    if "motion" in str(item.get("path") or ""):
+                        label, lic = licences["motion"]
+                    rows.append({"scene": key, "source": label, "licence": lic,
+                                 "credit": str(item.get("credit") or ""), "kind": str(item.get("kind") or "")})
+        except Exception:  # noqa: BLE001
+            logger.debug("Footage sources not recorded for job %s", job_id, exc_info=True)
+        if not rows:
+            return
+        try:
+            with db.session() as conn:
+                row = conn.execute("SELECT settings_json FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+                settings = json.loads((row[0] if row else None) or "{}")
+                settings["footage_sources"] = rows[:40]
+                conn.execute("UPDATE video_jobs SET settings_json = ? WHERE id = ?",
+                             (json.dumps(settings, ensure_ascii=False), job_id))
+        except Exception:  # noqa: BLE001
+            logger.debug("Footage sources not saved for job %s", job_id, exc_info=True)
+
     def _process_free_engine_job(self, job: dict[str, Any]) -> str:
         """$0 video from the free engine (``video_engine``): realistic footage, or a talking 2D / 3D character.
 
@@ -1384,6 +1427,7 @@ class VideoWorker:
                     content_type="text/plain; charset=utf-8", size_bytes=len(srt),
                     sha256=hashlib.sha256(srt).hexdigest(),
                 )
+            self._record_footage_sources(job_id, job_dir / "free_work")
             # Free engine: keep any motion-clip spend already recorded on the job; otherwise it cost nothing.
             with db.session() as conn:
                 conn.execute("UPDATE video_jobs SET actual_cost_usd = 0 WHERE id = ? AND actual_cost_usd IS NULL",

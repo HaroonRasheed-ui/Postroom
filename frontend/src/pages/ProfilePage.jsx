@@ -462,9 +462,9 @@ export default function ProfilePage() {
                 const brandUrl = editingOther ? `/api/admin/companies/${selectedCompanyId}/brand` : "/api/brand";
                 const { resp, data, ok } = await apiPut(brandUrl, {
                   display_name: brandKit.display_name,
-                  primary_colour: brandKit.primary_colour,
-                  secondary_colour: brandKit.secondary_colour,
-                  website: brandKit.website,
+                  primary_colour: (form.brand_colors || "").split(",")[0]?.trim() || brandKit.primary_colour,
+                  secondary_colour: (form.brand_colors || "").split(",")[1]?.trim() || brandKit.secondary_colour,
+                  website: form.website || brandKit.website,
                   email: brandKit.email,
                   phone: brandKit.phone,
                   cta_text: brandKit.cta_text,
@@ -562,27 +562,11 @@ export default function ProfilePage() {
                       onChange={(e) => setBrandKit((p) => ({ ...p, cta_text: e.target.value }))}
                     />
                   </label>
-                  <label>
-                    Primary Colour
-                    <input
-                      value={brandKit.primary_colour}
-                      onChange={(e) => setBrandKit((p) => ({ ...p, primary_colour: e.target.value }))}
-                    />
-                  </label>
-                  <label>
-                    Secondary Colour
-                    <input
-                      value={brandKit.secondary_colour}
-                      onChange={(e) => setBrandKit((p) => ({ ...p, secondary_colour: e.target.value }))}
-                    />
-                  </label>
-                  <label>
-                    Website
-                    <input
-                      value={brandKit.website}
-                      onChange={(e) => setBrandKit((p) => ({ ...p, website: e.target.value }))}
-                    />
-                  </label>
+                  <p className={`${HINT_CLS} col-span-full m-0`}>
+                    Colours and website are entered once, in your profile above, and used everywhere (logo, end
+                    cards, captions). Current: {form.brand_colors || "no colours yet"}
+                    {form.website ? ` · ${form.website}` : ""}.
+                  </p>
                   <label>
                     Contact Email / Phone
                     <input

@@ -418,9 +418,25 @@ def build_ai_video_plan(
     final_aspect = aspect_ratio or trend["recommended_aspect_ratio"]
 
     clean_prompt = (prompt or brand.industry or brand.official_name).strip()
-    hook = _on_screen_hook(prompt, company, brand)
-    offer = str((company or {}).get("offer") or brand.industry or "Advisory Services")[:110]
-    proof = str((company or {}).get("proof") or brand.positioning or "Trusted Corporate Partner")[:110]
+
+    def _clip(text: str, limit: int) -> str:
+        """Whole words only: the plan never shows text cut mid-word (F-10)."""
+        t = " ".join(str(text or "").split())
+        if len(t) <= limit:
+            return t
+        cut = t[:limit].rsplit(" ", 1)[0].rstrip(",;:-")
+        return f"{cut}…"
+
+    # F-10: the scene plan follows the brief (in its own language), not long profile text.
+    import re as _re
+
+    parts = [x.strip() for x in _re.split(r"(?<=[.!?؟])\s+|\n+|;\s*|؛\s*", prompt or "") if x.strip()]
+    hook = _clip(parts[0], 75) if parts else _on_screen_hook(prompt, company, brand)
+    offer = _clip(parts[1] if len(parts) > 1 else str((company or {}).get("offer") or brand.industry or ""), 75)
+    proof = _clip(parts[2] if len(parts) > 2 else str((company or {}).get("proof") or brand.positioning or ""), 75)
+    if language == "ar" and not any("\u0600" <= ch <= "\u06ff" for ch in f"{offer}{proof}"):
+        offer = offer and "العرض الرئيسي (يُكتب بالعربية في الفيديو)"
+        proof = proof and "سبب الثقة (يُكتب بالعربية في الفيديو)"
 
     scene_count = 2 if final_duration <= 7 else (3 if final_duration <= 24 else 4)
     per_scene = round(final_duration / scene_count, 2)
@@ -444,7 +460,7 @@ def build_ai_video_plan(
             "description": f"{title}: {text}",
             "visual_instructions": visual,
             "narration": text,
-            "on_screen_text": text[:75],
+            "on_screen_text": _clip(text, 75),
             "transition": "fade",
         })
 

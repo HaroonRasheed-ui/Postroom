@@ -1133,7 +1133,9 @@ def admin_platform_content(admin: dict[str, Any] = Depends(require_super_admin))
             ).fetchall()
         ]
     all_pubs = sorted(pubs + vpubs, key=lambda x: str(x.get("created_at") or ""), reverse=True)[:250]
-    published_count = sum(1 for p in all_pubs if str(p.get("status") or "").upper() in ("PUBLISHED", "PUBLISHED_MANUALLY"))
+    from services.counts import published_count as _published_count
+
+    published_count = _published_count()  # one definition for every screen (F-24)
     failed_count = sum(1 for p in all_pubs if str(p.get("status") or "").upper() == "FAILED")
     return {
         "ok": True,

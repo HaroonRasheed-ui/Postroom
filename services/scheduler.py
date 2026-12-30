@@ -138,6 +138,10 @@ def get(company_id: int, schedule_id: int) -> dict[str, Any] | None:
     with db.session() as conn:
         r = conn.execute("SELECT * FROM scheduled_posts WHERE id = ? AND company_id = ?",
                          (int(schedule_id), int(company_id))).fetchone()
+    if r is None:
+        from services.separation import note_miss
+
+        note_miss("scheduled_post", schedule_id, company_id)
     return _row(r) if r else None
 
 

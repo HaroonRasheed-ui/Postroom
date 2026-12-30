@@ -417,7 +417,8 @@ def admin_client_overview(company_id: int, admin: dict[str, Any] = Depends(requi
                 "WHERE company_id = ? ORDER BY id DESC", (company_id,)).fetchall()][:30]
         except Exception:  # noqa: BLE001
             pubs = []
-    published = [d for d in drafts if d.get("linkedin_post_id")]
+    from services.counts import published_count as _published_count
+
     access = gov.data_access_state(company_id)
     confidential: dict[str, Any] | None = None
     if _is_super(admin) and access.get("granted"):
@@ -437,7 +438,7 @@ def admin_client_overview(company_id: int, admin: dict[str, Any] = Depends(requi
         "ok": True,
         "profile": profile,
         "license": gov.license_summary(company_id),
-        "stats": {"posts": len(drafts), "published_posts": len(published), "videos": len(videos),
+        "stats": {"posts": len(drafts), "published_posts": _published_count(company_id), "videos": len(videos),
                   "completed_videos": sum(1 for v in videos if v.get("status") == "completed"),
                   "publications": len(pubs), "ai_spend_usd": round(spend, 2)},
         "drafts": drafts,

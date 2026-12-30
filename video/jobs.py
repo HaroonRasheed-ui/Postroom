@@ -251,6 +251,10 @@ def get_job_for_company(
         params.append(int(created_by))
     with db.session() as conn:
         row = conn.execute(sql, params).fetchone()
+    if row is None and created_by is None:
+        from services.separation import note_miss
+
+        note_miss("video_job", job_id, company_id)
     return _row_to_job(row)
 
 

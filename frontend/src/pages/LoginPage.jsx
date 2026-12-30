@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { setUiLanguage } from "../i18n/arabic";
 import { Link, useNavigate } from "react-router-dom";
 import { apiError, apiPost } from "../api/client";
 import AuthBrand, { AuthPoint } from "../components/AuthBrand";
@@ -509,6 +510,10 @@ export default function LoginPage() {
           <p className="text-muted mt-3 mb-0 text-[0.8125rem]">
             <a href="/help">Help</a> · <a href="/support">Support</a> · <a href="/terms">Terms</a> ·{" "}
             <a href="/privacy">Privacy</a>
+          </p>
+          <p className="text-muted mt-2 mb-0 text-[0.8125rem]" data-no-translate>
+            <button type="button" className="underline" onClick={() => setUiLanguage("en")}>English</button> ·{" "}
+            <button type="button" className="underline" onClick={() => setUiLanguage("ar")}>العربية</button>
           </p>
         </div>
       </section>
