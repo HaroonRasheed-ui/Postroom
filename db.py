@@ -839,6 +839,28 @@ def claim_draft_publish_lock(draft_id: int, company_id: int, *, minutes: int = 5
         return True
 
 
+def profile_extra(company: dict[str, Any] | None) -> dict[str, Any]:
+    """D-01 extras: business_type, languages (list), objective, blocked_wording (list)."""
+    try:
+        data = json.loads((company or {}).get("profile_extra_json") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "business_type": str(data.get("business_type") or ""),
+        "languages": [str(x) for x in data.get("languages") or [] if str(x) in ("en", "ar")],
+        "objective": str(data.get("objective") or ""),
+        "blocked_wording": [str(x) for x in data.get("blocked_wording") or [] if str(x).strip()],
+    }
+
+
+def set_profile_extra(company_id: int, extra: dict[str, Any]) -> None:
+    with session() as conn:
+        conn.execute("UPDATE companies SET profile_extra_json = ? WHERE id = ?",
+                     (json.dumps(extra, ensure_ascii=False), int(company_id)))
+
+
 def set_draft_overlay(draft_id: int, company_id: int, *, base_image_key: str, overlay: dict[str, Any] | None) -> None:
     with session() as conn:
         conn.execute("UPDATE drafts SET base_image_key = ?, overlay_json = ? WHERE id = ? AND company_id = ?",

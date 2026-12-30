@@ -60,7 +60,7 @@ def offline_script(brief: str, company: dict[str, Any] | None, language: str = "
     c = company or {}
     name = str(c.get("company_name") or "").strip()
     topic = _BRIEF_LEAD.sub("", " ".join((brief or "").split())).strip().rstrip(".!?")
-    topic = re.split(r"(?<=[.!?])\s+", topic)[0][:160] if topic else ""
+    topic = re.split(r"(?<=[.!?])\s+", topic)[0][:160].rstrip(".!?؟ ") if topic else ""
     if language == "ar":
         parts = [f"هل تحتاج إلى مساعدة في {topic}؟" if topic else "", f"{name} هنا لمساعدتك." if name else "",
                  str(c.get("what_they_do") or "").strip(), str(c.get("offer") or "").strip(),

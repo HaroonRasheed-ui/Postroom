@@ -129,9 +129,32 @@ def _profile_block(company: dict[str, Any]) -> str:
         f"Voice: {company['voice']}\n"
         f"Brand colors: {company['brand_colors']}\n"
         f"Website: {company.get('website') or 'n/a'}"
+        + _extra_lines(company)
         + _offer_lines(company)
         + _business_lines(company)
     )
+
+
+def _extra_lines(company: dict[str, Any]) -> str:
+    """D-01: business type, objective, languages and wording the business never wants used."""
+    try:
+        import db
+
+        x = db.profile_extra(company)
+    except Exception:  # noqa: BLE001
+        return ""
+    out = ""
+    if x["business_type"]:
+        out += f"\nBusiness type: {x['business_type']}"
+    if x["objective"]:
+        out += f"\nMarketing objective: {x['objective']}"
+    if x["languages"]:
+        names = {"en": "English", "ar": "Arabic"}
+        out += "\nPosts are published in: " + ", ".join(names[c] for c in x["languages"])
+    if x["blocked_wording"]:
+        out += ("\nNEVER use these words or phrases (the business has blocked them): "
+                + "; ".join(x["blocked_wording"]))
+    return out
 
 
 def _offer_lines(company: dict[str, Any]) -> str:
@@ -321,6 +344,7 @@ def edit_caption(
     language: str = "en",
     facts: list[str] | None = None,
     missing: list[str] | None = None,
+    remove: list[str] | None = None,
 ) -> dict[str, str]:
     from services.post_facts import facts_block, language_rule
 
@@ -328,6 +352,9 @@ def edit_caption(
     fix = ""
     if missing:
         fix = ("The post LOST these facts; put every one back, naturally: " + "; ".join(missing) + ". ")
+    if remove:
+        fix += ("REMOVE these statements or words completely, they are not supported or are blocked by the "
+                "business; rewrite the sentence around them without them: " + "; ".join(remove) + ". ")
     system = (
         f"You polish one {pname} post. Return only JSON with keys caption, alt_text, image_brief. "
         f"caption keeps the same idea and this {pname} format: {pformat}. Make the first line sharper and every "

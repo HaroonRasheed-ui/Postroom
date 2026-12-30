@@ -212,3 +212,9 @@ def unsupported_claims(caption: str, sources: str, *, platform: str = "") -> lis
         if f not in seen:
             seen.append(f)
     return seen[:8]
+
+
+def blocked_hits(caption: str, blocked: list[str]) -> list[str]:
+    """Blocked words or phrases (from the profile) that appear in the caption, case-insensitive."""
+    low = (caption or "").lower()
+    return [w for w in blocked or [] if w.strip() and w.strip().lower() in low]

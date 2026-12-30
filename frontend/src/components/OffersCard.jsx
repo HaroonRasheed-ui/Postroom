@@ -71,6 +71,11 @@ export default function OffersCard({ onMessage }) {
                   </label>
                 ))}
               </div>
+              {o.name && !String(o.price || "").trim() && (
+                <p className="m-0 text-[0.8125rem] text-warn">
+                  No price: posts and videos will not state one for this service until you add it (write Free if it is free).
+                </p>
+              )}
               <div>
                 <button
                   type="button"

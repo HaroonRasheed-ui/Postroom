@@ -28,6 +28,44 @@ const CARD_HEAD_CLS =
 const AVATAR_CLS =
   "w-10 h-10 rounded-full grid place-items-center shrink-0 bg-brand text-brand-ink font-display font-semibold shadow-[0_0_0_2px_var(--surface),0_0_0_4px_var(--accent)]";
 
+/** D-07: what is being approved: the facts this version keeps and where it will go. */
+function ReviewFacts({ draft, missing, notNeeded, setNotNeeded, destination }) {
+  const facts = (draft?.facts || []).map((f) => (typeof f === "string" ? { fact: f, kept: true } : f));
+  const lost = new Set((missing || []).map((m) => m.toLowerCase()));
+  return (
+    <div className="mb-3 p-3 rounded-[10px] border border-line bg-sunken/40 text-[0.8125rem] grid gap-1.5">
+      <p className="m-0">
+        <strong>Goes to:</strong> {destination}
+      </p>
+      {facts.length > 0 && (
+        <>
+          <p className="m-0 font-semibold">Facts in this version</p>
+          <ul className="m-0 pl-0 list-none grid gap-1">
+            {facts.map((f) => {
+              const isLost = lost.has(String(f.fact).toLowerCase()) || (!lost.size && f.kept === false && !f.not_needed);
+              const skip = notNeeded.includes(f.fact) || f.not_needed;
+              return (
+                <li key={f.fact} className={skip ? "text-muted" : isLost ? "text-danger" : "text-accent-text"} dir="auto">
+                  {skip ? "–" : isLost ? "!" : "✓"} {f.fact}
+                  {isLost && !f.not_needed && (
+                    <label className="inline-flex items-center gap-1 ml-2 m-0 font-normal text-muted">
+                      <input type="checkbox" className="!w-auto !min-h-0" checked={notNeeded.includes(f.fact)}
+                        onChange={(e) =>
+                          setNotNeeded(e.target.checked ? [...notNeeded, f.fact] : notNeeded.filter((x) => x !== f.fact))
+                        } />
+                      Not needed here
+                    </label>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function LinkedInImageWorkspace({
   company,
   initialDraft,
@@ -117,6 +155,7 @@ export default function LinkedInImageWorkspace({
   const anyBusy = generating || approving || publishing || revising || regenerating;
 
   const [priceConflict, setPriceConflict] = useState(null);
+  const [alsoFor, setAlsoFor] = useState([]);
 
   async function handleGenerate(e, priceChoice = "") {
     e?.preventDefault?.();
@@ -151,6 +190,27 @@ export default function LinkedInImageWorkspace({
       setCaptionText(data.draft?.caption || "");
       setImageTick((t) => t + 1);
       setBanner({ message: data.message, kind: "ok" });
+      // D-03: the same brief, written for the other channels chosen, shown side by side below.
+      const done = [];
+      for (const ch of alsoFor.filter((c) => c !== platformKey)) {
+        const label = OTHER_CHANNELS.find((c) => c.key === ch)?.label || ch;
+        setBanner({ message: `${data.message} Making the ${label} version…`, kind: "ok" });
+        const r = await apiPost("/api/studio/generate", {
+          provider: "openai",
+          model_openai: openaiModels?.[0] || "",
+          visual_style: "auto",
+          brief,
+          content_language: contentLanguage,
+          image_format: imageFormat,
+          platform: ch,
+          price_choice: priceChoice || "brief",
+        });
+        done.push(`${label}: ${r.ok ? "ready" : apiError(r.resp, r.data, "failed")}`);
+      }
+      if (done.length) {
+        setImageTick((t) => t + 1);
+        setBanner({ message: `Versions from this brief: ${done.join(" · ")}. Compare them below.`, kind: "ok" });
+      }
     } catch {
       setBanner({
         message: "Can't reach the server. Check your connection and try again.",
@@ -162,23 +222,36 @@ export default function LinkedInImageWorkspace({
   }
 
   const [accountWarning, setAccountWarning] = useState("");
+  const [accountConfirmed, setAccountConfirmed] = useState(false);
+  const [missingFacts, setMissingFacts] = useState([]);
+  const [notNeeded, setNotNeeded] = useState([]);
+  const [comment, setComment] = useState("");
 
   async function handleApprove(e, confirmAccount = false) {
     e?.preventDefault?.();
     if (anyBusy || !draft) return;
     setBanner(null);
     setApproving(true);
+    const confirmed = confirmAccount || accountConfirmed;
+    if (confirmAccount) setAccountConfirmed(true);
     try {
       const { resp, data, ok } = await apiPost("/api/studio/approve", {
         draft_id: draft.id,
         caption: captionText,
-        confirm_account: confirmAccount,
+        confirm_account: confirmed,
+        not_needed: notNeeded,
       });
       if (data?.code === "account_mismatch") {
         setAccountWarning(data.message);
         return;
       }
       setAccountWarning("");
+      if (data?.code === "missing_facts") {
+        setMissingFacts(data.missing || []);
+        setBanner({ message: data.message, kind: "error" });
+        return;
+      }
+      setMissingFacts([]);
       if (!ok) {
         setBanner({ message: apiError(resp, data, "Could not approve caption."), kind: "error" });
         return;
@@ -360,6 +433,21 @@ export default function LinkedInImageWorkspace({
                   ))}
                 </select>
               </label>
+              <fieldset className="col-span-full m-0 p-0 border-0">
+                <legend className="text-[0.875rem] font-semibold mb-1">Also make versions for</legend>
+                <div className="flex flex-wrap gap-4">
+                  {OTHER_CHANNELS.filter((c) => c.key !== platformKey).map((c) => (
+                    <label key={c.key} className="inline-flex items-center gap-2 m-0 font-normal">
+                      <input type="checkbox" className="!w-auto !min-h-0" checked={alsoFor.includes(c.key)}
+                        onChange={(e) =>
+                          setAlsoFor(e.target.checked ? [...alsoFor, c.key] : alsoFor.filter((x) => x !== c.key))
+                        } />
+                      {c.label}
+                    </label>
+                  ))}
+                </div>
+                <p className={`${HINT_CLS} m-0 mt-1`}>One brief, a version for each channel with the same facts.</p>
+              </fieldset>
               <label className="col-span-full" hidden={!isLinkedIn}>
                 Publish to
                 <select name="linkedin_destination" defaultValue="personal">
@@ -518,6 +606,24 @@ export default function LinkedInImageWorkspace({
               </div>
             ) : !(draft.approval_valid ?? draft.approved) ? (
               <form onSubmit={handleApprove} className="py-4 px-[1.125rem]">
+                <details className="mb-3 text-[0.8125rem]">
+                  <summary className="cursor-pointer font-semibold">Request changes instead</summary>
+                  <div className="grid gap-2 mt-2">
+                    <textarea dir="auto" rows={2} maxLength={500} placeholder="What should change?" value={comment}
+                      onChange={(e) => setComment(e.target.value)} />
+                    <button type="button" className={`${BTN_GHOST} justify-self-start`} disabled={anyBusy || !comment.trim()}
+                      onClick={async () => {
+                        const { resp, data, ok } = await apiPost("/api/studio/request-changes", { draft_id: draft.id, comment });
+                        if (ok) {
+                          setDraft(data.draft || draft);
+                          setComment("");
+                        }
+                        setBanner({ message: ok ? data.message : apiError(resp, data, "Could not send the request."), kind: ok ? "ok" : "error" });
+                      }}>
+                      Request changes
+                    </button>
+                  </div>
+                </details>
                 <label className="mt-1">
                   Caption
                   <textarea dir="auto"
@@ -529,6 +635,13 @@ export default function LinkedInImageWorkspace({
                     onChange={(e) => setCaptionText(e.target.value)}
                   />
                 </label>
+                <ReviewFacts
+                  draft={draft}
+                  missing={missingFacts}
+                  notNeeded={notNeeded}
+                  setNotNeeded={setNotNeeded}
+                  destination={`${platformName}${postingAs ? ` · ${postingAs}` : ""}`}
+                />
                 {accountWarning && (
                   <div className="mb-2 p-2.5 rounded-[10px] border border-danger bg-danger-soft text-[0.8125rem] grid gap-1.5" role="alert">
                     <span className="text-danger">{accountWarning}</span>
@@ -556,6 +669,9 @@ export default function LinkedInImageWorkspace({
                       "Approve caption"
                     )}
                   </button>
+                  {missingFacts.length > 0 && notNeeded.length > 0 && (
+                    <span className="text-[0.8125rem] text-muted">Approve again to apply your choices.</span>
+                  )}
                   {hasImage && (
                     <a href={`/media/${draft.id}?download=1`} className={BTN_GHOST}>
                       Download image

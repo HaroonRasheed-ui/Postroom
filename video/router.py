@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -148,6 +149,19 @@ class CreateVideoJobPayload(BaseModel):
     target_platform: str = "facebook_page"
     auto_compose: bool = False
     duration_mode: str = "manual"  # "manual" | "auto"
+    # D-06: the storyboard the client approved (plan_json from /storyboard plus their edited scenes).
+    storyboard: dict[str, Any] | None = None
+
+
+class StoryboardPayload(BaseModel):
+    prompt: str = Field(default="", max_length=10000)
+    duration: int = Field(default=20, ge=5, le=60)
+    voiceover_language: str = "en"
+    video_mode: str = "realistic"
+    generation_mode: str = "text_to_video"
+    animation_style: str = ""
+    footage_source: str = "auto"
+    source_draft_id: int | None = None
 
 
 class PlanVideoPayload(BaseModel):
@@ -1015,8 +1029,18 @@ def run_job_qa_endpoint(request: Request, job_id: int):
     planned = settings.get("planned_scenes") or settings.get("scene_count")
     expected_scenes = len(parsed.scenes) if parsed else int(planned or rendered_scenes)
     expected_vo = " ".join(s.voiceover for s in parsed.scenes) if parsed else ""
+    board = str(settings.get("storyboard_plan") or "")
+    if board:  # D-06: compare with the approved storyboard (scenes, words and length within 0.5 s)
+        try:
+            beats = json.loads(board).get("beats") or []
+            expected_scenes = len(beats) or expected_scenes
+            expected_vo = " ".join(str(b.get("say") or "") for b in beats)
+            target_dur = float(settings.get("storyboard_seconds") or target_dur)
+        except (ValueError, TypeError):
+            pass
     actual_vo = str(settings.get("voiceover_transcript") or expected_vo)
     qa = run_video_qa(
+        duration_tolerance=0.5 if board else 1.0,
         target_duration=target_dur,
         actual_duration=actual_dur,
         expected_scenes=expected_scenes,
@@ -1287,6 +1311,18 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         "requested_style": body.generation_mode if body.generation_mode == "talking_avatar" else body.video_mode,
         "footage_source": _resolve_footage_source(company_id, body.footage_source) if style == "realistic" else "stock",
     }
+    if body.source_draft_id:
+        settings["source_draft_id"] = int(body.source_draft_id)
+    if body.storyboard and body.storyboard.get("plan_json"):
+        # D-06: render exactly the story the client approved.
+        from video import storyboard as sb
+
+        try:
+            approved = sb.apply_edits(str(body.storyboard["plan_json"]), list(body.storyboard.get("scenes") or []))
+        except (ValueError, KeyError, TypeError) as exc:
+            return JSONResponse({"ok": False, "message": f"The storyboard could not be used: {exc}"}, status_code=400)
+        settings["storyboard_plan"] = approved
+        settings["storyboard_seconds"] = dur
     try:
         job, estimate, created = jobs.create_video_job(
             company_id=company_id,
@@ -1331,6 +1367,73 @@ def _dispatch_video_job_to_arq(video_job_id: int, company_id: int) -> bool:
             return asyncio.run(enqueue_video_generation_job(video_job_id, company_id))
     except Exception:
         return False
+
+
+@router.post("/storyboard")
+def video_storyboard(request: Request, body: StoryboardPayload):
+    """D-06: the scenes, words, timing, footage source and cost of a free video, before anything is rendered or
+    charged. The client edits and approves it; the render then follows it exactly."""
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    from video import storyboard as sb
+    from video_engine.post_link import find_linked_post
+
+    company = db.get_company(company_id) or {}
+    style = free_engine_style(body.video_mode, body.generation_mode, body.animation_style)
+    lang = body.voiceover_language if body.voiceover_language in ("en", "ar") else "en"
+    brief = (body.prompt or "").strip() or f"{company.get('company_name') or ''} {company.get('offer') or ''}".strip()
+    try:
+        offers, _facts = db.company_offers(company)
+    except Exception:  # noqa: BLE001
+        offers = []
+    try:
+        linked = find_linked_post(int(company_id), brief, draft_id=body.source_draft_id) is not None
+    except Exception:  # noqa: BLE001
+        linked = False
+    try:
+        board = sb.build(company, brief=brief, seconds=int(body.duration), language=lang, style=style,
+                         footage_source=_resolve_footage_source(company_id, body.footage_source)
+                         if style == "realistic" else "stock", linked_post=linked, offers=offers)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Storyboard failed")
+        return JSONResponse({"ok": False, "message": f"The storyboard could not be written: {exc}"}, status_code=502)
+    board["cost_text"] = ("Included in your plan: free videos use no AI credits." if style else "")
+    return {"ok": True, **board}
+
+
+class StoryboardCheckPayload(BaseModel):
+    plan_json: str
+    scenes: list[dict[str, Any]] = []
+    duration: int = Field(default=20, ge=5, le=60)
+    prompt: str = ""
+    footage_source: str = "auto"
+    video_mode: str = "realistic"
+    generation_mode: str = "text_to_video"
+    animation_style: str = ""
+
+
+@router.post("/storyboard/check")
+def video_storyboard_check(request: Request, body: StoryboardCheckPayload):
+    """Re-run the checks after the client edits scenes (no AI call, no charge)."""
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    from video import storyboard as sb
+
+    company = db.get_company(company_id) or {}
+    try:
+        offers, _facts = db.company_offers(company)
+    except Exception:  # noqa: BLE001
+        offers = []
+    style = free_engine_style(body.video_mode, body.generation_mode, body.animation_style)
+    try:
+        plan_json = sb.apply_edits(body.plan_json, body.scenes)
+    except (ValueError, KeyError, TypeError) as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    board = sb.describe(plan_json, seconds=body.duration, style=style, footage_source=body.footage_source,
+                        linked_post=False, brief=body.prompt, offers=offers)
+    return {"ok": True, **board}
 
 
 @router.post("/jobs")

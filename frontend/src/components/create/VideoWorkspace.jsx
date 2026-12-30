@@ -1,4 +1,5 @@
 import ScheduleBox from "./ScheduleBox";
+import StoryboardPanel from "./StoryboardPanel";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiError, apiGet, apiPost } from "../../api/client";
@@ -196,6 +197,10 @@ export default function VideoWorkspace({
   const [voiceStyle, setVoiceStyle] = useState("auto");
   const [subtitles, setSubtitles] = useState("en");
   const [music, setMusic] = useState("auto"); // a track that fits the content (paid ads always have music)
+  // A storyboard belongs to one brief, length, language and style: changing any of them needs a new one.
+  useEffect(() => {
+    setBoard(null);
+  }, [prompt, durationSelect, language, selectedStyle, aspectRatio]);
   // The language is the one choice a new user makes: voiceover and subtitles follow it (they can still change them).
   useEffect(() => {
     setSubtitles(language);
@@ -249,6 +254,10 @@ export default function VideoWorkspace({
   const estimateTimerRef = useRef(null);
 
   const [planBox, setPlanBox] = useState(null);
+  // D-06: storyboard of a free video, approved before rendering.
+  const [board, setBoard] = useState(null);
+  const [boardRequest, setBoardRequest] = useState(null);
+  const approvedBoardRef = useRef(null);
   const lastPlanRef = useRef(null);
   const [publishCaption, setPublishCaption] = useState("");
   // Videos follow the same rule as image posts: a person approves this exact video and caption before it can
@@ -1313,7 +1322,40 @@ export default function VideoWorkspace({
         duck_music: true,
       };
 
+      if (payload.provider === "free_engine") {
+        // D-06: write the storyboard first; the video is made only after the client approves it.
+        const approved = approvedBoardRef.current;
+        if (!approved) {
+          const req = {
+            prompt: promptText,
+            duration: durVal || 20,
+            voiceover_language: payload.voiceover_language === "none" ? (language === "en" ? "en" : "ar") : payload.voiceover_language,
+            video_mode: payload.video_mode,
+            generation_mode: payload.generation_mode,
+            animation_style: payload.animation_style,
+            footage_source: footageSource,
+          };
+          const sb = await apiPost("/api/video/storyboard", req);
+          if (!sb.ok) {
+            setBanner({ message: apiError(sb.resp, sb.data, "The storyboard couldn't be written. Try again."), kind: "error" });
+            return;
+          }
+          setBoardRequest(req);
+          setBoard({ ...sb.data, dirty: false });
+          setBanner({ message: "Review the storyboard below, change any words, then approve it to make the video.", kind: "ok" });
+          setTimeout(() => document.getElementById("storyboardPanel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+          return;
+        }
+        payload.storyboard = {
+          plan_json: approved.plan_json,
+          scenes: approved.scenes.map((x) => ({ say: x.say, on_screen: x.on_screen })),
+        };
+        payload.duration = approved.target_seconds || payload.duration;
+        payload.duration_mode = "manual";
+      }
+
       const { resp, data } = await apiPost("/api/video/jobs", payload);
+      approvedBoardRef.current = null;
       if (!resp.ok || !data.ok || !data.job) {
         setBanner({
           message: apiError(resp, data, "The video couldn't be started. Try again."),
@@ -1323,6 +1365,7 @@ export default function VideoWorkspace({
       }
 
       setCostApproved(false);
+      setBoard(null);
       setBanner({ message: `Video #${data.job.id} is in the queue.`, kind: "ok" });
       setProgressStage(0);
       setPublishResults("");
@@ -1496,7 +1539,11 @@ export default function VideoWorkspace({
       ? readinessFailed
         ? "Setup check failed"
         : "Checking setup…"
-      : "Generate video";
+      : board
+        ? "Write the storyboard again"
+        : costKind === "free"
+          ? "Write the storyboard"
+          : "Generate video";
 
   const platformSocial = platformsCache.find((x) => x.content_platform === selectedPlatform);
 
@@ -2688,6 +2735,21 @@ export default function VideoWorkspace({
               <UiIcon name="check" size={16} />
               This video doesn't use paid AI credits, so no approval is needed.
             </p>
+            <StoryboardPanel
+              board={board}
+              setBoard={setBoard}
+              request={boardRequest}
+              busy={videoSubmitting}
+              onApprove={(approved) => {
+                approvedBoardRef.current = approved;
+                document.getElementById("submitVideoBtn")?.closest("form")?.requestSubmit();
+              }}
+              onRewrite={() => {
+                setBoard(null);
+                approvedBoardRef.current = null;
+                setTimeout(() => document.getElementById("submitVideoBtn")?.closest("form")?.requestSubmit(), 0);
+              }}
+            />
             <button
               type="submit"
               id="submitVideoBtn"

@@ -51,18 +51,19 @@ def run_video_qa(
     caption: str = "",
     company_brand: str = "",
     other_tenant_brands: list[str] | None = None,
+    duration_tolerance: float = 1.0,
 ) -> dict[str, Any]:
     """Run all automated post-render QA checks and return checklist + flagged scenes."""
     checks: list[dict[str, Any]] = []
     flagged_scenes: set[int] = set()
 
-    # 1. Duration within 1 s
+    # 1. Duration within the tolerance (0.5 s against an approved storyboard, 1 s otherwise)
     dur_diff = abs(float(actual_duration or 0) - float(target_duration or 0))
-    dur_ok = True if target_duration <= 0 else dur_diff <= 1.0
+    dur_ok = True if target_duration <= 0 else dur_diff <= duration_tolerance
     checks.append(
         {
             "id": "duration",
-            "label": "Duration matches target (±1s)",
+            "label": f"Duration matches target (±{duration_tolerance:g}s)",
             "passed": dur_ok,
             "severity": "error" if not dur_ok else "ok",
             "detail": f"Measured {actual_duration:.2f}s in the file vs {target_duration:.1f}s chosen.",

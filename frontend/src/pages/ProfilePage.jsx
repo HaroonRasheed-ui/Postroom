@@ -34,6 +34,10 @@ export default function ProfilePage() {
     proof: company?.proof || "",
     voice: company?.voice || "",
     brand_colors: company?.brand_colors || "",
+    business_type: company?.profile_extra?.business_type || "",
+    languages: company?.profile_extra?.languages || [],
+    objective: company?.profile_extra?.objective || "",
+    blocked_wording: (company?.profile_extra?.blocked_wording || []).join(", "),
   });
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -89,6 +93,10 @@ export default function ProfilePage() {
             proof: data.company.proof || "",
             voice: data.company.voice || "",
             brand_colors: data.company.brand_colors || "",
+            business_type: data.company.profile_extra?.business_type || "",
+            languages: data.company.profile_extra?.languages || [],
+            objective: data.company.profile_extra?.objective || "",
+            blocked_wording: (data.company.profile_extra?.blocked_wording || []).join(", "),
           });
         } else if (!ok) {
           setBanner({ message: apiError(resp, data, "Could not load profile."), kind: "error" });
@@ -138,6 +146,10 @@ export default function ProfilePage() {
       proof: prof.proof || "",
       voice: prof.voice || "",
       brand_colors: prof.brand_colors || "",
+      business_type: prof.profile_extra?.business_type || "",
+      languages: prof.profile_extra?.languages || [],
+      objective: prof.profile_extra?.objective || "",
+      blocked_wording: (prof.profile_extra?.blocked_wording || []).join(", "),
     });
     if (res.data.brand_kit) {
       setBrandKit((prev) => ({ ...prev, ...res.data.brand_kit }));
@@ -266,6 +278,65 @@ export default function ProfilePage() {
                     placeholder="https://"
                     value={form.website}
                     onChange={updateField("website")}
+                  />
+                </label>
+                <label>
+                  Business type
+                  <input
+                    name="business_type"
+                    dir="auto"
+                    maxLength={80}
+                    placeholder="e.g. Travel agency, accounting firm, chauffeur service"
+                    value={form.business_type}
+                    onChange={updateField("business_type")}
+                  />
+                </label>
+                <label>
+                  Marketing objective <span>Optional</span>
+                  <input
+                    name="objective"
+                    dir="auto"
+                    maxLength={200}
+                    placeholder="e.g. More bookings on WhatsApp"
+                    value={form.objective}
+                    onChange={updateField("objective")}
+                  />
+                </label>
+                <fieldset className="m-0 p-0 border-0 grid gap-1">
+                  <legend className="text-[0.875rem] font-semibold mb-1">Languages you publish in</legend>
+                  <div className="flex gap-4">
+                    {[
+                      ["en", "English"],
+                      ["ar", "Arabic"],
+                    ].map(([code, label]) => (
+                      <label key={code} className="inline-flex items-center gap-2 m-0 font-normal">
+                        <input
+                          type="checkbox"
+                          className="!w-auto !min-h-0"
+                          checked={(form.languages || []).includes(code)}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              languages: e.target.checked
+                                ? [...(f.languages || []), code]
+                                : (f.languages || []).filter((x) => x !== code),
+                            }))
+                          }
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                <label>
+                  Blocked wording <span>Never used in any post or video</span>
+                  <textarea
+                    name="blocked_wording"
+                    dir="auto"
+                    rows={2}
+                    placeholder="Comma separated, e.g. guaranteed, cheapest, best in Saudi"
+                    value={form.blocked_wording}
+                    onChange={updateField("blocked_wording")}
                   />
                 </label>
               </div>

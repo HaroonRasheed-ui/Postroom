@@ -85,6 +85,19 @@ def _portrait_lipsync_ready(img_bytes: bytes) -> tuple[bool, str]:
         return True, f"face check skipped ({exc})"
 
 
+def _approved_script(settings: dict[str, Any]) -> str:
+    """The spoken words of an approved storyboard (used by styles that take a locked voiceover)."""
+    raw = str(settings.get("storyboard_plan") or "")
+    if not raw:
+        return ""
+    try:
+        import json as _json
+
+        return " ".join(str(b.get("say") or "").strip() for b in _json.loads(raw).get("beats") or []).strip()
+    except (ValueError, TypeError):
+        return ""
+
+
 def _linked_post_for(job: dict[str, Any]) -> Any:
     """The company's image post on this video's message (cached per job), or None."""
     key = int(job.get("id") or 0)
@@ -1344,6 +1357,11 @@ class VideoWorker:
             from video.composer import check_ffmpeg_available
 
             check_ffmpeg_available()  # a clear "install FFmpeg" error instead of a failed render
+            approved_board = str(settings.get("storyboard_plan") or "")
+            if approved_board:  # D-06: the render follows the storyboard the client approved
+                from video import storyboard as _sb
+
+                _sb.write_for_render(job_dir / "free_work", approved_board)
             jobs.mark_downloading(job_id)
             if _is_cancelled():
                 jobs.mark_cancelled(job_id, "Cancelled by user.")
@@ -1362,7 +1380,9 @@ class VideoWorker:
                 work_dir=job_dir / "free_work",
                 music=music,
                 strict_style=True,
-                locked_voiceover=plan.requirements.voiceover if (voiceover_enabled and plan.requirements.locked_voiceover) else "",
+                locked_voiceover=(
+                    _approved_script(settings) or
+                    (plan.requirements.voiceover if (voiceover_enabled and plan.requirements.locked_voiceover) else "")),
                 locked_tagline=plan.requirements.tagline if plan.requirements.locked_tagline else "",
                 production_plan=plan,
                 voiceover_enabled=voiceover_enabled,

@@ -690,7 +690,9 @@ def _require_admin_api(request: Request) -> dict | JSONResponse:
 def _public_company(company: dict | None) -> dict | None:
     if company is None:
         return None
-    return {k: v for k, v in company.items() if k != "password_hash"}
+    out = {k: v for k, v in company.items() if k != "password_hash"}
+    out["profile_extra"] = db.profile_extra(company)
+    return out
 
 
 def _spa_index_path() -> Path | None:
@@ -775,6 +777,11 @@ class ProfilePayload(BaseModel):
     voice: str
     brand_colors: str
     website: str = ""
+    # D-01 extras
+    business_type: str | None = None
+    languages: list[str] | None = None
+    objective: str | None = None
+    blocked_wording: str | None = None  # one per line or comma separated
 
 
 class ChangePasswordPayload(BaseModel):
@@ -808,6 +815,7 @@ class StudioApprovePayload(BaseModel):
     draft_id: int
     caption: str
     confirm_account: bool = False  # the person confirmed a connected account that looks like another business
+    not_needed: list[str] = []  # F-02: facts the person marked as not needed in this version
 
 
 class StudioDraftIdPayload(BaseModel):
@@ -1455,6 +1463,10 @@ class ContentPlanPayload(BaseModel):
     posts_per_week: int = 3
     goal: str = ""
     language: str = "en"
+    channels: list[str] = []  # linkedin, facebook, instagram, x, tiktok (empty = all)
+    balance: str = "balanced"  # offers | balanced | helpful
+    avoid: list[str] = []  # titles already in the plan (used by Replace)
+    count: int | None = None  # a single replacement topic
 
 
 @app.post("/api/content-plan")
@@ -1467,9 +1479,17 @@ def api_content_plan(request: Request, payload: ContentPlanPayload):
     if isinstance(company, JSONResponse):
         return company
     full = db.get_company(int(company["id"])) or company
-    n = max(2, min(12, int(payload.weeks or 2) * int(payload.posts_per_week or 3)))
+    n = int(payload.count) if payload.count else int(payload.weeks or 2) * int(payload.posts_per_week or 3)
+    n = max(1, min(20, n))
+    allowed = [c for c in payload.channels if c in ("linkedin", "facebook", "instagram", "x", "tiktok")] or [
+        "linkedin", "facebook", "instagram", "x", "tiktok"]
+    mix = {"offers": "Most topics promote the saved offers; a few are helpful tips.",
+           "helpful": "Most topics are helpful tips, questions and stories; at most one in four promotes an offer.",
+           }.get(payload.balance, "Balance offers with helpful tips, questions and stories.")
     system = (
         f"You plan social media for one business. Return JSON only: {{\"topics\": [...]}} with exactly {n} items. "
+        f"Use only these channels: {', '.join(allowed)}. {mix} "
+        "Every topic must rest on one saved offer or approved fact from the profile; put it in \"fact\". "
         "Each item: {\"title\": short topic, \"channel\": one of linkedin, facebook, instagram, x, tiktok, "
         "\"format\": image or video, \"angle\": offer, tip, question, story or proof, \"brief\": 2 to 3 "
         "sentences the user can create from, \"fact\": the saved offer or approved fact it relies on, or empty}. "
@@ -1478,6 +1498,8 @@ def api_content_plan(request: Request, payload: ContentPlanPayload):
         f"{language_rule(payload.language if payload.language in ('en', 'ar', 'both') else 'en')}"
     )
     user = generate._profile_block(full) + (f"\nGoal for this period: {payload.goal.strip()[:300]}" if payload.goal.strip() else "")
+    if payload.avoid:
+        user += "\nAlready planned (do not repeat these): " + "; ".join(str(a)[:120] for a in payload.avoid[:20])
     provider = "gemini" if os.getenv("GEMINI_API_KEY", "").strip() else "openai"
     try:
         data = generate._complete(provider, generate.resolve_model(provider, ""), system, user, 0.8)
@@ -1492,8 +1514,10 @@ def api_content_plan(request: Request, payload: ContentPlanPayload):
         if not title or title.lower() in seen:
             continue
         seen.add(title.lower())
-        channel = str(t.get("channel") or "linkedin").lower()
-        channel = channel if channel in ("linkedin", "facebook", "instagram", "x", "tiktok") else "linkedin"
+        channel = str(t.get("channel") or allowed[0]).lower()
+        channel = channel if channel in allowed else allowed[0]
+        if title.lower() in {str(a).lower() for a in payload.avoid}:
+            continue
         topics.append({
             "title": title,
             "channel": channel,
@@ -3074,12 +3098,14 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
                 missing = post_facts.missing_facts(caption, facts, complete)
         return caption, plan, edited, facts, missing
 
+    used = text
     try:
         caption, plan, edited, facts, missing = run(text)
     except generate.GenerationError:
         if text == fallback:
             raise
         logger.warning("Gemini could not write the post; writing it with %s instead", fallback[0])
+        used = fallback
         caption, plan, edited, facts, missing = run(fallback)
     notes: list[str] = list(offer_notes)
     if not post_facts.language_ok(caption, language):
@@ -3090,13 +3116,33 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
         what = plan.get("brief_business") or "a different business"
         notes.append(f"This brief looks like {what}, but this workspace is {company.get('company_name')}. "
                      "Switch workspace or edit the brief if that is not intended.")
-    # F-23: numbers or claims (credentials, guarantees, results, events) that nothing the business gave supports.
+    # F-23 / D-01: claims nothing the business gave supports, and wording it blocked, are removed in one
+    # rewrite; anything still there is flagged before approval.
     try:
-        offers_all, approved_facts = db.company_offers(db.get_company(int(company["id"])) or company)
+        fresh_company = db.get_company(int(company["id"])) or company
+        offers_all, approved_facts = db.company_offers(fresh_company)
+        blocked = db.profile_extra(fresh_company)["blocked_wording"]
         sources = " ".join([fact_brief or brief, brief, json.dumps(offers_all, ensure_ascii=False),
                             " ".join(approved_facts)] + [str(company.get(k) or "") for k in (
                                 "company_name", "what_they_do", "audience", "offer", "proof", "voice", "website")])
         claims = post_facts.unsupported_claims(caption, sources, platform=platform)
+        hits = post_facts.blocked_hits(caption, blocked)
+        if (claims or hits) and not fixed_caption:
+            p_name, p_model = used
+            try:
+                fixed = generate.edit_caption(company, p_name, p_model, caption, plan.get("art_direction") or "",
+                                              platform=platform, language=language, facts=facts,
+                                              remove=[*claims, *hits])
+                new_cap = fixed.get("caption") or caption
+                if post_facts.language_ok(new_cap, language) and len(
+                        post_facts.missing_facts(new_cap, facts, None)) <= len(missing):
+                    caption, edited = new_cap, {**edited, **fixed}
+                    claims = post_facts.unsupported_claims(caption, sources, platform=platform)
+                    hits = post_facts.blocked_hits(caption, blocked)
+            except Exception:  # noqa: BLE001
+                logger.debug("Claim removal pass failed", exc_info=True)
+        if hits:
+            notes.append("Blocked wording is still in the caption: " + "; ".join(hits) + ". Edit it before approving.")
         if claims:
             notes.append("Check before approving, not in your brief or approved facts: " + "; ".join(claims)
                          + ". Remove it or add it to Settings › Services, offers and approved facts.")
@@ -3330,10 +3376,95 @@ def api_studio_approve(request: Request, payload: StudioApprovePayload):
         mismatch = _account_mismatch_for_draft(company, payload.draft_id)
         if mismatch:
             return JSONResponse({"ok": False, "code": "account_mismatch", "message": mismatch}, status_code=409)
+    # F-02: every supplied fact must be in the caption, unless the person marks it as not needed.
+    missing = _missing_facts_for_approval(company, payload.draft_id, payload.caption, payload.not_needed)
+    if missing:
+        return JSONResponse({
+            "ok": False, "code": "missing_facts", "missing": missing,
+            "message": "These facts from the brief are not in the caption: " + "; ".join(missing)
+                       + ". Add them, or mark them as not needed for this version.",
+        }, status_code=409)
     ok, msg, draft = _do_studio_approve(company, payload.draft_id, payload.caption)
     if not ok:
         return JSONResponse({"ok": False, "message": msg}, status_code=400)
     return {"ok": True, "message": msg, "draft": draft, "has_image": _draft_has_image(draft)}
+
+
+def _missing_facts_for_approval(company: dict, draft_id: int, caption: str, not_needed: list[str]) -> list[str]:
+    """Facts of this draft that the caption about to be approved does not contain (and records the result)."""
+    from services import post_facts
+
+    draft = db.get_draft(draft_id, int(company["id"]))
+    if not draft:
+        return []
+    entries = [f if isinstance(f, dict) else {"fact": str(f), "kept": True} for f in (draft.get("facts") or [])]
+    skip = {x.strip().lower() for x in not_needed or []}
+    for e in entries:
+        if str(e.get("fact") or "").strip().lower() in skip:
+            e["not_needed"] = True
+    check = [str(e["fact"]) for e in entries if e.get("fact") and not e.get("not_needed")]
+    if not check:
+        return []
+    provider, model = str(draft.get("provider") or "gemini"), str(draft.get("model") or "")
+
+    def complete(system: str, user: str, temperature: float) -> dict:
+        return generate._complete(provider, model, system, user, temperature)
+
+    try:
+        missing = post_facts.missing_facts(caption, check, complete)
+    except Exception:  # noqa: BLE001 - numbers-only check when the model is unavailable
+        missing = post_facts.missing_facts(caption, check, None)
+    lost = {m.lower() for m in missing}
+    for e in entries:
+        if e.get("fact") and not e.get("not_needed"):
+            e["kept"] = str(e["fact"]).lower() not in lost
+    try:
+        with db.session() as conn:
+            conn.execute("UPDATE drafts SET facts_json = ? WHERE id = ? AND company_id = ?",
+                         (json.dumps(entries, ensure_ascii=False), int(draft_id), int(company["id"])))
+    except Exception:  # noqa: BLE001
+        logger.debug("facts_json not updated", exc_info=True)
+    return missing
+
+
+class RequestChangesPayload(BaseModel):
+    draft_id: int
+    comment: str = ""
+
+
+@app.post("/api/studio/request-changes")
+def api_studio_request_changes(request: Request, payload: RequestChangesPayload):
+    """D-07: the approver asks for changes instead of approving. The comment is kept in the post's history and
+    the team is told; approval is removed until a new version is approved."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    comment = " ".join((payload.comment or "").split())[:500]
+    if not comment:
+        return JSONResponse({"ok": False, "message": "Write what should change."}, status_code=400)
+    draft = db.get_draft(payload.draft_id, int(company["id"]))
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    db.update_draft(draft["id"], int(company["id"]), approved=0)
+    from datetime import datetime, timezone
+
+    try:
+        with db.session() as conn:
+            conn.execute(
+                "INSERT INTO draft_versions (company_id, draft_id, version, caption, image_key, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(company["id"]), int(draft["id"]), int(draft.get("version") or 1), draft.get("caption"),
+                 draft.get("image_key"), f"changes requested: {comment}"[:200],
+                 datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")))
+        from services import governance as gov
+
+        gov.notify_client(int(company["id"]), "changes_requested", "Changes requested on a post",
+                          comment, link=f"/create?platform={draft.get('platform') or 'linkedin'}&format=image"
+                                        f"&draft_id={draft['id']}", ref_type="draft", ref_id=int(draft["id"]))
+    except Exception:  # noqa: BLE001
+        logger.debug("Change request not fully recorded", exc_info=True)
+    return {"ok": True, "message": "Changes requested. The post stays unapproved until a new version is approved.",
+            "draft": db.get_draft(draft["id"], int(company["id"]))}
 
 
 def _account_mismatch_for_draft(company: dict, draft_id: int) -> str:
@@ -3397,6 +3528,45 @@ def studio_revise(request: Request, draft_id: int = Form()):
     ok, msg, _draft = _do_studio_revise(company, draft_id)
     _flash(request, msg, "ok" if ok else "error")
     return RedirectResponse(_back_to(request), status_code=303)
+
+
+@app.post("/api/studio/rewrite")
+def api_studio_rewrite(request: Request, payload: StudioDraftIdPayload):
+    """D-04: write this channel's caption again from the same brief (same facts, same language, same picture).
+    The result is a new version that needs approval."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    draft = db.get_draft(payload.draft_id, int(company["id"]), created_by=_scoped_creator_id(company))
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    if draft.get("published"):
+        return JSONResponse({"ok": False, "message": "This post is already live."}, status_code=409)
+    brief = str(draft.get("brief") or "").strip()
+    platform = str(draft.get("platform") or "linkedin")
+    language = str(draft.get("content_language") or "en")
+    provider = generate.normalize_provider(str(draft.get("provider") or generate.DEFAULT_PROVIDER))
+    model = generate.resolve_model(provider, str(draft.get("model") or ""))
+    text_provider, text_model = provider, model
+    if os.getenv("TEXT_PROVIDER", "gemini").strip().lower() == "gemini" and os.getenv("GEMINI_API_KEY", "").strip():
+        text_provider, text_model = "gemini", generate.resolve_model("gemini", "")
+    try:
+        caption, _plan, _edited, facts, missing, notes = _write_post_text(
+            company, platform=platform, language=language, brief=brief, avoid=str(draft.get("angle") or ""),
+            text=(text_provider, text_model), fallback=(provider, model), fixed_caption=None, fact_brief=brief)
+    except generate.GenerationError as exc:
+        return JSONResponse({"ok": False, "message": f"Could not write it again: {exc}"}, status_code=502)
+    db.update_draft(draft["id"], int(company["id"]), caption=format_post(caption, platform)[:3000])
+    try:
+        with db.session() as conn:
+            conn.execute("UPDATE drafts SET facts_json = ? WHERE id = ? AND company_id = ?",
+                         (json.dumps([{"fact": f, "kept": f not in missing} for f in facts], ensure_ascii=False),
+                          int(draft["id"]), int(company["id"])))
+    except Exception:  # noqa: BLE001
+        logger.debug("facts_json not updated", exc_info=True)
+    fresh = db.get_draft(draft["id"], int(company["id"]))
+    msg = "Written again. Review and approve this new version." + (f" {' '.join(notes)}" if notes else "")
+    return {"ok": True, "message": msg, "draft": fresh, "has_image": _draft_has_image(fresh)}
 
 
 @app.post("/api/studio/revise")
@@ -4146,6 +4316,22 @@ def api_profile_save(request: Request, payload: ProfilePayload):
         # The registered company name is locked for clients (it is tied to the license); staff can change it.
         profile_data["company_name"] = company.get("company_name") or profile_data.get("company_name")
     db.update_company(company["id"], **profile_data)
+    if any(v is not None for v in (payload.business_type, payload.languages, payload.objective,
+                                   payload.blocked_wording)):
+        current = db.profile_extra(company)
+        blocked = current["blocked_wording"] if payload.blocked_wording is None else [
+            w.strip()[:60] for w in payload.blocked_wording.replace("\n", ",").split(",") if w.strip()][:40]
+        try:
+            db.set_profile_extra(int(company["id"]), {
+                "business_type": (payload.business_type if payload.business_type is not None
+                                  else current["business_type"])[:80],
+                "languages": [x for x in (payload.languages if payload.languages is not None
+                                          else current["languages"]) if x in ("en", "ar")],
+                "objective": (payload.objective if payload.objective is not None else current["objective"])[:200],
+                "blocked_wording": blocked,
+            })
+        except Exception:  # noqa: BLE001
+            logger.warning("Profile extras not saved (run migrations)", exc_info=True)
     updated = db.get_company(company["id"])
     _sync_brand_kit_from_profile(updated)
     return {
