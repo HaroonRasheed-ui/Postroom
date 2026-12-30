@@ -1,0 +1,139 @@
+"""Facts and language guard for written posts.
+
+The reviewer found that the same brief kept between 0 and 7 of its 7 facts depending on channel and language,
+and that Arabic requests often came back in English. This module makes both measurable:
+
+* ``extract_facts``: the exact facts a brief supplies (offer, price, numbers, dates, limits, call to action,
+  contact), so the writer is told to keep every one and the result can be checked;
+* ``language_ok``: whether a caption is really in the language the user chose (Arabic, English or both);
+* ``missing_facts``: which facts a caption lost (numbers checked directly, wording checked by the model so it
+  also works when the brief and the post are in different languages).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable
+from typing import Any
+
+logger = logging.getLogger("postroom.services.post_facts")
+
+Complete = Callable[[str, str, float], dict[str, Any]]  # (system, user, temperature) -> parsed JSON
+
+_AR = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_LAT = re.compile(r"[A-Za-z]")
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_NUM = re.compile(r"\d[\d,.]*")
+
+LANGUAGE_NAMES = {"en": "English", "ar": "Arabic", "both": "English and Arabic"}
+
+
+def _letters(text: str) -> tuple[int, int]:
+    body = "\n".join(line for line in (text or "").splitlines() if not line.strip().startswith("#"))
+    body = re.sub(r"#\S+|https?://\S+|@\S+", " ", body)
+    return len(_AR.findall(body)), len(_LAT.findall(body))
+
+
+def language_ok(text: str, language: str) -> bool:
+    """Arabic: mostly Arabic letters. English: (almost) no Arabic. Both: a real share of each."""
+    ar, lat = _letters(text)
+    total = ar + lat
+    if total == 0:
+        return True
+    share = ar / total
+    if language == "ar":
+        return share >= 0.6
+    if language == "both":
+        return 0.2 <= share <= 0.85
+    return share <= 0.1
+
+
+def language_rule(language: str) -> str:
+    if language == "ar":
+        return ("LANGUAGE: write every caption entirely in Modern Standard Arabic, natural for Saudi readers "
+                "(Arabic hashtags allowed; brand and product names may stay as written). Not English.")
+    if language == "both":
+        return ("LANGUAGE: every caption is bilingual: the full message in Arabic first, then the same message in "
+                "English, separated by a blank line; both versions carry every fact.")
+    return "LANGUAGE: write in English."
+
+
+def _norm(text: str) -> str:
+    return (text or "").translate(_AR_DIGITS)
+
+
+def _numbers(text: str) -> set[str]:
+    return {n.replace(",", "").rstrip(".") for n in _NUM.findall(_norm(text))}
+
+
+def extract_facts(brief: str, complete: Complete | None) -> list[str]:
+    """Short facts copied from the brief, in its own words. Empty when the brief carries none (a topic only)."""
+    brief = (brief or "").strip()
+    if not brief or complete is None:
+        return []
+    system = (
+        "Extract the concrete facts a social media post must keep from this campaign brief. Return JSON only: "
+        '{"facts": ["..."]}. Each fact is short and copied from the brief in its own language: the offer, '
+        "every price and currency, every number with its unit (minutes, staff, nights, passengers, percent), "
+        "every date or deadline, who it is for (limits), the call to action, and any contact, website or "
+        "booking channel. No opinions, no topic words, nothing that is not written in the brief. "
+        "A brief with no such facts returns an empty list. At most 10 facts."
+    )
+    try:
+        data = complete(system, brief[:3000], 0.0)
+        facts = [" ".join(str(f).split())[:120] for f in (data.get("facts") or []) if str(f).strip()]
+    except Exception as exc:  # noqa: BLE001 - the post is still written, just without the check
+        logger.warning("Fact extraction skipped: %s", exc)
+        return []
+    out: list[str] = []
+    for f in facts:
+        if f.lower() not in {o.lower() for o in out}:
+            out.append(f)
+    return out[:10]
+
+
+def missing_facts(caption: str, facts: list[str], complete: Complete | None) -> list[str]:
+    """Facts the caption lost. A fact with numbers is missing when any of its numbers is absent (Arabic digits
+    count); the rest are judged by the model, which also handles a post written in another language."""
+    if not facts:
+        return []
+    have = _numbers(caption)
+    missing: list[str] = []
+    wording: list[str] = []
+    for f in facts:
+        nums = _numbers(f)
+        if nums:
+            if not nums <= have:
+                missing.append(f)
+        else:
+            wording.append(f)
+    if wording and complete is not None:
+        system = (
+            "Check a social media post against facts it must keep. The post may be in another language than the "
+            "facts; a faithful translation counts as kept. Return JSON only: "
+            '{"missing": ["fact copied exactly from the list", ...]}.'
+        )
+        user = "Facts:\n" + "\n".join(f"- {f}" for f in wording) + f"\n\nPost:\n{caption[:4000]}"
+        try:
+            data = complete(system, user, 0.0)
+            lost = {str(x).strip().lower() for x in (data.get("missing") or [])}
+            missing += [f for f in wording if f.lower() in lost]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Fact check skipped: %s", exc)
+    return missing
+
+
+def facts_block(facts: list[str]) -> str:
+    if not facts:
+        return ""
+    return ("FACTS FROM THE BRIEF (keep every one, unchanged in meaning, with the same numbers, prices, dates and "
+            "call to action; translate the words if the post is in another language, never the numbers):\n"
+            + "\n".join(f"- {f}" for f in facts))
+
+
+def dumps(facts: list[str], missing: list[str]) -> list[dict[str, Any]]:
+    return [{"fact": f, "kept": f not in missing} for f in facts]
+
+
+__all__ = ["LANGUAGE_NAMES", "dumps", "extract_facts", "facts_block", "language_ok", "language_rule", "missing_facts"]

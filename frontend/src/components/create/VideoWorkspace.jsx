@@ -13,6 +13,7 @@ import FlashBanner from "../FlashBanner";
 import FootagePanel from "./FootagePanel";
 import { UiIcon } from "../Icons";
 import { useAuth } from "../../context/AuthContext";
+import { accountMismatch } from "../../ui/accountMatch";
 
 // OmniHuman 2.0 first: lip sync plus gestures that follow the speech, body language and natural
 // camera/background motion (about $0.105/s). Kling Avatar Standard is the budget choice (about $0.056/s).
@@ -243,6 +244,9 @@ export default function VideoWorkspace({
   const [planBox, setPlanBox] = useState(null);
   const lastPlanRef = useRef(null);
   const [publishCaption, setPublishCaption] = useState("");
+  // Videos follow the same rule as image posts: a person approves this exact video and caption before it can
+  // be published. Any caption edit or a different video removes the approval.
+  const [videoApproved, setVideoApproved] = useState(false);
   const lastAutoCaptionRef = useRef("");
   const [captionOptions, setCaptionOptions] = useState([]);
   const [captionOptionIdx, setCaptionOptionIdx] = useState(0);
@@ -254,6 +258,9 @@ export default function VideoWorkspace({
   const [videoSubmitting, setVideoSubmitting] = useState(false);
 
   const [activeJob, setActiveJob] = useState(null);
+  useEffect(() => {
+    setVideoApproved(false);
+  }, [publishCaption, activeJob?.id]);
   const { impersonating, isAdmin } = useAuth();
   const isAdminUser = Boolean(isAdmin && !impersonating);
   const [sendingApproval, setSendingApproval] = useState(false);
@@ -263,7 +270,7 @@ export default function VideoWorkspace({
   const [publishResults, setPublishResults] = useState("");
   const [showManualConfirm, setShowManualConfirm] = useState(false);
   const [manualPostUrl, setManualPostUrl] = useState("");
-  const [xEngine, setXEngine] = useState("selenium");
+  const [xEngine, setXEngine] = useState("api");
   const [xAuthStatus, setXAuthStatus] = useState(null);
   const [xReview, setXReview] = useState(null);
   const [xBusy, setXBusy] = useState(false);
@@ -1398,7 +1405,7 @@ export default function VideoWorkspace({
       const payload = {
         platforms: [target],
         caption: publishCaption,
-        confirmed: true,
+        confirmed: videoApproved,
         idempotency_key: `pub-${activeJob.id}-${target}-${Math.floor(Date.now() / 60000)}`,
       };
       if (target === "tiktok") {
@@ -1637,7 +1644,7 @@ export default function VideoWorkspace({
                 Optional. Leave blank to build it from your company profile. Supports long detailed
                 scripts &amp; scene descriptions (up to 10,000 characters).
               </span>
-              <textarea
+              <textarea dir="auto"
                 ref={promptRef}
                 id="promptInput"
                 name="prompt"
@@ -2502,7 +2509,7 @@ export default function VideoWorkspace({
                     <option value="fal-ai/kling-video/ai-avatar/v2/pro">
                       Talking presenter, most realistic (about $0.58 per 5 s)
                     </option>
-                    <option value="fal-ai/ltx-video">Low-cost test draft (about $0.02 per 5 s)</option>
+                    <option value="fal-ai/ltx-video">Low-cost test draft</option>
                   </select>
                 </label>
                 <label hidden={!falVideoReady}>
@@ -2810,7 +2817,7 @@ export default function VideoWorkspace({
               <div className="mt-4 border-t border-line pt-4 grid gap-2">
                 <label className="mt-1">
                   Caption and hashtags
-                  <textarea
+                  <textarea dir="auto"
                     rows={4}
                     maxLength={3000}
                     placeholder={activeJob && activeJob.status !== "COMPLETED" ? "Your caption is being written from the finished video..." : "Caption for this platform"}
@@ -2936,6 +2943,13 @@ export default function VideoWorkspace({
                           meta.display_name
                         }.`
                       : `${meta.display_name} isn't connected. Connect it to publish, or download the MP4.`}
+                  {platformSocial?.connected &&
+                    accountMismatch(platformSocial.account_name, company?.company_name) && (
+                      <span className="block mt-1 text-warn">
+                        This account does not look like {company?.company_name}. Check it is the right account
+                        before you publish.
+                      </span>
+                    )}
                 </div>
 
                 {linkedinPageName && selectedPlatform === "linkedin" && (
@@ -3058,7 +3072,7 @@ export default function VideoWorkspace({
                       <span className="font-semibold text-ink">Engine</span>
                       <div className="inline-flex rounded-[8px] p-0.5 bg-surface border border-line">
                         {[
-                          { key: "selenium", label: "Selenium Browser" },
+                          // X forbids scripting its website, so only the official API is offered.
                           { key: "api", label: "Official X API" },
                         ].map((opt) => (
                           <button
@@ -3079,7 +3093,7 @@ export default function VideoWorkspace({
                         ))}
                       </div>
                     </div>
-                    {xEngine === "selenium" ? (
+                    {false ? (
                       <button
                         type="button"
                         className={`${BTN_GHOST} py-1 px-2.5 text-xs`}
@@ -3157,10 +3171,21 @@ export default function VideoWorkspace({
                       {xBusy ? "Preparing..." : "Publish to X (Selenium)"}
                     </button>
                   ) : (
+                    <>
+                    <button
+                      type="button"
+                      className={videoApproved ? BTN_GHOST : BTN_PRIMARY}
+                      onClick={() => setVideoApproved(true)}
+                      disabled={videoApproved || !publishCaption.trim()}
+                    >
+                      {videoApproved ? "Approved" : "Approve video and caption"}
+                    </button>
                     <button
                       type="button"
                       className={BTN_PRIMARY}
+                      title={videoApproved ? "" : "Approve the video and caption first"}
                       disabled={
+                        !videoApproved ||
                         publishing ||
                         !platformSocial?.connected ||
                         (selectedPlatform === "tiktok" &&
@@ -3172,6 +3197,7 @@ export default function VideoWorkspace({
                     >
                       {publishing ? "Publishing…" : `Publish to ${meta.display_name}`}
                     </button>
+                    </>
                   )}
                   {platformSocial &&
                     !platformSocial.connected &&

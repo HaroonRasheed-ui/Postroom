@@ -952,6 +952,44 @@ def generate_video_captions(request: Request, body: CaptionVariantsPayload):
     return {"ok": True, "variants": pkg["variants"][:3]}
 
 
+def _measure_job_video(job_id: int, company_id: int) -> dict[str, float] | None:
+    """Length (ffprobe) and number of scenes (ffmpeg scene-change detection) of the finished video file."""
+    import subprocess
+
+    from video.composer import ffmpeg_bin
+
+    assets = [a for a in jobs.list_job_assets(job_id, company_id)
+              if a["asset_type"] in ("composed_video", "video") and a["status"] == storage.ASSET_READY]
+    assets.sort(key=lambda a: 0 if a["asset_type"] == "composed_video" else 1)
+    path = None
+    for a in assets:
+        path = storage.get_video_storage().resolve_existing(a["storage_key"])
+        if path is not None:
+            break
+    if path is None:
+        return None
+    ff = ffmpeg_bin()
+    probe = ff.replace("ffmpeg", "ffprobe") if "ffmpeg" in ff.lower() else "ffprobe"
+    try:
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=30, check=False)
+        seconds = float(out.stdout.strip())
+        # Scene cuts: tiny grey frames 4 times a second; a cut (or a short wipe) changes the picture far more
+        # than people moving inside one shot. Compared half a second apart so slow wipes are caught too.
+        import numpy as np
+
+        raw = subprocess.run([ff, "-v", "error", "-i", str(path), "-vf", "fps=4,scale=48:27,format=gray",
+                              "-f", "rawvideo", "-"], capture_output=True, timeout=120, check=False).stdout
+        frames = np.frombuffer(raw, np.uint8)[: (len(raw) // (48 * 27)) * 48 * 27].reshape(-1, 27, 48).astype(float)
+        cuts: list[float] = []
+        for i in range(2, len(frames)):
+            if np.abs(frames[i] - frames[i - 2]).mean() > 35 and (not cuts or i / 4 - cuts[-1] > 1.0):
+                cuts.append(i / 4)
+        return {"seconds": round(seconds, 2), "scenes": len(cuts) + 1}
+    except Exception:  # noqa: BLE001 - fall back to the job record
+        return None
+
+
 @router.post("/jobs/{job_id}/qa")
 def run_job_qa_endpoint(request: Request, job_id: int):
     from video.qa import run_video_qa
@@ -970,9 +1008,12 @@ def run_job_qa_endpoint(request: Request, job_id: int):
     strict = detect_structured_script(prompt) and settings.get("follow_script_exactly", True)
     parsed = parse_script(prompt) if strict else None
     target_dur = float(settings.get("duration") or (parsed.total_seconds if parsed else 15) or 15)
-    actual_dur = float(job.get("duration_seconds") or target_dur)
-    expected_scenes = len(parsed.scenes) if parsed else int(settings.get("scene_count") or 1)
-    rendered_scenes = int(settings.get("rendered_scenes") or expected_scenes)
+    # Measure the finished file itself (length and scene cuts) instead of repeating the plan's numbers.
+    measured = _measure_job_video(job_id, company_id)
+    actual_dur = float(measured["seconds"] if measured else (job.get("duration_seconds") or target_dur))
+    rendered_scenes = int(measured["scenes"]) if measured else int(settings.get("rendered_scenes") or 1)
+    planned = settings.get("planned_scenes") or settings.get("scene_count")
+    expected_scenes = len(parsed.scenes) if parsed else int(planned or rendered_scenes)
     expected_vo = " ".join(s.voiceover for s in parsed.scenes) if parsed else ""
     actual_vo = str(settings.get("voiceover_transcript") or expected_vo)
     qa = run_video_qa(

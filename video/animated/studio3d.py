@@ -423,6 +423,36 @@ def _fit_wrap(text: str, font_fn: Any, base_size: float, max_w: float, max_lines
         size = max(min_size, size * 0.91)
 
 
+_NUM_WORDS = {
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+    "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "sar", "usd", "aed",
+    "ريال", "ريالا", "ريالاً", "ريالات", "واحد", "اثنين", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية",
+    "تسعة", "عشرة", "عشر", "عشرون", "عشرين", "مئة", "مائة", "ألف", "آلاف",
+}
+_UNIT_WORDS = {
+    "riyal", "riyals", "sar", "sr", "usd", "dollars", "aed", "percent", "%", "minutes", "minute", "hours", "days",
+    "nights", "staff", "passengers", "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "ريال", "ريالا", "ريالاً", "ريالات", "دقيقة", "دقائق",
+    "ساعة", "يوم", "أيام", "ليال", "ليلتين", "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو",
+    "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر", "only", "فقط",
+}
+
+
+def _bare(token: str) -> str:
+    return re.sub(r"^[^\w%]+|[^\w%]+$", "", token or "").lower()
+
+
+def _numberish(token: str) -> bool:
+    t = _bare(token)
+    return any(c.isdigit() for c in t) or t in _NUM_WORDS or any(t.startswith(p) for p in ("-teen", "teen"))
+
+
+def _unitish(token: str) -> bool:
+    t = _bare(token)
+    return t in _UNIT_WORDS or t.startswith("-") or any(c.isdigit() for c in t)
+
+
 _ACRONYMS = {"AI", "SAP", "ERP", "CRM", "HR", "VAT", "ZATCA", "API", "KSA", "UAE", "ROI", "B2B", "B2C", "IT", "POS",
              "QR", "B1", "HRMS", "OCR", "KPI", "SEO", "UI", "UX", "SMS", "GPS", "IOT", "CEO", "CFO", "SME", "SMES"}
 
@@ -1692,7 +1722,9 @@ class Studio3DTimeline:
             # A sentence's last word stays with its sentence when it still fits on the line (no subtitle that
             # starts with the tail of the previous sentence, like "assistant. It reads...").
             too_many = len(cur) >= max_words and not (ends and len(cur) <= max_words)
-            if cur and (_lines(cur + [w]) > max_lines or gap > 0.55 or too_many):
+            # A number stays with its unit or currency on one subtitle ("18 riyals", "SAR 3,500", "15 January").
+            glue = bool(cur) and (_numberish(cur[-1].text) or _unitish(w.text)) and gap <= 0.9
+            if cur and not glue and (_lines(cur + [w]) > max_lines or gap > 0.55 or too_many):
                 chunks.append(cur)
                 cur = []
             cur.append(w)

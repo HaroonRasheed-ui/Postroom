@@ -61,6 +61,21 @@ async def lifespan(_app: FastAPI):
         except Exception as exc:  # noqa: BLE001 - the app still starts; run `alembic upgrade head` by hand
             logger.warning("Automatic database migration failed (run 'alembic upgrade head'): %s", exc)
     db.init_db()
+
+    def _warm_up() -> None:
+        """Open the database pool and load the heavy modules once at start-up, so the first visitor does not
+        wait several seconds for them (the reviewer saw one 8.7 s first request, then 0.15 s)."""
+        try:
+            import generate  # noqa: F401
+            import video.router  # noqa: F401
+            from services.entitlements import get_subscription_summary  # noqa: F401
+
+            with db.session() as conn:
+                conn.execute("SELECT 1").fetchone()
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Warm-up skipped: %s", exc)
+
+    asyncio.get_running_loop().run_in_executor(None, _warm_up)
     try:
         from services.rbac import bootstrap_superadmin
 
@@ -227,6 +242,8 @@ async def _timing_log_middleware(request: Request, call_next):
     response = await call_next(request)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
     response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+    if elapsed_ms > 2000 and request.url.path.startswith("/api/") and "/media" not in request.url.path:
+        logger.warning("Slow request %s %s took %.1fs", request.method, request.url.path, elapsed_ms / 1000)
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("ngrok-skip-browser-warning", "true")
     is_https = (
@@ -352,9 +369,25 @@ _IMAGE_STATUS_LABELS = {
 }
 
 
+def _draft_platform_key(raw: str | None) -> str:
+    """The history channel key for the channel an image post was made for (old drafts: LinkedIn)."""
+    p = str(raw or "").strip().lower()
+    if "facebook" in p:
+        return "facebook_page"
+    if "instagram" in p:
+        return "instagram_reels"
+    if "tiktok" in p:
+        return "tiktok"
+    if p == "x" or "twitter" in p:
+        return "twitter_x"
+    return "linkedin"
+
+
 def _friendly_time(value: str | None) -> str:
-    """'2026-12-11T10:22:33+00:00' -> '11 Dec 2026, 10:22 UTC' (falls back to the raw value)."""
-    from datetime import datetime, timezone
+    """'2026-12-11T10:22:33+00:00' -> '11 Dec 2026, 13:22 Riyadh' in the display time zone (DISPLAY_TIMEZONE,
+    default Asia/Riyadh); stored times without a zone are UTC. Falls back to the raw value."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
 
     raw = str(value or "").strip()
     if not raw:
@@ -363,9 +396,15 @@ def _friendly_time(value: str | None) -> str:
         dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return raw
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc)
-    return f"{dt.day} {dt.strftime('%b %Y, %H:%M')} UTC"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    tz_name = os.getenv("DISPLAY_TIMEZONE", "Asia/Riyadh").strip() or "Asia/Riyadh"
+    try:
+        local = dt.astimezone(ZoneInfo(tz_name))
+        label = tz_name.split("/")[-1].replace("_", " ")
+    except Exception:  # noqa: BLE001 - unknown zone or no tz data on the server
+        local, label = dt.astimezone(UTC), "UTC"
+    return f"{local.day} {local.strftime('%b %Y, %H:%M')} {label}"
 
 
 def _job_status_label(status: str | None) -> str:
@@ -1067,26 +1106,29 @@ def _build_dashboard_data(company: dict) -> dict:
         raw = str(d.get("image_status") or "").upper()
         published = bool(d.get("linkedin_post_id"))
         has_img = _draft_has_image(d)
-        stats_map["linkedin"]["created_count"] += 1
+        pk = _draft_platform_key(d.get("platform"))
+        if pk not in stats_map:
+            pk = "linkedin"
+        stats_map[pk]["created_count"] += 1
         if published:
-            stats_map["linkedin"]["uploaded_count"] += 1
+            stats_map[pk]["uploaded_count"] += 1
         elif has_img:
-            stats_map["linkedin"]["ready_count"] += 1
+            stats_map[pk]["ready_count"] += 1
 
         mk = _month_key_utc(d.get("created_at"))
         if mk in month_map:
             month_map[mk]["created_count"] += 1
-            month_map[mk]["by_platform"]["linkedin"]["created_count"] += 1
+            month_map[mk]["by_platform"][pk]["created_count"] += 1
             if published:
                 month_map[mk]["uploaded_count"] += 1
-                month_map[mk]["by_platform"]["linkedin"]["uploaded_count"] += 1
+                month_map[mk]["by_platform"][pk]["uploaded_count"] += 1
         upload_records.append({
             "uid": f"img-{d['id']}",
             "id": d["id"],
             "kind": "image",
-            "platform": "linkedin",
-            "platform_label": platform_labels.get("linkedin", "LinkedIn"),
-            "title": f"LinkedIn image post #{d['id']}",
+            "platform": pk,
+            "platform_label": platform_labels.get(pk, "LinkedIn"),
+            "title": f"{platform_labels.get(pk, 'LinkedIn')} image post #{d['id']}",
             "summary": (d.get("caption") or d.get("angle") or "")[:140],
             "uploaded": published,
             "status_label": "Published" if published else _IMAGE_STATUS_LABELS.get(raw, raw.replace("_", " ").capitalize() or "Ready"),
@@ -1532,6 +1574,8 @@ async def api_mark_published_manually(request: Request):
 
 @app.post("/api/social/x-selenium/auth")
 async def api_x_selenium_auth(request: Request):
+    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
+                         "it). Connect X with the official API instead."}, status_code=410)
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
@@ -1555,6 +1599,8 @@ async def api_x_selenium_auth(request: Request):
 
 @app.post("/api/social/x-selenium/prepare")
 async def api_x_selenium_prepare(request: Request):
+    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
+                         "it). Connect X with the official API instead."}, status_code=410)
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
@@ -1603,6 +1649,8 @@ async def api_x_selenium_prepare(request: Request):
 
 @app.post("/api/social/x-selenium/confirm")
 async def api_x_selenium_confirm(request: Request):
+    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
+                         "it). Connect X with the official API instead."}, status_code=410)
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
@@ -2807,6 +2855,70 @@ def studio(request: Request):
     return RedirectResponse(CREATE_LINKEDIN_URL, status_code=303)
 
 
+def _write_post_text(company: dict, *, platform: str, language: str, brief: str, avoid: str,
+                     text: tuple[str, str], fallback: tuple[str, str], fixed_caption: str | None,
+                     fact_brief: str = ""):
+    """Caption for an image post that follows the chosen language and keeps every fact of the brief.
+
+    1. Facts are pulled from the brief (offer, prices, numbers, dates, limits, call to action, contact).
+    2. Three captions are written in the chosen language with every fact; the one that keeps most is used.
+    3. It is polished, then checked: wrong language or a lost fact gets one repair pass.
+    4. Whatever is still missing is reported to the user instead of being hidden.
+    Returns (caption, plan, edited, facts, missing, notes)."""
+    from services import post_facts
+
+    def run(prov: tuple[str, str]):
+        p_name, p_model = prov
+
+        def complete(system: str, user: str, temperature: float) -> dict:
+            return generate._complete(p_name, p_model, system, user, temperature)
+
+        source = (fact_brief or brief).strip()
+        facts = post_facts.extract_facts(source, complete) if source else []
+        plan = generate.strategize(company, p_name, p_model, avoid, brief, platform=platform, language=language,
+                                   facts=facts)
+        caps = plan["captions"]
+        order = [plan["recommended"], *[i for i in range(len(caps)) if i != plan["recommended"]]]
+
+        def score(i: int) -> tuple[int, int]:
+            lost = post_facts.missing_facts(caps[i], facts, None)  # numbers only: quick, no extra call
+            return (int(post_facts.language_ok(caps[i], language)), -len(lost))
+
+        best = max(order, key=score) if facts or language != "en" else plan["recommended"]
+        chosen = fixed_caption or caps[best]
+        edited = generate.edit_caption(company, p_name, p_model, chosen, plan["art_direction"], platform=platform,
+                                       language=language, facts=facts)
+        caption = fixed_caption or edited["caption"]
+        missing = post_facts.missing_facts(caption, facts, complete)
+        if not fixed_caption and (missing or not post_facts.language_ok(caption, language)):
+            logger.info("Post repair: language ok=%s, missing facts=%s", post_facts.language_ok(caption, language),
+                        missing)
+            fixed = generate.edit_caption(company, p_name, p_model, caption, plan["art_direction"],
+                                          platform=platform, language=language, facts=facts, missing=missing)
+            if post_facts.language_ok(fixed["caption"], language) or not post_facts.language_ok(caption, language):
+                edited, caption = fixed, fixed["caption"]
+                missing = post_facts.missing_facts(caption, facts, complete)
+        return caption, plan, edited, facts, missing
+
+    try:
+        caption, plan, edited, facts, missing = run(text)
+    except generate.GenerationError:
+        if text == fallback:
+            raise
+        logger.warning("Gemini could not write the post; writing it with %s instead", fallback[0])
+        caption, plan, edited, facts, missing = run(fallback)
+    notes: list[str] = []
+    if not post_facts.language_ok(caption, language):
+        notes.append(f"Check the language: the caption is not fully in {post_facts.LANGUAGE_NAMES[language]}.")
+    if missing:
+        notes.append("Not in the caption yet: " + "; ".join(missing) + ".")
+    if brief.strip() and not plan.get("brief_matches_company", True):
+        what = plan.get("brief_business") or "a different business"
+        notes.append(f"This brief looks like {what}, but this workspace is {company.get('company_name')}. "
+                     "Switch workspace or edit the brief if that is not intended.")
+    return caption, plan, edited, facts, missing, notes
+
+
 def _do_studio_generate(
     company: dict,
     *,
@@ -2834,14 +2946,11 @@ def _do_studio_generate(
     extracted = extract_explicit_caption(main_description=brief)
     visual_brief = extracted.stripped_description if extracted.is_explicit else brief
     caption_source = extracted.source
+    language = content_language if content_language in ("en", "ar", "both") else "en"
 
     platform_rule = _IMAGE_POST_PLATFORM_RULES.get((platform or "").strip().lower())
     if platform_rule:
         visual_brief = f"{visual_brief.strip()} ({platform_rule})".strip()
-    if content_language == "ar":
-        visual_brief = f"{visual_brief.strip()} (Write caption and hashtags in Arabic)".strip()
-    elif content_language == "both":
-        visual_brief = f"{visual_brief.strip()} (Include bilingual English and Arabic caption)".strip()
     provider = generate.normalize_provider(provider)
     selected_model = {"openai": model_openai, "gemini": model_gemini}[provider]
     model = generate.resolve_model(provider, selected_model)
@@ -2854,21 +2963,13 @@ def _do_studio_generate(
     if os.getenv("TEXT_PROVIDER", "gemini").strip().lower() == "gemini" and os.getenv("GEMINI_API_KEY", "").strip():
         text_provider, text_model = "gemini", generate.resolve_model("gemini", model_gemini)
     try:
-        try:
-            plan = generate.strategize(company, text_provider, text_model, avoid, visual_brief,
-                                       platform=platform or "linkedin")
-            chosen = plan["captions"][plan["recommended"]]
-            edited = generate.edit_caption(company, text_provider, text_model, chosen, plan["art_direction"],
-                                           platform=platform or "linkedin")
-        except generate.GenerationError:
-            if text_provider == provider:
-                raise
-            logger.warning("Gemini could not write the post; writing it with %s instead", provider)
-            plan = generate.strategize(company, provider, model, avoid, visual_brief, platform=platform or "linkedin")
-            chosen = plan["captions"][plan["recommended"]]
-            edited = generate.edit_caption(company, provider, model, chosen, plan["art_direction"],
-                                           platform=platform or "linkedin")
-        final_caption = format_post(extracted.text if extracted.is_explicit else edited["caption"], platform or "")
+        caption_text, plan, edited, facts, missing, notes = _write_post_text(
+            company, platform=platform or "linkedin", language=language, brief=visual_brief, avoid=avoid,
+            text=(text_provider, text_model), fallback=(provider, model),
+            fixed_caption=extracted.text if extracted.is_explicit else None,
+            fact_brief=extracted.stripped_description if extracted.is_explicit else brief,
+        )
+        final_caption = format_post(caption_text, platform or "")
         img_plan = generate.build_image_plan(
             company,
             edited["image_brief"],
@@ -2890,6 +2991,10 @@ def _do_studio_generate(
             image_prompt=img_plan.prompt,
             image_format=img_plan.linkedin_format.key,
             visual_style=img_plan.visual_style.key,
+            platform=(platform or "linkedin").strip().lower(),
+            content_language=language,
+            brief=brief,
+            facts=[{"fact": f, "kept": f not in missing} for f in facts],
         )
         brand = resolve_brand_guidelines(company)
         from services.usage_tracker import record_usage
@@ -2908,7 +3013,8 @@ def _do_studio_generate(
             brand=brand,
             plan=img_plan,
         )
-        trans_logo = company_logo_path(company["id"])
+        # One logo only: the image step already places the brand logo on the calmest corner when one is set.
+        trans_logo = None if getattr(report, "logo_applied", False) else company_logo_path(company["id"])
         if trans_logo:
             png_bytes = composite_logo_on_image_bytes(png_bytes, trans_logo, corner="top_right")
         _store_draft_image(
@@ -2919,8 +3025,11 @@ def _do_studio_generate(
         )
         fresh = db.get_draft(draft["id"], company["id"])
         if fresh is not None:
-            fresh = {**fresh, "caption_source": caption_source}
-        return True, 200, "A new post is ready. Review the caption and image, then approve it.", fresh
+            fresh = {**fresh, "caption_source": caption_source, "notes": notes}
+        message = "A new post is ready. Review the caption and image, then approve it."
+        if notes:
+            message += " " + " ".join(notes)
+        return True, 200, message, fresh
     except generate.GenerationError as exc:
         return False, 400, str(exc), None
     except Exception as exc:  # noqa: BLE001
@@ -3416,7 +3525,8 @@ def _do_studio_regenerate_image(
             brand=brand,
             plan=img_plan,
         )
-        trans_logo = company_logo_path(company["id"])
+        # One logo only: the image step already places the brand logo on the calmest corner when one is set.
+        trans_logo = None if getattr(report, "logo_applied", False) else company_logo_path(company["id"])
         if trans_logo:
             png_bytes = composite_logo_on_image_bytes(png_bytes, trans_logo, corner="top_right")
         _store_draft_image(

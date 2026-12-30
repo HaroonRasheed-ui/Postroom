@@ -106,10 +106,8 @@ def get_platform_trend_context(platform: str, company: dict[str, Any] | None = N
         "display_name": meta["display_name"],
         "live_trends_available": False,
         "trend_source": "platform_industry_knowledge_fallback",
-        "trend_note": (
-            "Live platform trending-topic APIs require restricted enterprise access; "
-            "using verified platform format intelligence and industry context."
-        ),
+        # Shown to clients: plain words only (no API or access notes).
+        "trend_note": "",
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
         "recommended_aspect_ratio": meta["recommended_aspect"],
         "hook_style": meta["hook_style"],
@@ -162,7 +160,7 @@ def recommend_duration(
 
     if norm in ("tiktok", "twitter_x") and ideal > 30:
         ideal = 30
-        reason += f" Adjusted to {ideal}s for {PLATFORM_DEFAULTS[norm]['display_name']} pacing."
+        reason = f"{ideal} seconds suits {PLATFORM_DEFAULTS[norm]['display_name']}."
 
     provider_limit_applied = False
     if video_mode == "realistic":
@@ -171,7 +169,7 @@ def recommend_duration(
         chosen = min(supported, key=lambda d: abs(d - ideal))
         if chosen != ideal:
             provider_limit_applied = True
-            reason += f" Constrained to {chosen}s by selected AI video model capability ({supported})."
+            reason = f"{chosen} seconds suits this message."
         ideal = chosen
 
     est_scenes = 2 if ideal <= 7 else (3 if ideal <= 24 else 4)

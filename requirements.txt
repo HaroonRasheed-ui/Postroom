@@ -32,3 +32,4 @@ alembic>=1.13
 # live in requirements-lipsync.txt so the core Windows Server install stays lightweight:
 #   pip install -r requirements-lipsync.txt
 segno>=1.6  # pure-Python QR codes (no FFmpeg libqrencode needed)
+tzdata>=2024.1  # time zones on Windows (Riyadh time in history)

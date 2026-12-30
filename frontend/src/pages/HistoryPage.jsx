@@ -19,11 +19,45 @@ import {
 const SOCIAL_PLATFORMS = [
   { key: "all", label: "All Platforms", subtitle: "Every channel", supportsImages: true },
   { key: "linkedin", label: "LinkedIn", subtitle: "Photos & Videos", supportsImages: true },
-  { key: "facebook_page", label: "Facebook", subtitle: "Videos", supportsImages: false },
-  { key: "instagram_reels", label: "Instagram", subtitle: "Videos", supportsImages: false },
-  { key: "tiktok", label: "TikTok", subtitle: "Videos", supportsImages: false },
-  { key: "twitter_x", label: "X (Twitter)", subtitle: "Videos", supportsImages: false },
+  { key: "facebook_page", label: "Facebook", subtitle: "Photos & Videos", supportsImages: true },
+  { key: "instagram_reels", label: "Instagram", subtitle: "Photos & Videos", supportsImages: true },
+  { key: "tiktok", label: "TikTok", subtitle: "Videos", supportsImages: true },
+  { key: "twitter_x", label: "X (Twitter)", subtitle: "Photos & Videos", supportsImages: true },
 ];
+
+// One list of statuses for the cards and the filter: the filter reads the same label the card shows.
+const STATUS_FILTERS = [
+  { key: "all", label: "All statuses" },
+  { key: "ready", label: "Ready" },
+  { key: "published", label: "Published" },
+  { key: "failed", label: "Failed" },
+  { key: "in_progress", label: "In progress" },
+  { key: "expired", label: "Expired" },
+];
+
+function statusBucket(d) {
+  const s = String(d.status_label || d.status || d.image_status || "").toLowerCase();
+  if (s.includes("fail") || s.includes("error") || s.includes("not confirmed") || s.includes("cancel")) return "failed";
+  if (s.includes("expired") || s.includes("deleted")) return "expired";
+  if (s.includes("publishing")) return "in_progress";
+  if (s.includes("published") || s.includes("uploaded") || s.includes("posted")) return "published";
+  if (s.includes("ready") || s.includes("completed") || s.includes("generated")) return "ready";
+  return "in_progress";
+}
+
+// The channel an image post was made for (older drafts have none saved: they were LinkedIn).
+function imagePlatformKey(raw) {
+  const p = String(raw || "").toLowerCase();
+  if (p.includes("facebook")) return "facebook_page";
+  if (p.includes("instagram")) return "instagram_reels";
+  if (p.includes("tiktok")) return "tiktok";
+  if (p === "x" || p.includes("twitter")) return "twitter_x";
+  return "linkedin";
+}
+
+function platformLabel(key) {
+  return (SOCIAL_PLATFORMS.find((p) => p.key === key) || {}).label || "LinkedIn";
+}
 
 const MEDIA_TABS = [
   { key: "all", label: "All" },
@@ -135,7 +169,7 @@ export default function HistoryPage() {
     const imgs = imageItems.map((d) => ({
       uid: `image-${d.id}`,
       kind: "image",
-      platform: "linkedin",
+      platform: imagePlatformKey(d.platform),
       createdAt: d.created_at || "",
       data: d,
     }));
@@ -175,10 +209,7 @@ export default function HistoryPage() {
   const visibleItems = useMemo(() => {
     let list = mediaTab === "all" ? platformItems : platformItems.filter((item) => item.kind === mediaTab);
     if (statusFilter !== "all") {
-      list = list.filter((item) => {
-        const s = String(item.data.status || item.data.image_status || "").toLowerCase();
-        return s === statusFilter.toLowerCase();
-      });
+      list = list.filter((item) => statusBucket(item.data) === statusFilter);
     }
     if (dateFrom) {
       list = list.filter((item) => String(item.createdAt || "").slice(0, 10) >= dateFrom);
@@ -291,11 +322,11 @@ export default function HistoryPage() {
             aria-label="Filter by status"
             className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
           >
-            <option value="all" className="bg-[#0b1020] text-[#eef2ff]">All statuses</option>
-            <option value="completed" className="bg-[#0b1020] text-[#eef2ff]">Completed</option>
-            <option value="published" className="bg-[#0b1020] text-[#eef2ff]">Published</option>
-            <option value="failed" className="bg-[#0b1020] text-[#eef2ff]">Failed</option>
-            <option value="queued" className="bg-[#0b1020] text-[#eef2ff]">Queued</option>
+            {STATUS_FILTERS.map((o) => (
+              <option key={o.key} value={o.key} className="bg-[#0b1020] text-[#eef2ff]">
+                {o.label}
+              </option>
+            ))}
           </select>
           <input
             type="date"
@@ -491,13 +522,13 @@ export default function HistoryPage() {
                       key={item.uid}
                       className="flex flex-col bg-surface border border-line rounded-[12px] overflow-hidden shadow-card transition-all duration-150 hover:border-brand-line"
                       data-type="image"
-                      data-platform="linkedin"
+                      data-platform={item.platform}
                     >
                       <div className="relative aspect-[16/10] bg-brand-soft overflow-hidden border-b border-line">
                         {d.image_url ? (
                           <img
                             src={d.image_url}
-                            alt={d.alt_text || `LinkedIn photo #${d.id}`}
+                            alt={d.alt_text || `${platformLabel(item.platform)} photo #${d.id}`}
                             loading="lazy"
                             className="w-full h-full object-cover block"
                           />
@@ -520,9 +551,9 @@ export default function HistoryPage() {
                       <div className="p-3.5 flex-1 flex flex-col gap-2">
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <PlatformIcon platform="linkedin" size="xs" />
+                            <PlatformIcon platform={item.platform} size="xs" />
                             <strong className="text-[0.875rem] text-brand-text truncate">
-                              LinkedIn photo #{d.id}
+                              {platformLabel(item.platform)} photo #{d.id}
                             </strong>
                           </div>
                         </div>

@@ -212,27 +212,42 @@ def strategize(
     avoid_angle: str,
     brief: str = "",
     platform: str = "linkedin",
+    language: str = "en",
+    facts: list[str] | None = None,
 ) -> dict[str, Any]:
-    brief = (brief or "").strip()[:1200]
+    from services.post_facts import facts_block, language_rule
+
+    brief = (brief or "").strip()[:3000]
     if brief:
         direction = (
-            "The user supplied a campaign brief. Follow that brief and the company profile. "
-            "Stay in this company's industry, offer, and audience."
+            "The user supplied a campaign brief. PRECEDENCE: the brief decides the topic, offer, prices, dates, "
+            "audience and call to action, even when the profile describes another offer; the profile decides "
+            "the business name, voice, approved credentials and wording to avoid. "
+            "Do not drift to a different service of the company when the brief names one."
         )
         user = f"{_profile_block(company)}\n\nCampaign brief:\n{brief}"
+        block = facts_block(facts or [])
+        if block:
+            user += f"\n\n{block}"
     else:
         direction = "No topic was given. Invent one fresh post from the company profile."
         user = _profile_block(company)
     pname, pformat = _platform_caption_rule(platform)
     system = (
         f"You are a senior {pname} creative director and copywriter. "
-        f"{direction} Return only JSON with keys angle, captions, recommended, art_direction. "
+        f"{direction} {language_rule(language)} "
+        "Return only JSON with keys angle, captions, recommended, art_direction, brief_business, "
+        "brief_matches_company. brief_business: a few words naming the kind of business the brief promotes "
+        "(empty if no brief). brief_matches_company: false only when the brief clearly promotes a different "
+        "kind of business than this company (for example a cafe brief in an accounting firm's workspace). "
         "captions is an array of exactly 3 strings, each a complete post with genuinely different hooks. "
         "recommended is 0, 1, or 2. "
         f"Each caption follows this {pname} format: {pformat}. "
         "The first line must stand alone when the feed cuts the rest. "
         "One concrete idea: a buyer moment, a result, or a before and after, with one specific detail. "
-        "Never invent statistics, percentages, prices, client names or results that are not in the profile or brief. "
+        "Never invent statistics, percentages, prices, client names, results, credentials (e.g. certified), "
+        "guarantees, events, links (e.g. link in bio) or penalties that are not in the profile or brief. "
+        "When the brief lists facts, every caption contains all of them. "
         f"Do not reuse this previous angle: {avoid_angle or 'none'}. "
         f"Never use these phrases: {', '.join(BANNED)}. "
         "Match the voice. Use the company name only if the sentence needs it. "
@@ -258,11 +273,14 @@ def strategize(
         recommended = 0
     angle = str(data.get("angle") or "company moment").strip()
     art = str(data.get("art_direction") or "").strip()
+    matches = data.get("brief_matches_company")
     return {
         "angle": angle,
         "captions": captions,
         "recommended": recommended,
         "art_direction": art,
+        "brief_business": str(data.get("brief_business") or "").strip(),
+        "brief_matches_company": not (matches is False or str(matches).strip().lower() == "false"),
     }
 
 
@@ -273,17 +291,28 @@ def edit_caption(
     caption: str,
     art_direction: str,
     platform: str = "linkedin",
+    language: str = "en",
+    facts: list[str] | None = None,
+    missing: list[str] | None = None,
 ) -> dict[str, str]:
+    from services.post_facts import facts_block, language_rule
+
     pname, pformat = _platform_caption_rule(platform)
+    fix = ""
+    if missing:
+        fix = ("The post LOST these facts; put every one back, naturally: " + "; ".join(missing) + ". ")
     system = (
         f"You polish one {pname} post. Return only JSON with keys caption, alt_text, image_brief. "
         f"caption keeps the same idea and this {pname} format: {pformat}. Make the first line sharper and every "
         "sentence specific; keep the hashtags on their own last line. Add no statistics, percentages or claims "
-        "that the post did not already have. "
+        "that the post did not already have. Keep every price, number, date, offer and call to action exactly. "
+        f"{language_rule(language)} {fix}"
         f"Never use these phrases: {', '.join(BANNED)}. "
         "alt_text is one sentence for a screen reader and has no hashtags. "
         "image_brief describes a square photograph of this business's own world (its real places, people, tools, "
         "or the customer moment the post is about), never a generic office or skyline unless that IS the business. "
+        "When the post promotes a specific product or service (a gift box, a drink, a trip, a car), that product "
+        "is clearly visible in the picture. "
         "No words, letters, logos, or interface in the picture. "
         "Use the brand colors only as a color mood."
     )
@@ -292,6 +321,9 @@ def edit_caption(
         f"Caption to tighten:\n{caption}\n\n"
         f"Starting art direction:\n{art_direction or 'A single concrete scene from the caption.'}"
     )
+    block = facts_block(facts or [])
+    if block:
+        user += f"\n\n{block}"
     data = _complete(provider, model, system, user, 0.4)
     from video.social.post_format import format_post
 

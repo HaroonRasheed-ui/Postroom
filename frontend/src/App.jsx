@@ -17,19 +17,13 @@ import ResetPasswordPage from "./pages/ResetPasswordPage";
 import { SPINNER_CLS } from "./ui/classes";
 
 const ControlCenterPage = lazy(() => import("./pages/ControlCenterPage"));
+import SlowLoading from "./components/SlowLoading";
 const CreatePage = lazy(() => import("./pages/CreatePage"));
 
 function HomeRedirect() {
   const { loading, authenticated } = useAuth();
   if (loading) {
-    return (
-      <main className="mx-auto max-w-[1200px] pt-8 pb-16 px-[clamp(1rem,3.2vw,2.5rem)]">
-        <div className="flex items-center gap-2.5 py-6 text-sm text-muted">
-          <span className={SPINNER_CLS} aria-hidden="true" />
-          <span>Loading…</span>
-        </div>
-      </main>
-    );
+    return <SlowLoading />;
   }
   return <Navigate to={authenticated ? "/dashboard" : "/login"} replace />;
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { apiError, apiGet, apiPost } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import SlowLoading from "./SlowLoading";
 import { AUTH_CARD_CLS, AUTH_LAYOUT_CLS, AUTH_MAIN_CLS, BTN_PRIMARY, CARD_CLS, HINT_CLS, SPINNER_CLS } from "../ui/classes";
 import { UiIcon } from "./Icons";
 import NotificationsPopover from "./NotificationsPopover";
@@ -92,14 +93,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
   }
 
   if (loading) {
-    return (
-      <main className="mx-auto max-w-[1200px] pt-8 pb-16 px-[clamp(1rem,3.2vw,2.5rem)]">
-        <div className="flex items-center gap-2.5 py-6 text-sm text-muted">
-          <span className={SPINNER_CLS} aria-hidden="true" />
-          <span className="text-shimmer">Loading workspace…</span>
-        </div>
-      </main>
-    );
+    return <SlowLoading label="Loading workspace…" />;
   }
 
   if (!authenticated) {

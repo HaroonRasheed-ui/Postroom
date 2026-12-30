@@ -11,6 +11,7 @@ import {
 import FlashBanner from "../FlashBanner";
 import { useAuth } from "../../context/AuthContext";
 import { UiIcon } from "../Icons";
+import { accountMismatch } from "../../ui/accountMatch";
 
 const STEP_RAIL_CARD =
   "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-[1.875rem] before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-[linear-gradient(180deg,var(--brand-line),var(--accent-line))] last:before:hidden max-[720px]:before:hidden";
@@ -82,9 +83,12 @@ export default function LinkedInImageWorkspace({
   const [captionText, setCaptionText] = useState(initialDraft?.caption || "");
   const [imageTick, setImageTick] = useState(0);
 
-  const [brief, setBrief] = useState("");
-  const [contentLanguage, setContentLanguage] = useState("en");
-  const [imageFormat, setImageFormat] = useState(linkedinFormats?.[0]?.key || "square");
+  // A reopened draft keeps its brief, language and format, so earlier work can be refined or repeated.
+  const [brief, setBrief] = useState(initialDraft?.brief || "");
+  const [contentLanguage, setContentLanguage] = useState(initialDraft?.content_language || "en");
+  const [imageFormat, setImageFormat] = useState(
+    initialDraft?.image_format || linkedinFormats?.[0]?.key || "square"
+  );
   const [banner, setBanner] = useState(initialFlash || null);
 
   const [generating, setGenerating] = useState(false);
@@ -294,7 +298,7 @@ export default function LinkedInImageWorkspace({
             </p>
             <label>
               Post idea <span>Optional. Leave blank to write from your company profile.</span>
-              <textarea
+              <textarea dir="auto"
                 name="brief"
                 rows={4}
                 placeholder="e.g. Our Q4 ZATCA e-invoicing readiness review for Riyadh CFOs"
@@ -389,6 +393,12 @@ export default function LinkedInImageWorkspace({
                 connected ? (
                   <>
                     Posting as <strong>{postingAs}</strong> on {platformName}.
+                    {accountMismatch(postingAs, company?.company_name) && (
+                      <span className="block mt-1 text-warn">
+                        This account does not look like {company?.company_name}. Check it is the right account
+                        before you publish.
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
@@ -472,7 +482,7 @@ export default function LinkedInImageWorkspace({
               <form onSubmit={handleApprove} className="py-4 px-[1.125rem]">
                 <label className="mt-1">
                   Caption
-                  <textarea
+                  <textarea dir="auto"
                     name="caption"
                     rows={6}
                     maxLength={3000}

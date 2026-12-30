@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -602,6 +603,10 @@ def create_draft(
     image_prompt: str = "",
     image_format: str = "square",
     visual_style: str = "corporate_photography",
+    platform: str | None = None,
+    content_language: str | None = None,
+    brief: str | None = None,
+    facts: list[str] | None = None,
 ) -> dict[str, Any]:
     with session() as conn:
         cur = conn.execute(
@@ -628,6 +633,16 @@ def create_draft(
             ),
         )
         draft_id = int(cur.lastrowid)
+    if platform or content_language or brief or facts:
+        try:  # columns added by migration 0011; an older database simply skips them
+            with session() as conn:
+                conn.execute(
+                    "UPDATE drafts SET platform = ?, content_language = ?, brief = ?, facts_json = ? WHERE id = ?",
+                    (platform, content_language, brief, json.dumps(facts or [], ensure_ascii=False), draft_id),
+                )
+        except Exception:  # noqa: BLE001
+            logging.getLogger("postroom.db").warning("Draft %s: channel/brief columns missing; run migrations",
+                                                     draft_id)
     draft = get_draft(draft_id, company_id)
     if draft is None:
         raise RuntimeError("Draft was not saved")
@@ -786,6 +801,10 @@ def _draft_from_row(row: Any) -> dict[str, Any] | None:
         data["captions"] = json.loads(raw)
     except json.JSONDecodeError:
         data["captions"] = []
+    try:
+        data["facts"] = json.loads(data.get("facts_json") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        data["facts"] = []
     raw_report = data.get("quality_report_json") or ""
     try:
         data["quality_report"] = json.loads(raw_report) if raw_report else None

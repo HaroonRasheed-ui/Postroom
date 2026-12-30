@@ -65,7 +65,7 @@ def run_video_qa(
             "label": "Duration matches target (±1s)",
             "passed": dur_ok,
             "severity": "error" if not dur_ok else "ok",
-            "detail": f"Actual {actual_duration:.1f}s vs target {target_duration:.1f}s.",
+            "detail": f"Measured {actual_duration:.2f}s in the file vs {target_duration:.1f}s chosen.",
             "scene_index": None,
         }
     )
@@ -78,7 +78,7 @@ def run_video_qa(
             "label": "All planned scenes rendered",
             "passed": scenes_ok,
             "severity": "error" if not scenes_ok else "ok",
-            "detail": f"Rendered {rendered_scenes} of {expected_scenes} planned scenes.",
+            "detail": f"{rendered_scenes} scenes found in the file, {expected_scenes} planned.",
             "scene_index": None,
         }
     )

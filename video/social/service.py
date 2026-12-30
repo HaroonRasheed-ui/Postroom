@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from video.social.post_format import format_post
 import json
+import os
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -628,7 +629,10 @@ def publish_video_to_platforms(
 
             from video.social.x_router import publish_x_via_router, select_x_engine
 
-            if plat == "twitter_x" and select_x_engine(company_id) == "selenium":
+            # Browser automation for X is switched off: X's rules forbid scripting its website and can suspend
+            # the account. Posts go through the official API only.
+            if plat == "twitter_x" and os.getenv("X_BROWSER_AUTOMATION", "").strip() == "allow-at-own-risk" \
+                    and select_x_engine(company_id) == "selenium":
                 r = publish_x_via_router(
                     company_id=company_id,
                     user_id=0,
