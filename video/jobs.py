@@ -1203,3 +1203,33 @@ def delete_video_job(job_id: int, company_id: int) -> bool:
             (now, now, job_id, company_id),
         )
     return cur.rowcount == 1
+
+
+# ------------------------------------------------------------------------------------------------ approval
+
+
+def video_fingerprint(job_id: int, caption: str) -> str:
+    """The exact thing a user approves: this video together with this caption."""
+    import hashlib
+
+    return hashlib.sha256(f"job:{int(job_id)}|{(caption or '').strip()}".encode()).hexdigest()
+
+
+def approve_job(job_id: int, company_id: int, caption: str) -> str | None:
+    """Record approval of this video and caption. Returns the fingerprint, or None if the job is not the client's."""
+    fp = video_fingerprint(job_id, caption)
+    with db.session() as conn:
+        cur = conn.execute(
+            "UPDATE video_jobs SET approved_hash = ?, approved_at = ? WHERE id = ? AND company_id = ? "
+            "AND status = 'COMPLETED'",
+            (fp, _now_iso(), int(job_id), int(company_id)),
+        )
+    return fp if cur.rowcount == 1 else None
+
+
+def job_approval_valid(job: dict[str, Any] | None, caption: str) -> bool:
+    """Approved, and the caption being published is exactly the approved one."""
+    if not job:
+        return False
+    approved = str(job.get("approved_hash") or "").strip()
+    return bool(approved) and approved == video_fingerprint(int(job["id"]), caption)

@@ -94,6 +94,7 @@ export default function CreditsChip({ buttonClass }) {
                 </p>
               </div>
             )}
+            {w.allowance_rule && <p className="m-0 mt-1.5 text-[0.75rem] text-muted">{w.allowance_rule}</p>}
           </div>
           <div className="px-4 py-3 grid grid-cols-3 gap-2 text-center border-b border-line">
             <div>

@@ -62,6 +62,19 @@ export default function AccountsPage() {
     loadAccounts();
   }, [loadAccounts]);
 
+  // Honest status per channel: "Publishes automatically" only after a confirmed live post.
+  const [readiness, setReadiness] = useState({});
+  useEffect(() => {
+    apiGet("/api/channels/readiness", { cache: "no-store" })
+      .then(({ data: json, ok }) => {
+        if (!ok) return;
+        const map = {};
+        for (const ch of json.channels || []) map[ch.platform] = ch;
+        setReadiness(map);
+      })
+      .catch(() => {});
+  }, [data]);
+
   async function handleChoose(appKey, choiceId, includeInstagram = false) {
     if (busyAction || !choiceId) return;
     clearFlash();
@@ -321,6 +334,26 @@ export default function AccountsPage() {
                                 ? "Sign in with a LinkedIn account that is an admin of your company Page."
                                 : `Connect ${c.label} to publish directly from Taslim.`}
                     </p>
+                    {readiness[c.platform] && c.status === "connected" && (
+                      <p className="mt-1 mb-0 text-[0.8125rem]">
+                        <span className={statusPillClass(readiness[c.platform].state === "ready" ? "ok" : readiness[c.platform].state === "check_account" ? "err" : "warn")}>
+                          {readiness[c.platform].method}
+                        </span>
+                        {readiness[c.platform].account_matches === false && (
+                          <span className="block mt-1 text-danger">
+                            This account does not look like your business. Disconnect it and connect the right one.
+                          </span>
+                        )}
+                        {readiness[c.platform].platform_review && (
+                          <span className={`block mt-1 ${HINT_CLS}`}>{readiness[c.platform].platform_review}</span>
+                        )}
+                        {readiness[c.platform].last_live_post?.url && (
+                          <a className="block mt-1" href={readiness[c.platform].last_live_post.url} target="_blank" rel="noreferrer">
+                            Last confirmed live post
+                          </a>
+                        )}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 items-center">

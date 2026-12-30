@@ -211,6 +211,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
         <nav className="grid gap-0.5 mt-1 max-[900px]:order-3 max-[900px]:w-full max-[900px]:flex max-[900px]:flex-wrap max-[900px]:gap-1 max-[900px]:mt-0" aria-label="Main">
           <GroupLabel collapsed={collapsed}>Workspace</GroupLabel>
           <NavItem to="/dashboard" icon="dashboard" label="Dashboard" section="dashboard" active={pathname === "/dashboard"} collapsed={collapsed} />
+          <NavItem to="/calendar" icon="calendar" label="Calendar" section="history" active={pathname === "/calendar"} collapsed={collapsed} />
           <NavItem to="/history" icon="history" label="Content history" section="history" active={pathname === "/history"} collapsed={collapsed} />
           <NavItem to="/accounts" icon="accounts" label="Social accounts" section="accounts" active={pathname === "/accounts"} collapsed={collapsed} />
 

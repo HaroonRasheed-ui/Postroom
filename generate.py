@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import io
 import json
 import logging
@@ -484,6 +485,12 @@ def _postprocess_image_bytes(
     return out.getvalue(), logo_applied
 
 
+# Which model made the last picture in this thread ("paid:openai" or "free:<service>"), for cost records.
+LAST_IMAGE_SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar("last_image_source", default="")
+# Set when the client or platform spending limit is reached: paid image models are skipped.
+FORCE_FREE_IMAGES: contextvars.ContextVar[bool] = contextvars.ContextVar("force_free_images", default=False)
+
+
 def render_image_bytes(
     prompt: str,
     provider: str = "openai",
@@ -494,12 +501,17 @@ def render_image_bytes(
 ) -> tuple[bytes, QualityReport]:
     fmt = resolve_linkedin_format(image_format)
     source = image_source()
+    if FORCE_FREE_IMAGES.get() and source in ("auto", "paid", "free_first"):
+        source = "free"  # spending limit reached: free image models only, nothing is charged
+    LAST_IMAGE_SOURCE.set("")
     blob: bytes | None = None
     paid_error: Exception | None = None
     if source in ("auto", "paid"):
         # Paid model first (best quality, cheapest settings). Out of credit or failing: the free models below.
         try:
             blob = _paid_image_blob(prompt, provider, fmt)
+            if blob is not None:
+                LAST_IMAGE_SOURCE.set(f"paid:{provider}")
         except Exception as exc:  # a failing paid model must not stop the post
             paid_error = exc
             from services.provider_alerts import (
@@ -519,9 +531,12 @@ def render_image_bytes(
         free = cloudflare_post_image(free_prompt, fmt.width, fmt.height, negative=negative)
         if free:
             blob, free_source = free
+            LAST_IMAGE_SOURCE.set(f"free:{free_source}")
             logger.info("Post image made free with %s", free_source)
     if blob is None and source == "free_first":
         blob = _paid_image_blob(prompt, provider, fmt)
+        if blob is not None:
+            LAST_IMAGE_SOURCE.set(f"paid:{provider}")
     if blob is None:
         raise GenerationError(
             "The image could not be made right now: the paid image model and the free image services all failed"

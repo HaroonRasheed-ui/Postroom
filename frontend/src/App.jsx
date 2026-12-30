@@ -8,6 +8,7 @@ import AccountsPage from "./pages/AccountsPage";
 import DashboardPage from "./pages/DashboardPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import HistoryPage from "./pages/HistoryPage";
+import CalendarPage from "./pages/CalendarPage";
 import IntegrationsPage from "./pages/IntegrationsPage";
 import NotificationsPage from "./pages/NotificationsPage";
 import LoginPage from "./pages/LoginPage";
@@ -86,6 +87,14 @@ export default function App() {
           <Route
             path="/video-studio"
             element={<Navigate to="/create?platform=facebook_page" replace />}
+          />
+          <Route
+            path="/calendar"
+            element={
+              <ProtectedRoute>
+                <CalendarPage />
+              </ProtectedRoute>
+            }
           />
           <Route
             path="/history"

@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiError, apiGet, apiPost, apiPut } from "../api/client";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PANEL_CLS, SECTION_TITLE_CLS } from "../ui/classes";
+import CostsPanel from "../components/CostsPanel";
 
 const SETTING_FIELDS = [
   { key: "credit_usd", label: "Price of 1 credit (USD)", step: "0.01", hint: "What a client pays per credit." },
   { key: "markup", label: "Markup on AI cost", step: "0.1", hint: "2 = clients pay twice the provider cost." },
-  { key: "demo_credits", label: "Demo licence credits", step: "1", hint: "Given once with a Demo licence." },
-  { key: "monthly_budget_usd", label: "Monthly AI budget (USD)", step: "1", hint: "Pauses paid videos platform wide. 0 = no cap." },
+  { key: "demo_credits", label: "Demo licence credits", step: "1", hint: "Given once with a Demo licence, whatever the tier. Changing it updates every demo client." },
+  { key: "monthly_budget_usd", label: "Monthly AI budget (USD)", step: "1", hint: "Pauses paid work platform wide (videos, paid pictures, motion). 0 = no cap." },
   { key: "low_balance_pct", label: "Low balance alert (%)", step: "1", hint: "Alert client and admin at this % of the plan." },
 ];
 
@@ -190,6 +191,8 @@ export default function CreditsTab({ isSuper, onBanner }) {
           ))}
         </section>
       )}
+
+      {isSuper && <CostsPanel onBanner={onBanner} />}
 
       <section className={`${PANEL_CLS} grid gap-1`}>
         <h2 className={SECTION_TITLE_CLS}>Client balances</h2>

@@ -95,6 +95,10 @@ async def lifespan(_app: FastAPI):
     from services.license_reminders import reminder_loop
 
     _reminder_task = asyncio.create_task(reminder_loop(stop_event))  # noqa: F841 - stops with stop_event
+    # Calendar: publishes scheduled posts and videos once, every minute (several processes are safe).
+    from services.scheduler import scheduler_loop
+
+    _schedule_task = asyncio.create_task(scheduler_loop(stop_event))  # noqa: F841 - stops with stop_event
     import threading
 
     worker_stop = threading.Event()
@@ -788,6 +792,7 @@ class StudioGeneratePayload(BaseModel):
     image_format: str = "square"
     visual_style: str = "auto"
     platform: str = "linkedin"
+    price_choice: str = ""  # "brief" or "saved" after a price conflict was shown
 
 
 # Caption guidance per platform for image posts (the image itself works on every platform).
@@ -1828,6 +1833,8 @@ async def api_x_dual_engine_publish(request: Request):
     idempotency_key = body.get("idempotency_key")
     job_id = body.get("job_id")
     video_path = None
+    if job_id is None:
+        return JSONResponse({"ok": False, "message": "Publish from an approved video."}, status_code=400)
     if job_id is not None:
         from video import jobs as vjobs
         from video.storage import get_video_storage
@@ -1835,6 +1842,9 @@ async def api_x_dual_engine_publish(request: Request):
         job = vjobs.get_job_for_company(int(job_id), cid)
         if not job:
             return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
+        if not vjobs.job_approval_valid(job, caption):
+            return JSONResponse({"ok": False, "message": "Approve this video and caption before publishing."},
+                                status_code=409)
         assets = vjobs.list_job_assets(int(job_id), cid)
         primary = next((a for a in assets if a.get("asset_type") == "composed_video"), None) or next(
             (a for a in assets if a.get("asset_type") == "video"), None
@@ -3006,17 +3016,17 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
     except Exception:  # noqa: BLE001
         offers = []
     src_text = (fact_brief or brief).lower()
-    brief_numbers = post_facts._numbers(fact_brief or brief)
+    brief_prices = post_facts.price_numbers(fact_brief or brief)
     for o in offers:
         name = str(o.get("name") or "").strip()
         if not name or name.lower() not in src_text:
             continue
         price = str(o.get("price") or "").strip()
         offer_price_nums = post_facts._numbers(price)
-        if price and brief_numbers and offer_price_nums and not offer_price_nums & brief_numbers:
+        if price and brief_prices and offer_price_nums and not offer_price_nums & brief_prices:
             offer_notes.append(f"The brief's price differs from the saved offer \"{name}\" ({price}). "
-                               "The brief was used; check which is correct.")
-        elif price and not brief_numbers:
+                               "You chose the brief's price.")
+        elif price and not brief_prices:
             offer_facts.append(f"{name}: {price}")
         for key in ("valid_until", "call_to_action"):
             if o.get(key) and str(o[key]).lower() not in src_text:
@@ -3153,15 +3163,10 @@ def _do_studio_generate(
             facts=[{"fact": f, "kept": f not in missing} for f in facts],
         )
         brand = resolve_brand_guidelines(company)
-        from services.usage_tracker import record_usage
+        from services import cost_book
 
-        record_usage(
-            company_id=int(company["id"]),
-            resource_type="image",
-            provider=provider,
-            model=str(draft.get("model") or ""),
-            ref_id=int(draft["id"]),
-        )
+        paid_ok, _why = cost_book.paid_allowed(int(company["id"]), cost_book.image_cost(f"paid:{provider}"))
+        generate.FORCE_FREE_IMAGES.set(not paid_ok)
         png_bytes, report = generate.render_image_bytes(
             img_plan.prompt,
             provider=provider,
@@ -3169,6 +3174,8 @@ def _do_studio_generate(
             brand=brand,
             plan=img_plan,
         )
+        cost_book.record_image(int(company["id"]), int(draft["id"]), generate.LAST_IMAGE_SOURCE.get(), provider,
+                               str(draft.get("model") or ""))
         # One logo only: the image step already places the brand logo on the calmest corner when one is set.
         trans_logo = None if getattr(report, "logo_applied", False) else company_logo_path(company["id"])
         if trans_logo:
@@ -3230,12 +3237,30 @@ def api_studio_generate(request: Request, payload: StudioGeneratePayload):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
+    # D-03: a price in the brief that differs from the saved offer stops generation until the user chooses.
+    from services import post_facts
+
+    brief = payload.brief
+    try:
+        offers, _facts = db.company_offers(db.get_company(int(company["id"])) or company)
+    except Exception:  # noqa: BLE001
+        offers = []
+    conflicts = post_facts.price_conflicts(brief, offers)
+    if conflicts and payload.price_choice not in ("brief", "saved"):
+        c = conflicts[0]
+        return JSONResponse({
+            "ok": False, "code": "price_conflict", "conflicts": conflicts,
+            "message": f"The brief says {c['brief_price']} but the saved offer \"{c['offer']}\" says "
+                       f"{c['saved_price']}. Choose which price to use before anything is made.",
+        }, status_code=409)
+    if conflicts and payload.price_choice == "saved":
+        brief = post_facts.use_saved_price(brief, conflicts)
     ok, status_code, message, draft = _do_studio_generate(
         company,
         provider=payload.provider,
         model_openai=payload.model_openai,
         model_gemini=payload.model_gemini,
-        brief=payload.brief,
+        brief=brief,
         content_language=payload.content_language,
         image_format=payload.image_format,
         visual_style=payload.visual_style,
@@ -3324,7 +3349,9 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
     caption = (draft.get("caption") or "").strip() if draft else ""
     if draft is None or not caption:
         return False, 400, "Generate a post before publishing.", ""
-    if not draft.get("approved"):
+    if not db.draft_approval_valid(draft):
+        if draft.get("approved"):
+            return False, 409, "This version changed after it was approved. Approve it again before posting.", ""
         return False, 400, "Approve the caption before posting.", ""
     if draft.get("image_status") == db.PUBLISH_UNCONFIRMED:
         await run_in_threadpool(db.acknowledge_unconfirmed_publish, draft["id"], company["id"])
@@ -3400,6 +3427,9 @@ async def _do_studio_publish(company: dict, draft_id: int) -> tuple[bool, int, s
             image_expires_at=temp_storage.compute_expiry_iso(),
         )
     )
+    live_url = f"https://www.linkedin.com/feed/update/{post_id}/" if post_id else ""
+    await run_in_threadpool(db.record_draft_published, draft["id"], company["id"], "linkedin_personal",
+                            url=live_url, post_id=post_id)
     from video_engine.brand_learning import forget as _forget_style
 
     _forget_style(company["id"])  # the next post or video learns from this approved one
@@ -3567,25 +3597,14 @@ def api_social_publish(request: Request, payload: SocialMultiPublishPayload):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    caption = (payload.caption or "").strip()
-    image_bytes: bytes | None = None
-    public_image_url: str | None = None
-    if payload.draft_id is not None:
-        draft = db.get_draft(payload.draft_id, company["id"])
-        if draft is None:
-            return JSONResponse({"ok": False, "message": "Draft not found."}, status_code=404)
-        if not caption:
-            caption = (draft.get("caption") or "").strip()
-        image_bytes = _load_draft_image_bytes(draft)
-        if image_bytes:
-            public_image_url = social_service.signed_public_image_url(payload.draft_id, company["id"])
-    return social_service.publish_post_to_platforms(
-        company_id=company["id"],
-        platforms=payload.platforms,
-        caption=caption,
-        image_bytes=image_bytes,
-        public_image_url=public_image_url,
-    )
+    if payload.draft_id is None:
+        return JSONResponse({"ok": False, "message": "Publish from an approved post."}, status_code=400)
+    from services.publish_service import PublishBlocked, publish_draft
+
+    try:
+        return publish_draft(company, payload.draft_id, payload.platforms, caption=payload.caption)
+    except PublishBlocked as exc:
+        return JSONResponse({"ok": False, "code": exc.code, "message": str(exc)}, status_code=exc.status)
 
 
 @app.post("/api/meta/publish")
@@ -3593,31 +3612,123 @@ def api_meta_publish(request: Request, payload: MetaPublishPayload):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
-    caption = (payload.caption or "").strip()
-    image_bytes: bytes | None = None
-    public_image_url: str | None = None
-    if payload.draft_id is not None:
-        draft = db.get_draft(payload.draft_id, company["id"])
-        if draft is None:
-            return JSONResponse({"ok": False, "message": "Draft not found."}, status_code=404)
-        if not caption:
-            caption = (draft.get("caption") or "").strip()
-        image_bytes = _load_draft_image_bytes(draft)
-        if image_bytes:
-            public_image_url = social_service.signed_public_image_url(payload.draft_id, company["id"])
+    if payload.draft_id is None:
+        return JSONResponse({"ok": False, "message": "Publish from an approved post."}, status_code=400)
+    from services.publish_service import PublishBlocked, publish_draft
+
     try:
-        result = social_service.publish_post_to_meta(
-            company_id=company["id"],
-            platform=payload.platform,
-            caption=caption,
-            image_bytes=image_bytes,
-            public_image_url=public_image_url,
-        )
-    except social_service.SocialAuthError as exc:
-        return JSONResponse({"ok": False, "message": str(exc), "needs_reconnect": True}, status_code=401)
-    except social_service.SocialPublishingError as exc:
-        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400 if not exc.retryable else 502)
-    return result
+        res = publish_draft(company, payload.draft_id, [payload.platform], caption=payload.caption)
+    except PublishBlocked as exc:
+        return JSONResponse({"ok": False, "code": exc.code, "message": str(exc)}, status_code=exc.status)
+    first = (res.get("results") or [{}])[0]
+    if first.get("needs_reconnect"):
+        return JSONResponse({"ok": False, "message": first.get("message"), "needs_reconnect": True}, status_code=401)
+    if not first.get("ok"):
+        return JSONResponse({"ok": False, "message": first.get("message") or "Could not publish."}, status_code=502)
+    return first
+
+
+class SchedulePayload(BaseModel):
+    kind: str = "image"  # image | video
+    draft_id: int | None = None
+    job_id: int | None = None
+    platforms: list[str] = []
+    caption: str = ""
+    when: str = ""  # local date and time in Riyadh time, e.g. 2027-01-05T09:30
+
+
+class ReschedulePayload(BaseModel):
+    when: str = ""
+
+
+def _schedule_error(exc: Exception) -> JSONResponse:
+    return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+
+
+@app.get("/api/schedule")
+def api_schedule_list(request: Request, start: str = "", end: str = ""):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import scheduler
+
+    try:
+        items = scheduler.list_for(int(company["id"]), start=start or None, end=end or None)
+    except scheduler.ScheduleError as exc:
+        return _schedule_error(exc)
+    return {"ok": True, "items": items, "timezone": "Riyadh time"}
+
+
+@app.post("/api/schedule")
+def api_schedule_create(request: Request, payload: SchedulePayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    if request.session.get("impersonator_id"):
+        return JSONResponse({"ok": False, "message": "Only the client can schedule their own posts. Send it to "
+                             "them for approval instead."}, status_code=403)
+    from services import scheduler
+
+    try:
+        item = scheduler.create(int(company["id"]), kind=payload.kind, platforms=payload.platforms,
+                                when=payload.when, draft_id=payload.draft_id, job_id=payload.job_id,
+                                caption=payload.caption, created_by=company.get("user_id"))
+    except scheduler.ScheduleError as exc:
+        return _schedule_error(exc)
+    return {"ok": True, "item": item, "message": f"Scheduled for {item.get('when_label')}."}
+
+
+@app.post("/api/schedule/{schedule_id}/move")
+def api_schedule_move(request: Request, schedule_id: int, payload: ReschedulePayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import scheduler
+
+    try:
+        item = scheduler.reschedule(int(company["id"]), schedule_id, payload.when)
+    except scheduler.ScheduleError as exc:
+        return _schedule_error(exc)
+    return {"ok": True, "item": item, "message": f"Moved to {item.get('when_label')}."}
+
+
+@app.post("/api/schedule/{schedule_id}/retry")
+def api_schedule_retry(request: Request, schedule_id: int):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import scheduler
+
+    try:
+        item = scheduler.retry_now(int(company["id"]), schedule_id)
+    except scheduler.ScheduleError as exc:
+        return _schedule_error(exc)
+    return {"ok": True, "item": item, "message": "Queued again. It goes out within a minute."}
+
+
+@app.post("/api/schedule/{schedule_id}/cancel")
+def api_schedule_cancel(request: Request, schedule_id: int):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import scheduler
+
+    if not scheduler.cancel(int(company["id"]), schedule_id):
+        return JSONResponse({"ok": False, "message": "Only a scheduled or failed post can be cancelled."},
+                            status_code=400)
+    return {"ok": True, "message": "Cancelled. Nothing will be posted."}
+
+
+@app.get("/api/drafts/{draft_id}/versions")
+def api_draft_versions(request: Request, draft_id: int):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    draft = db.get_draft(draft_id, int(company["id"]))
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    return {"ok": True, "version": draft.get("version") or 1, "approval_valid": draft.get("approval_valid"),
+            "published": draft.get("published"), "versions": db.list_draft_versions(draft_id, int(company["id"]))}
 
 
 @app.post("/api/studio/publish")
@@ -3656,15 +3767,10 @@ def _do_studio_regenerate_image(
     img_plan = None
     try:
         brand = resolve_brand_guidelines(company)
-        from services.usage_tracker import record_usage
+        from services import cost_book
 
-        record_usage(
-            company_id=int(company["id"]),
-            resource_type="image",
-            provider=provider,
-            model=str(draft.get("model") or ""),
-            ref_id=int(draft["id"]),
-        )
+        paid_ok, _why = cost_book.paid_allowed(int(company["id"]), cost_book.image_cost(f"paid:{provider}"))
+        generate.FORCE_FREE_IMAGES.set(not paid_ok)
         if not edited_prompt:
             img_plan = generate.build_image_plan(
                 company,
@@ -3681,6 +3787,8 @@ def _do_studio_regenerate_image(
             brand=brand,
             plan=img_plan,
         )
+        cost_book.record_image(int(company["id"]), int(draft["id"]), generate.LAST_IMAGE_SOURCE.get(), provider,
+                               str(draft.get("model") or ""))
         # One logo only: the image step already places the brand logo on the calmest corner when one is set.
         trans_logo = None if getattr(report, "logo_applied", False) else company_logo_path(company["id"])
         if trans_logo:
@@ -3695,12 +3803,132 @@ def _do_studio_regenerate_image(
             visual_style=img_plan.visual_style.key if img_plan else style_key,
             approved=0,
         )
+        try:  # a new picture starts without a text layer
+            db.set_draft_overlay(draft["id"], company["id"], base_image_key="", overlay=None)
+        except Exception:  # noqa: BLE001
+            logger.debug("overlay reset skipped", exc_info=True)
         return True, "Image regenerated. Review and approve before posting.", db.get_draft(draft["id"], company["id"])
     except generate.GenerationError as exc:
         return False, f"Could not regenerate the image: {exc}", draft
     except Exception as exc:  # noqa: BLE001
         logger.exception("Image regeneration failed for draft %s", draft["id"])
         return False, f"Could not regenerate the image: {exc}", draft
+
+
+class ImageTextPayload(BaseModel):
+    draft_id: int
+    headline: str = ""
+    second_line: str = ""
+    price: str = ""
+    position: str = "bottom"
+    size: str = "medium"
+
+
+@app.post("/api/studio/image-text")
+def api_studio_image_text(request: Request, payload: ImageTextPayload):
+    """Text on image: change headline, second line or price over the same picture. No new picture is made and no
+    image allowance is used. The result is a new version that needs approval again."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import image_text
+
+    creator_id = _scoped_creator_id(company)
+    draft = db.get_draft(payload.draft_id, company["id"], created_by=creator_id)
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    if draft.get("published"):
+        return JSONResponse({"ok": False, "message": "This post is already live. Make a copy for new text."},
+                            status_code=409)
+    base_key = (draft.get("base_image_key") or draft.get("image_key") or "").strip()
+    base_bytes = temp_storage.get_storage().get_bytes(base_key) if base_key else None
+    if not base_bytes:
+        base_bytes = _load_draft_image_bytes(draft)
+        base_key = (draft.get("image_key") or "").strip()
+    if not base_bytes:
+        return JSONResponse({"ok": False, "message": "The picture is missing or expired. Make a new picture first."},
+                            status_code=400)
+    overlay = image_text.clean_overlay(payload.model_dump())
+    warnings: list[str] = []
+    offers, _facts = db.company_offers(db.get_company(int(company["id"])) or company)
+    saved_prices = [str(o.get("price") or "").strip() for o in offers if str(o.get("price") or "").strip()]
+    if overlay["price"] and saved_prices:
+        norm = lambda v: "".join(ch for ch in v if ch.isdigit())  # noqa: E731
+        if norm(overlay["price"]) not in {norm(p) for p in saved_prices}:
+            warnings.append(f"The price on the picture is not one of your saved offers ({', '.join(saved_prices)}).")
+    try:
+        png, render_warnings = image_text.render(base_bytes, overlay)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Text on image failed for draft %s", draft["id"])
+        return JSONResponse({"ok": False, "message": f"Could not place the text: {exc}"}, status_code=500)
+    warnings += render_warnings
+    _store_draft_image(
+        draft["id"], company["id"], png,
+        json.dumps({**(draft.get("quality_report") or {}), "text_overlay": overlay}),
+        approved=0,
+    )
+    db.set_draft_overlay(draft["id"], company["id"], base_image_key=base_key,
+                         overlay=overlay if any(overlay[k] for k in ("headline", "second_line", "price")) else None)
+    fresh = db.get_draft(draft["id"], company["id"])
+    msg = "Text updated on the same picture. Review it and approve this new version."
+    return {"ok": True, "message": msg, "warnings": warnings, "draft": fresh, "has_image": _draft_has_image(fresh),
+            "saved_prices": saved_prices}
+
+
+@app.post("/api/studio/own-photo")
+async def api_studio_own_photo(request: Request, draft_id: int = Form(), photo: UploadFile = File(...)):
+    """Use the client's own photo for the post (no AI picture, no image allowance). The logo is added once."""
+    company = await run_in_threadpool(_require_company_api, request)
+    if isinstance(company, JSONResponse):
+        return company
+    import io as _io
+
+    from PIL import Image as _Image
+
+    from video_engine.logo_system import company_logo_path, composite_logo_on_image_bytes
+
+    creator_id = _scoped_creator_id(company)
+    draft = await run_in_threadpool(db.get_draft, draft_id, company["id"], created_by=creator_id)
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    if draft.get("published"):
+        return JSONResponse({"ok": False, "message": "This post is already live."}, status_code=409)
+    raw = await photo.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        return JSONResponse({"ok": False, "message": "Choose a photo under 12 MB."}, status_code=400)
+    try:
+        img = _Image.open(_io.BytesIO(raw))
+        img.load()
+        img = img.convert("RGB")
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"ok": False, "message": "That file is not a photo Taslim can read (use JPG or PNG)."},
+                            status_code=400)
+    # Fit the photo to the post's format (centre crop), like the generated pictures.
+    ratios = {"square": (1, 1), "portrait": (4, 5), "landscape": (1.91, 1), "story": (9, 16)}
+    rw, rh = ratios.get(str(draft.get("image_format") or "square"), (1, 1))
+    w, h = img.size
+    target = rw / rh
+    if w / h > target:
+        nw = int(h * target)
+        img = img.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    else:
+        nh = int(w / target)
+        img = img.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    if img.size[0] > 1600:
+        img = img.resize((1600, int(1600 * img.size[1] / img.size[0])))
+    buf = _io.BytesIO()
+    img.save(buf, "PNG")
+    png = buf.getvalue()
+    logo = company_logo_path(company["id"])
+    if logo:
+        png = composite_logo_on_image_bytes(png, logo, corner="top_right")
+    await run_in_threadpool(lambda: _store_draft_image(
+        draft["id"], company["id"], png,
+        json.dumps({"source": "client_photo", "transparent_logo_applied": bool(logo)}), approved=0))
+    await run_in_threadpool(lambda: db.set_draft_overlay(draft["id"], company["id"], base_image_key="", overlay=None))
+    fresh = await run_in_threadpool(db.get_draft, draft["id"], company["id"])
+    return {"ok": True, "message": "Your photo is in place. Add text if you like, then approve this version.",
+            "draft": fresh, "has_image": _draft_has_image(fresh)}
 
 
 @app.post("/studio/regenerate-image")
@@ -4202,6 +4430,17 @@ def api_accounts_get(request: Request):
         "is_admin": bool(company.get("is_admin")),
         "flash": _pop_flash(request),
     }
+
+
+@app.get("/api/channels/readiness")
+def api_channel_readiness(request: Request):
+    """Which channels really publish automatically, and what is missing for the others."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import channel_readiness
+
+    return {"ok": True, "channels": channel_readiness.for_company(int(company["id"]))}
 
 
 @app.get("/api/social/tiktok/creator-info")

@@ -12,6 +12,8 @@ import FlashBanner from "../FlashBanner";
 import { useAuth } from "../../context/AuthContext";
 import { UiIcon } from "../Icons";
 import { accountMismatch } from "../../ui/accountMatch";
+import ScheduleBox, { LiveLinks } from "./ScheduleBox";
+import ImageTextEditor from "./ImageTextEditor";
 
 const STEP_RAIL_CARD =
   "relative ml-11 mb-3.5 max-[720px]:ml-0 bg-surface border border-line rounded-[14px] pt-4 px-5 pb-5 max-[720px]:p-4 shadow-card transition-[border-color,box-shadow] duration-150 focus-within:border-brand-line focus-within:shadow-[0_0_0_3px_var(--brand-soft),var(--shadow-card)] before:content-[''] before:absolute before:-left-[1.875rem] before:top-11 before:-bottom-3.5 before:w-0.5 before:bg-[linear-gradient(180deg,var(--brand-line),var(--accent-line))] last:before:hidden max-[720px]:before:hidden";
@@ -113,10 +115,13 @@ export default function LinkedInImageWorkspace({
 
   const anyBusy = generating || approving || publishing || revising || regenerating;
 
-  async function handleGenerate(e) {
-    e.preventDefault();
+  const [priceConflict, setPriceConflict] = useState(null);
+
+  async function handleGenerate(e, priceChoice = "") {
+    e?.preventDefault?.();
     if (anyBusy) return;
     setBanner(null);
+    setPriceConflict(null);
     setGenerating(true);
     try {
       const { resp, data, ok } = await apiPost("/api/studio/generate", {
@@ -127,7 +132,12 @@ export default function LinkedInImageWorkspace({
         content_language: contentLanguage,
         image_format: imageFormat,
         platform: platformKey,
+        price_choice: priceChoice,
       });
+      if (data?.code === "price_conflict") {
+        setPriceConflict(data);
+        return;
+      }
       if (!ok) {
         setBanner({
           message: apiError(resp, data, "Could not generate the post."),
@@ -366,6 +376,23 @@ export default function LinkedInImageWorkspace({
               Taslim writes the caption and designs the image. You can edit the caption and
               approve it before anything is published.
             </p>
+            {priceConflict && (
+              <div className="mb-3 p-3 rounded-[10px] border border-warn bg-warn-soft grid gap-2" role="alert">
+                <p className="m-0 font-semibold text-warn">Two different prices</p>
+                <p className="m-0 text-[0.875rem]" dir="auto">{priceConflict.message}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={BTN_PRIMARY} onClick={() => handleGenerate(null, "saved")}>
+                    Use the saved price ({priceConflict.conflicts?.[0]?.saved_price})
+                  </button>
+                  <button type="button" className={BTN_GHOST} onClick={() => handleGenerate(null, "brief")}>
+                    Use the brief&apos;s price ({priceConflict.conflicts?.[0]?.brief_price})
+                  </button>
+                </div>
+                <p className={`${HINT_CLS} m-0`}>
+                  To change a saved price, edit it in Settings › Services, offers and approved facts.
+                </p>
+              </div>
+            )}
             <button
               type="submit"
               className={`${BTN_PRIMARY} w-full min-h-12 text-[1.0625rem]`}
@@ -480,7 +507,7 @@ export default function LinkedInImageWorkspace({
                 </p>
                 <p className="mt-1.5 mb-3 whitespace-pre-wrap">{draft.caption}</p>
               </div>
-            ) : !draft.approved ? (
+            ) : !(draft.approval_valid ?? draft.approved) ? (
               <form onSubmit={handleApprove} className="py-4 px-[1.125rem]">
                 <label className="mt-1">
                   Caption
@@ -573,6 +600,37 @@ export default function LinkedInImageWorkspace({
                     <Link to="/accounts">Connect {platformName}</Link> to publish, or download the image.
                   </p>
                 )}
+                {!impersonating && hasImage && (
+                  <ScheduleBox
+                    kind="image"
+                    draftId={draft.id}
+                    platforms={[publishKey]}
+                    disabled={anyBusy || !connected}
+                    onDone={(msg, ok) => setBanner({ message: msg, kind: ok ? "ok" : "error" })}
+                  />
+                )}
+                <LiveLinks published={draft.published} />
+                <p className={`${HINT_CLS} mt-2 mb-0`}>
+                  Version {draft.version || 1}. Editing the caption or picture creates a new version that needs approval
+                  again.
+                </p>
+              </div>
+            )}
+
+            {hasImage && !draft.linkedin_post_id && !Object.keys(draft.published || {}).length && (
+              <div className="py-4 px-[1.125rem] border-t border-line">
+                <ImageTextEditor
+                  draft={draft}
+                  disabled={anyBusy}
+                  onSaved={(fresh, message, ok) => {
+                    if (fresh) {
+                      setDraft(fresh);
+                      setCaptionText(fresh.caption || captionText);
+                      setImageTick((t) => t + 1);
+                    }
+                    setBanner({ message, kind: ok ? "ok" : "error" });
+                  }}
+                />
               </div>
             )}
 

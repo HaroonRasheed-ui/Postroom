@@ -297,3 +297,61 @@ def admin_health(admin: dict[str, Any] = Depends(require_admin)):
         add("budget", "Monthly AI budget", "warn", str(exc)[:120])
     summary = {k: sum(1 for c in checks if c["state"] == k) for k in ("ok", "warn", "error")}
     return {"ok": True, "checks": checks, "summary": summary}
+
+
+# ------------------------------------------------------------------------------------- costs and readiness
+
+
+@router.get("/api/admin/costs")
+def admin_costs(admin: dict[str, Any] = Depends(require_super_admin)):
+    """A-01: provider cost, client charges, refunds and limits per client this month, plus channel readiness.
+    Shows names and figures only, never client content."""
+    from services import channel_readiness, cost_book
+
+    report = cost_book.admin_report()
+    readiness = []
+    for c in db.list_all_companies():
+        if int(c.get("is_admin") or 0):
+            continue
+        try:
+            states = channel_readiness.for_company(int(c["id"]))
+        except Exception:  # noqa: BLE001
+            states = []
+        connected = [s for s in states if s["connected"]]
+        if not connected:
+            continue
+        readiness.append({"company_id": int(c["id"]), "company_name": c.get("company_name"),
+                          "channels": [{k: s[k] for k in ("label", "state", "method", "account_name",
+                                                           "account_matches", "platform_review")} for s in connected]})
+    # F-16: sign-in return addresses and Instagram media links must use the permanent domain, not a tunnel.
+    domain_warning = ""
+    try:
+        from video.social import service as social_service
+
+        base = social_service.active_media_url_source().get("base_url") or ""
+        if "ngrok" in base or "trycloudflare" in base or base.startswith("http://"):
+            domain_warning = (f"Media and sign-in links use a temporary address ({base}). Set PUBLIC_MEDIA_BASE_URL to "
+                              "the permanent https domain and update each platform's return address, then reconnect.")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, **report, "readiness": readiness, "domain_warning": domain_warning}
+
+
+class CostLimitPayload(BaseModel):
+    limit_usd: float = 0.0
+
+
+@router.put("/api/admin/clients/{company_id}/cost-limit")
+def admin_cost_limit(company_id: int, payload: CostLimitPayload, request: Request,
+                     admin: dict[str, Any] = Depends(require_super_admin)):
+    if payload.limit_usd < 0:
+        return _bad(ValueError("The limit cannot be negative."))
+    before = db.get_company(company_id) or {}
+    with db.session() as conn:
+        conn.execute("UPDATE companies SET monthly_cost_limit_usd = ? WHERE id = ?",
+                     (float(payload.limit_usd) or None, int(company_id)))
+    db.insert_admin_audit_log(actor_admin_id=int(admin["id"]), action="client_cost_limit",
+                              target_company_id=int(company_id), before={"limit": before.get("monthly_cost_limit_usd")},
+                              after={"company_id": company_id, "limit": payload.limit_usd},
+                              ip_address=_client_ip(request))
+    return {"ok": True, "message": "Monthly limit saved." if payload.limit_usd else "Limit removed."}

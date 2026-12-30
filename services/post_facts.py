@@ -137,3 +137,45 @@ def dumps(facts: list[str], missing: list[str]) -> list[dict[str, Any]]:
 
 
 __all__ = ["LANGUAGE_NAMES", "dumps", "extract_facts", "facts_block", "language_ok", "language_rule", "missing_facts"]
+
+
+_CUR = r"(?:SAR|SR|S\.R\.|USD|AED|\$|ريال|ر\.س|riyals?)"
+_PRICE = re.compile(rf"(?:{_CUR}\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*{_CUR})", re.I)
+
+
+def price_mentions(text: str) -> list[str]:
+    """Price expressions with a currency ("SAR 3,500", "3500 ريال", "$99")."""
+    return [m.group(0).strip() for m in _PRICE.finditer(text or "")]
+
+
+def price_numbers(text: str) -> set[str]:
+    out: set[str] = set()
+    for m in price_mentions(text):
+        out |= _numbers(m)
+    return out
+
+
+def price_conflicts(brief: str, offers: list[dict]) -> list[dict]:
+    """Saved offers named in the brief whose saved price differs from the price written in the brief."""
+    low = (brief or "").lower()
+    brief_prices = price_numbers(brief)
+    found = []
+    if not brief_prices:
+        return found
+    for o in offers or []:
+        name = str(o.get("name") or "").strip()
+        price = str(o.get("price") or "").strip()
+        if not name or not price or name.lower() not in low:
+            continue
+        saved = _numbers(price)
+        if saved and not saved & brief_prices:
+            found.append({"offer": name, "saved_price": price, "brief_price": ", ".join(price_mentions(brief))})
+    return found
+
+
+def use_saved_price(brief: str, conflicts: list[dict]) -> str:
+    """Replace the brief's price with the saved offer price (when the user chose the saved one)."""
+    if not conflicts:
+        return brief
+    saved = conflicts[0]["saved_price"]
+    return _PRICE.sub(saved, brief)

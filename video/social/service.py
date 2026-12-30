@@ -1031,6 +1031,7 @@ def publish_post_to_platforms(
     caption: str = "",
     image_bytes: bytes | None = None,
     public_image_url: str | None = None,
+    draft_id: int | None = None,
 ) -> dict[str, Any]:
     """Publish a post to one or more platforms independently so one failure does not block others."""
     caption = format_post(caption)  # message, blank line, hashtags: on every platform
@@ -1062,12 +1063,12 @@ def publish_post_to_platforms(
                 res = {"ok": False, "platform": plat, "status": "FAILED", "message": f"Unsupported platform: {plat}"}
             results.append(res)
         except SocialAuthError as exc:
-            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc), draft_id=draft_id)
             results.append(
                 {"ok": False, "platform": plat, "status": "FAILED", "needs_reconnect": True, "message": str(exc)}
             )
         except SocialPublishingError as exc:
-            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc), draft_id=draft_id)
             results.append(
                 {
                     "ok": False,
@@ -1079,7 +1080,7 @@ def publish_post_to_platforms(
                 }
             )
         except Exception as exc:  # noqa: BLE001
-            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc))
+            _record_publication_safe(company_id, platform=plat, status="failed", caption=caption, error_message=str(exc), draft_id=draft_id)
             results.append({"ok": False, "platform": plat, "status": "FAILED", "message": str(exc)})
     for r in results:
         if r.get("ok"):
@@ -1088,6 +1089,7 @@ def publish_post_to_platforms(
                 platform=str(r.get("platform") or ""),
                 status="published",
                 caption=caption,
+                draft_id=draft_id,
                 external_post_id=r.get("platform_post_id"),
                 external_url=r.get("platform_post_url"),
             )

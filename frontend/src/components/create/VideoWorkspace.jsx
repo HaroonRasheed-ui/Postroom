@@ -1,3 +1,4 @@
+import ScheduleBox from "./ScheduleBox";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiError, apiGet, apiPost } from "../../api/client";
@@ -1407,7 +1408,8 @@ export default function VideoWorkspace({
         platforms: [target],
         caption: publishCaption,
         confirmed: videoApproved,
-        idempotency_key: `pub-${activeJob.id}-${target}-${Math.floor(Date.now() / 60000)}`,
+        // Stable per video, channel and caption: a retry never posts the same video twice.
+        idempotency_key: `pub-${activeJob.id}-${target}-${publishCaption.length}`,
       };
       if (target === "tiktok") {
         payload.tiktok_options = {
@@ -3176,7 +3178,14 @@ export default function VideoWorkspace({
                     <button
                       type="button"
                       className={videoApproved ? BTN_GHOST : BTN_PRIMARY}
-                      onClick={() => setVideoApproved(true)}
+                      onClick={async () => {
+                        // Approval is saved on the server for this exact video and caption.
+                        const { resp, data, ok } = await apiPost(`/api/video/jobs/${activeJob.id}/approve`, {
+                          caption: publishCaption,
+                        });
+                        if (ok) setVideoApproved(true);
+                        setPublishResults(ok ? data.message : apiError(resp, data, "Could not approve the video."));
+                      }}
                       disabled={videoApproved || !publishCaption.trim()}
                     >
                       {videoApproved ? "Approved" : "Approve video and caption"}
@@ -3198,6 +3207,16 @@ export default function VideoWorkspace({
                     >
                       {publishing ? "Publishing…" : `Publish to ${meta.display_name}`}
                     </button>
+                    {videoApproved && platformSocial?.connected && !impersonating && (
+                      <ScheduleBox
+                        kind="video"
+                        jobId={activeJob.id}
+                        caption={publishCaption}
+                        platforms={[publishTarget()]}
+                        disabled={publishing}
+                        onDone={(msg) => setPublishResults(msg)}
+                      />
+                    )}
                     </>
                   )}
                   {platformSocial &&

@@ -2374,6 +2374,23 @@ def publish_compatibility_check(request: Request, job_id: int, body: SocialPubli
     return {"ok": True, **res}
 
 
+class VideoApprovePayload(BaseModel):
+    caption: str = Field(..., min_length=1, max_length=3000)
+
+
+@router.post("/jobs/{job_id}/approve")
+def approve_video_job(request: Request, job_id: int, body: VideoApprovePayload):
+    """Approve one finished video with one caption. Any caption change afterwards needs a new approval."""
+    company_id = _require_company_id(request)
+    if isinstance(company_id, JSONResponse):
+        return company_id
+    fp = jobs.approve_job(job_id, company_id, body.caption)
+    if fp is None:
+        return JSONResponse({"ok": False, "message": "Only a finished video of yours can be approved."},
+                            status_code=404)
+    return {"ok": True, "approved_hash": fp, "message": "Video and caption approved."}
+
+
 @router.post("/jobs/{job_id}/publish")
 def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload):
     company_id = _require_company_id(request)
@@ -2387,6 +2404,14 @@ def publish_video_job(request: Request, job_id: int, body: SocialPublishPayload)
         return JSONResponse(
             {"ok": False, "message": "Explicit publishing confirmation is required."},
             status_code=400,
+        )
+    # Approval is stored on the server for this exact video and caption, so no route can publish an
+    # unapproved or edited version.
+    if not jobs.job_approval_valid(jobs.get_job_for_company(job_id, company_id), body.caption):
+        return JSONResponse(
+            {"ok": False, "needs_approval": True,
+             "message": "Approve this video and caption before publishing. Editing the caption needs a new approval."},
+            status_code=409,
         )
     try:
         clean_public_url = _validate_public_https_url(body.public_video_url)

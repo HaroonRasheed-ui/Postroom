@@ -104,6 +104,7 @@ def set_settings(updates: dict[str, Any]) -> dict[str, float]:
         if val < 0:
             raise ValueError(f"{k} cannot be negative.")
         clean[k] = val
+    old_demo = int(get_settings()["demo_credits"])
     with db.session() as conn:
         for k, v in clean.items():
             cur = conn.execute("UPDATE platform_settings SET setting_value = ?, updated_at = ? WHERE setting_key = ?",
@@ -111,7 +112,21 @@ def set_settings(updates: dict[str, Any]) -> dict[str, float]:
             if not cur.rowcount:
                 conn.execute("INSERT INTO platform_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)",
                              (k, str(v), _now()))
+    if "demo_credits" in clean and int(clean["demo_credits"]) != old_demo:
+        sync_demo_allowances()  # one allowance: every demo client's wallet follows the setting
     return get_settings()
+
+
+def sync_demo_allowances() -> int:
+    """Re-apply the demo allowance to every client on a demo licence, so the balance matches the stated amount."""
+    done = 0
+    for c in db.list_all_companies():
+        sub = db.get_latest_subscription(int(c["id"])) or {}
+        if str(sub.get("billing_period") or "") == "demo" and str(sub.get("status") or "") == "active" \
+                and not is_exempt(c):
+            apply_plan(int(c["id"]))
+            done += 1
+    return done
 
 
 def credits_for_usd(cost_usd: float, settings: dict[str, float] | None = None) -> int:
@@ -184,6 +199,17 @@ def wallet(company_id: int) -> dict[str, Any]:
     plan_c, extra_c = int(w["plan_credits"] or 0), int(w["extra_credits"] or 0)
     allowance = int(w["plan_allowance"] or 0)
     available = plan_c + extra_c
+    sub = db.get_latest_subscription(int(company_id)) or {}
+    period = str(sub.get("billing_period") or "")
+    if is_exempt(company):
+        rule = "Admin account: AI credits are not counted."
+    elif period == "demo":
+        rule = (f"Demo licence: {int(s['demo_credits'])} credits once, whatever the tier. The tier's monthly credits "
+                "start with the paid licence.")
+    elif sub:
+        rule = f"{sub.get('package_name') or 'Plan'}: {int(sub.get('monthly_credits') or 0)} credits every 30 days."
+    else:
+        rule = "No active licence: no plan credits."
     low = allowance > 0 and available * 100 <= allowance * float(s["low_balance_pct"])
     return {
         "exempt": is_exempt(company),
@@ -196,6 +222,7 @@ def wallet(company_id: int) -> dict[str, Any]:
         "next_refill_at": _iso(w.get("next_refill_at")),
         "low": bool(low) or (allowance == 0 and available < 10),
         "credit_usd": float(s["credit_usd"]),
+        "allowance_rule": rule,
     }
 
 
@@ -329,14 +356,11 @@ def refill_due() -> int:
 
 
 def platform_spend_this_month(conn: Any) -> float:
-    start = _now_dt().replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
-    row = conn.execute(
-        "SELECT COALESCE(SUM(CASE WHEN actual_cost_usd IS NOT NULL THEN actual_cost_usd "
-        "WHEN status IN ('FAILED', 'CANCELLED') THEN 0 ELSE estimated_cost_usd END), 0) "
-        "FROM video_jobs WHERE provider IN ('fal', 'openai_video') AND created_at >= ?",
-        (start,),
-    ).fetchone()
-    return float(row[0] or 0)
+    """Everything the platform paid providers this month: videos of every engine (motion clips included) and
+    image posts."""
+    from services.cost_book import spend_this_month
+
+    return float(spend_this_month(conn)["total"])
 
 
 def check_budget(conn: Any, cost_usd: float) -> None:
@@ -362,7 +386,10 @@ def hold_for_job(conn: Any, *, company_id: int, job_id: int, cost_usd: float) ->
     company = dict(conn.execute("SELECT * FROM companies WHERE id = ?", (int(company_id),)).fetchone() or {})
     if cost_usd <= 0:
         return 0
-    check_budget(conn, cost_usd)  # the platform budget caps every paid job, the admin's own included
+    # Platform budget and the client's own monthly limit, under a row lock so parallel jobs cannot overshoot.
+    from services.cost_book import lock_and_check
+
+    lock_and_check(conn, int(company_id), cost_usd)
     if is_exempt(company):
         return 0
     need = credits_for_usd(cost_usd)

@@ -12,6 +12,7 @@ still picture, so a video is never lost because of this step.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import logging
 import os
@@ -22,6 +23,8 @@ logger = logging.getLogger("postroom.video_engine.motion")
 
 DEFAULT_MODEL = "fal-ai/ltx-video/image-to-video"
 COST_PER_CLIP = float(os.getenv("POST_MOTION_COST", "0.02") or 0.02)
+# Set by the worker around a render so the clip cost lands on the right job.
+CURRENT_JOB_ID: contextvars.ContextVar[int | None] = contextvars.ContextVar("motion_job_id", default=None)
 
 _NEGATIVE = ("warped face, distorted hands, extra fingers, morphing body, melting, text, watermark, logo, "
              "flicker, blurry, low quality, cartoon")
@@ -95,6 +98,21 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
     {key: clip} for the ones that worked. Never raises."""
     if not stills or not enabled():
         return {}
+    job_id = CURRENT_JOB_ID.get()
+    if job_id:
+        try:  # at a spending limit the stills are used without paid motion
+            import db
+            from services.cost_book import paid_allowed
+
+            with db.session() as conn:
+                row = conn.execute("SELECT company_id FROM video_jobs WHERE id = ?", (int(job_id),)).fetchone()
+            if row:
+                ok, why = paid_allowed(int(row[0]), len(stills[: max_clips()]) * COST_PER_CLIP)
+                if not ok:
+                    logger.info("Motion skipped for job %s: %s", job_id, why)
+                    return {}
+        except Exception:  # noqa: BLE001
+            logger.debug("Motion limit check skipped", exc_info=True)
     todo = stills[: max_clips()]
     out: dict[str, Path] = {}
 
@@ -113,6 +131,14 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
     if out:
         logger.info("Brought %d still(s) to life (%s), about $%.2f platform cost", len(out), ", ".join(out),
                     len(out) * COST_PER_CLIP)
+        job_id = CURRENT_JOB_ID.get()
+        if job_id:  # the platform pays fal per clip: record it on the job so cost reports and limits see it
+            try:
+                from video import jobs as _jobs
+
+                _jobs.record_spend(int(job_id), len(out) * COST_PER_CLIP)
+            except Exception:  # noqa: BLE001
+                logger.debug("Motion cost not recorded", exc_info=True)
     return out
 
 

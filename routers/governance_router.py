@@ -152,40 +152,29 @@ def my_notifications_read(request: Request, payload: ReadPayload):
 
 
 def _publish_approved(item: dict[str, Any]) -> dict[str, Any]:
-    """Publish an approved post with the existing publishing services (images and videos)."""
-    from video.social import service as social_service
+    """The client approved this exact post or video: record the approval, then publish it through the one safe
+    publishing path (no duplicates, live links recorded)."""
+    from services.publish_service import PublishBlocked, publish_draft, publish_video
+    from video import jobs as vjobs
 
     cid = int(item["company_id"])
     platforms = [str(p) for p in item.get("platforms") or []]
-    if not platforms:
-        return {"ok": True, "message": "Approved (no platform selected, nothing published)."}
-    if item["item_type"] == "draft":
-        import main as _main
-
-        draft = db.get_draft(int(item["item_id"]), cid)
-        if not draft:
-            return {"ok": False, "message": "The post no longer exists."}
-        image_bytes = _main._load_draft_image_bytes(draft)
-        public_url = social_service.signed_public_image_url(int(item["item_id"]), cid) if image_bytes else None
-        others = [p for p in platforms if not p.startswith("linkedin")]
-        out: dict[str, Any] = {"ok": False, "results": []}
-        if others:
-            res = social_service.publish_post_to_platforms(company_id=cid, platforms=others,
-                                                           caption=item.get("caption") or draft.get("caption") or "",
-                                                           image_bytes=image_bytes, public_image_url=public_url)
-            out["results"] += res.get("results", [])
-        out["ok"] = any(r.get("ok") for r in out["results"]) if out["results"] else False
-        if any(p.startswith("linkedin") for p in platforms):
-            out["results"].append({"platform": "linkedin", "ok": False,
-                                   "message": "Open the post in Create > LinkedIn to publish it to LinkedIn."})
-        return out
-    results = social_service.publish_video_to_platforms(
-        company_id=cid, job_id=int(item["item_id"]), platforms=platforms, caption=item.get("caption") or "",
-        public_video_url=social_service.signed_public_video_url(int(item["item_id"]), cid),
-        idempotency_key=f"approval-{item['id']}",
-    )
-    return {"ok": any(str(r.get("status") or "").upper() in ("PUBLISHED", "PUBLISHING", "SUCCEEDED") for r in results),
-            "results": results}
+    caption = str(item.get("caption") or "")
+    try:
+        if item["item_type"] == "draft":
+            draft = db.get_draft(int(item["item_id"]), cid)
+            if not draft:
+                return {"ok": False, "message": "The post no longer exists."}
+            db.update_draft(int(draft["id"]), cid, caption=(caption or draft.get("caption") or "")[:3000], approved=1)
+            if not platforms:
+                return {"ok": True, "message": "Approved (no channel selected, nothing published)."}
+            return publish_draft(db.get_company(cid) or {"id": cid}, int(draft["id"]), platforms)
+        vjobs.approve_job(int(item["item_id"]), cid, caption)
+        if not platforms:
+            return {"ok": True, "message": "Approved (no channel selected, nothing published)."}
+        return publish_video(cid, int(item["item_id"]), platforms, caption, idempotency_key=f"approval-{item['id']}")
+    except PublishBlocked as exc:
+        return {"ok": False, "message": str(exc)}
 
 
 @router.post("/api/approvals/{approval_id}/decide")

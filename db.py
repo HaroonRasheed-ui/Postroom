@@ -711,11 +711,143 @@ def update_draft(
     if not fields:
         return
     values.extend([draft_id, company_id])
+    content_change = caption is not None or image_key is not None
+    before = get_draft(draft_id, company_id) if content_change else None
     with session() as conn:
         conn.execute(
             f"UPDATE drafts SET {', '.join(fields)} WHERE id = ? AND company_id = ?",
             values,
         )
+    if before is not None:
+        _track_draft_version(before, caption=caption, image_key=image_key, approved=approved)
+
+
+def draft_fingerprint(caption: str | None, image_key: str | None) -> str:
+    """The exact version a user approves: caption text plus the picture it goes with."""
+    import hashlib
+
+    raw = f"{(caption or '').strip()}|{(image_key or '').strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def draft_approval_valid(draft: dict[str, Any] | None) -> bool:
+    """Approved AND still the version that was approved. Any later edit to the caption or picture removes it."""
+    if not draft or not draft.get("approved"):
+        return False
+    approved_hash = (draft.get("approved_hash") or "").strip()
+    if not approved_hash:
+        return True  # approved before versioning existed
+    return approved_hash == draft_fingerprint(draft.get("caption"), draft.get("image_key"))
+
+
+def _track_draft_version(before: dict[str, Any], *, caption: str | None, image_key: str | None,
+                         approved: int | None) -> None:
+    """Every caption or picture change is a new version; an edit made without approving removes approval."""
+    log = logging.getLogger("postroom.db")
+    new_caption = before.get("caption") if caption is None else caption
+    new_key = before.get("image_key") if image_key is None else image_key
+    cap_changed = caption is not None and (caption or "").strip() != (before.get("caption") or "").strip()
+    pic_changed = image_key is not None and (image_key or "") != (before.get("image_key") or "")
+    if not (cap_changed or pic_changed) and approved is None:
+        return
+    first_picture = pic_changed and not (before.get("image_key") or "") and not cap_changed
+    version = int(before.get("version") or 1)
+    if (cap_changed or pic_changed) and not first_picture:
+        version += 1
+    note = "caption edited" if cap_changed and not pic_changed else (
+        "first picture" if first_picture else "new picture" if pic_changed and not cap_changed
+        else "caption and picture changed" if cap_changed else "approved")
+    now = _now()
+    try:
+        with session() as conn:
+            if approved:
+                conn.execute(
+                    "UPDATE drafts SET version = ?, approved_hash = ?, approved_at = ? WHERE id = ? AND company_id = ?",
+                    (version, draft_fingerprint(new_caption, new_key), now, before["id"], before["company_id"]),
+                )
+                note = f"{note}, approved" if note != "approved" else note
+            elif cap_changed or pic_changed:
+                # Approval belongs to one exact version: an edit (without approving it again) removes it.
+                conn.execute(
+                    "UPDATE drafts SET version = ?, approved = 0, approved_hash = NULL WHERE id = ? AND company_id = ?",
+                    (version, before["id"], before["company_id"]),
+                )
+            conn.execute(
+                "INSERT INTO draft_versions (company_id, draft_id, version, caption, image_key, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (before["company_id"], before["id"], version, new_caption, new_key, note[:200], now),
+            )
+    except Exception:  # noqa: BLE001 - columns from migration 0012; an older database keeps working
+        log.debug("Draft versioning skipped (run migrations)", exc_info=True)
+
+
+def list_draft_versions(draft_id: int, company_id: int) -> list[dict[str, Any]]:
+    try:
+        with session() as conn:
+            rows = conn.execute(
+                "SELECT version, caption, image_key, note, created_at FROM draft_versions "
+                "WHERE draft_id = ? AND company_id = ? ORDER BY id",
+                (int(draft_id), int(company_id)),
+            ).fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    return [dict(r) for r in rows]
+
+
+def draft_published(draft: dict[str, Any] | None) -> dict[str, Any]:
+    """Channels this draft is already live on: {platform: {url, post_id, at}}."""
+    try:
+        data = json.loads((draft or {}).get("published_json") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_draft_published(draft_id: int, company_id: int, platform: str, *, url: str | None,
+                           post_id: str | None) -> None:
+    draft = get_draft(draft_id, company_id)
+    data = draft_published(draft)
+    data[platform] = {"url": url or "", "post_id": post_id or "", "at": _now()}
+    try:
+        with session() as conn:
+            conn.execute("UPDATE drafts SET published_json = ? WHERE id = ? AND company_id = ?",
+                         (json.dumps(data), int(draft_id), int(company_id)))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("postroom.db").debug("published_json missing (run migrations)", exc_info=True)
+
+
+def claim_draft_publish_lock(draft_id: int, company_id: int, *, minutes: int = 5) -> bool:
+    """A short lock so a double click or a retry while the first request is still running never posts twice."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    stale = (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    try:
+        with session() as conn:
+            cur = conn.execute(
+                "UPDATE drafts SET publish_lock_at = ? WHERE id = ? AND company_id = ? "
+                "AND (publish_lock_at IS NULL OR publish_lock_at < ?)",
+                (now.isoformat(timespec="seconds"), int(draft_id), int(company_id), stale),
+            )
+        return cur.rowcount == 1
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def set_draft_overlay(draft_id: int, company_id: int, *, base_image_key: str, overlay: dict[str, Any] | None) -> None:
+    with session() as conn:
+        conn.execute("UPDATE drafts SET base_image_key = ?, overlay_json = ? WHERE id = ? AND company_id = ?",
+                     (base_image_key, json.dumps(overlay, ensure_ascii=False) if overlay else None,
+                      int(draft_id), int(company_id)))
+
+
+def release_draft_publish_lock(draft_id: int, company_id: int) -> None:
+    try:
+        with session() as conn:
+            conn.execute("UPDATE drafts SET publish_lock_at = NULL WHERE id = ? AND company_id = ?",
+                         (int(draft_id), int(company_id)))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def list_expired_image_drafts(now_iso: str, *, max_retries: int = 5) -> list[dict[str, Any]]:
@@ -745,7 +877,17 @@ def list_active_image_keys() -> set[str]:
               AND COALESCE(image_status, '') != 'DELETED'
             """
         ).fetchall()
-    return {str(row["image_key"]) for row in rows}
+    keys = {str(row["image_key"]) for row in rows}
+    try:  # the original picture under a text layer is kept too (migration 0012)
+        with session() as conn:
+            base = conn.execute(
+                "SELECT base_image_key FROM drafts WHERE base_image_key IS NOT NULL AND base_image_key != '' "
+                "AND COALESCE(image_status, '') != 'DELETED'"
+            ).fetchall()
+        keys |= {str(r["base_image_key"]) for r in base}
+    except Exception:  # noqa: BLE001
+        pass
+    return keys
 
 
 def claim_image_for_expiry(draft_id: int, company_id: int, image_key: str, image_path: str, now_iso: str) -> bool:
@@ -810,6 +952,13 @@ def _draft_from_row(row: Any) -> dict[str, Any] | None:
         data["quality_report"] = json.loads(raw_report) if raw_report else None
     except json.JSONDecodeError:
         data["quality_report"] = None
+    data["approval_valid"] = draft_approval_valid(data)
+    data["published"] = draft_published(data)
+    try:
+        data["overlay"] = json.loads(data.get("overlay_json") or "null")
+    except (json.JSONDecodeError, TypeError):
+        data["overlay"] = None
+    data.pop("publish_lock_at", None)
     return data
 
 

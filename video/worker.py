@@ -1222,6 +1222,9 @@ class VideoWorker:
         settings = job.get("settings") or {}
         if not jobs.mark_submitting(job_id):
             return jobs.finalize_lost_claim(job_id)
+        from video_engine.motion import CURRENT_JOB_ID
+
+        CURRENT_JOB_ID.set(job_id)  # motion clips paid by the platform are recorded on this job
         _is_cancelled = self._cancel_checker(job_id, min_interval=0.0)
         company = db.get_company(company_id)
         raw_prompt = str(job.get("prompt") or "")
@@ -1381,7 +1384,11 @@ class VideoWorker:
                     content_type="text/plain; charset=utf-8", size_bytes=len(srt),
                     sha256=hashlib.sha256(srt).hexdigest(),
                 )
-            return jobs.mark_completed(job_id, actual_cost_usd=0.0)
+            # Free engine: keep any motion-clip spend already recorded on the job; otherwise it cost nothing.
+            with db.session() as conn:
+                conn.execute("UPDATE video_jobs SET actual_cost_usd = 0 WHERE id = ? AND actual_cost_usd IS NULL",
+                             (job_id,))
+            return jobs.mark_completed(job_id)
         except ComposerMissingDependencyError as exc:
             return jobs.mark_failed_or_retry(job_id, error_code="missing_ffmpeg", error_message=str(exc), retryable=False)
         except FreeVideoError as exc:
