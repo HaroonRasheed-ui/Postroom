@@ -3345,7 +3345,7 @@ export default function VideoWorkspace({
                     <div className="font-semibold text-ink">
                       Review X Post ({xReview.account_handle || "Authenticated X Account"})
                     </div>
-                    <div className="p-2 rounded bg-surface border border-line whitespace-pre-wrap text-ink">
+                    <div className="p-2 rounded bg-surface border border-line whitespace-pre-wrap text-ink" data-no-translate>
                       {xReview.caption}
                     </div>
                     <div className="text-muted">

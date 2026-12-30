@@ -73,7 +73,7 @@ function ApprovalCard({ item, onDecide, busy }) {
             <UiIcon name={isVideo ? "video" : "image"} size={13} /> {isVideo ? "Video" : "Image post"}
           </span>
         </div>
-        <p className="m-0 whitespace-pre-wrap text-[0.9375rem] leading-relaxed max-h-56 overflow-auto pr-1">{item.caption}</p>
+        <p className="m-0 whitespace-pre-wrap text-[0.9375rem] leading-relaxed max-h-56 overflow-auto pr-1" data-no-translate>{item.caption}</p>
         {pending ? (
           <>
             <label className="mt-1">

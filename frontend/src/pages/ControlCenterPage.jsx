@@ -757,7 +757,7 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
                   </div>
                 )}
                 <figcaption className="p-2.5 grid gap-1">
-                  <span className="text-[0.75rem] line-clamp-2">{d.caption}</span>
+                  <span className="text-[0.75rem] line-clamp-2" data-no-translate>{d.caption}</span>
                   <span className={HINT_CLS}>
                     {fmtDate(d.created_at)} · {d.linkedin_post_id ? "published" : d.approved ? "approved" : "draft"}
                   </span>
@@ -836,7 +836,7 @@ function ClientWorkspace({ clientId, catalog, isSuperAdmin, onBanner, onChanged 
             {(data.approvals || []).map((a) => (
               <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-line bg-surface-2 px-3 py-2.5">
                 <div className="min-w-0">
-                  <div className="font-semibold text-[0.875rem] truncate max-w-[520px]">{a.caption}</div>
+                  <div className="font-semibold text-[0.875rem] truncate max-w-[520px]" data-no-translate>{a.caption}</div>
                   <div className={HINT_CLS}>
                     {(a.platforms || []).map((x) => PLATFORM_LABEL[x] || x).join(", ")} · sent {fmtWhen(a.created_at)}
                     {a.client_note ? ` · client: “${a.client_note}”` : ""}
@@ -985,7 +985,7 @@ function ApprovalsTab({ catalog, onBanner, refreshAll }) {
                 {content.map((a) => (
                   <tr key={a.id} className="border-t border-line">
                     <td className="py-2.5 px-4 font-semibold">{a.company_name}</td>
-                    <td className="max-w-[320px] truncate">{a.caption}</td>
+                    <td className="max-w-[320px] truncate" data-no-translate>{a.caption}</td>
                     <td>{(a.platforms || []).map((x) => PLATFORM_LABEL[x] || x).join(", ")}</td>
                     <td>
                       <span className={statusPillClass(a.status === "published" || a.status === "approved" ? "ok" : a.status === "pending" ? "warn" : "err")}>

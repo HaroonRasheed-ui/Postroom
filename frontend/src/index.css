@@ -595,3 +595,5 @@ textarea {
   text-align: start;
 }
 [dir="rtl"] .text-left { text-align: right; }
+/* Arabic interface: the layout stays as it is; translated words keep their own reading order inside it. */
+[data-ar] { unicode-bidi: plaintext; }

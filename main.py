@@ -4748,6 +4748,21 @@ def api_draft_performance(request: Request, draft_id: int):
     return {"ok": True, "performance": out}
 
 
+class UiTranslatePayload(BaseModel):
+    texts: list[str] = []
+
+
+@app.post("/api/i18n/ar")
+def api_ui_translate(request: Request, payload: UiTranslatePayload):
+    """Arabic for interface text the built-in dictionary does not cover (cached; signed-in users only trigger
+    new translations, the sign-in page gets what is already cached)."""
+    from services import ui_translate
+
+    signed_in = bool(request.session.get("company_id") or request.session.get("user_id"))
+    texts = [str(t)[:ui_translate.MAX_LEN] for t in (payload.texts or [])][: ui_translate.MAX_BATCH]
+    return {"ok": True, "t": ui_translate.translate(texts, allow_model=signed_in)}
+
+
 @app.get("/api/channels/readiness")
 def api_channel_readiness(request: Request):
     """Which channels really publish automatically, and what is missing for the others."""

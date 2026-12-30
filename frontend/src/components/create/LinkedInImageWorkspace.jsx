@@ -602,7 +602,7 @@ export default function LinkedInImageWorkspace({
                 <p className="m-0 mb-1 font-semibold text-accent-text text-[0.8125rem]">
                   Published to LinkedIn
                 </p>
-                <p className="mt-1.5 mb-3 whitespace-pre-wrap">{draft.caption}</p>
+                <p className="mt-1.5 mb-3 whitespace-pre-wrap" dir="auto" data-no-translate>{draft.caption}</p>
               </div>
             ) : !(draft.approval_valid ?? draft.approved) ? (
               <form onSubmit={handleApprove} className="py-4 px-[1.125rem]">
@@ -684,7 +684,7 @@ export default function LinkedInImageWorkspace({
                 <p className="m-0 mb-1 font-semibold text-accent-text text-[0.8125rem]">
                   Approved
                 </p>
-                <p className="mt-1.5 mb-3 whitespace-pre-wrap">{draft.caption}</p>
+                <p className="mt-1.5 mb-3 whitespace-pre-wrap" dir="auto" data-no-translate>{draft.caption}</p>
                 <div className="flex flex-wrap gap-2 items-center">
                   {impersonating && (
                     <button type="button" className={BTN_PRIMARY} disabled={sendingApproval || !hasImage} onClick={handleSendForApproval}>

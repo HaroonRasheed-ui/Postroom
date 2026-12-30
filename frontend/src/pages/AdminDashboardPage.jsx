@@ -329,7 +329,7 @@ export default function AdminDashboardPage() {
                       </span>
                     </td>
                     <td className="py-2 pr-3 max-w-md">
-                      {p.caption && <div className="truncate text-ink">{p.caption}</div>}
+                      {p.caption && <div className="truncate text-ink" data-no-translate>{p.caption}</div>}
                       {p.platform_post_url && (
                         <a href={p.platform_post_url} target="_blank" rel="noopener noreferrer" className="text-brand underline break-all">
                           {p.platform_post_url}

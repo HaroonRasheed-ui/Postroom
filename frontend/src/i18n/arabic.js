@@ -1,8 +1,9 @@
 /**
- * Arabic interface (B-20). The person picks English or العربية in the sidebar; the choice is kept on this device.
- * In Arabic the whole page runs right to left, and interface text (menus, headings, buttons, labels) is shown in
- * Arabic. Content people write or that Taslim writes for them (briefs, captions, names) is never touched: only
- * text that exactly matches an interface string below is translated.
+ * Arabic interface (B-20). The person picks English or العربية in the sidebar or on the sign-in page; the choice is
+ * kept on this device. The layout stays exactly as it is: only the words change. Every screen is covered, client
+ * and admin: the reviewed dictionary below first, then any other interface text is translated once on the server
+ * (cached) and kept here too. Technical terms keep the English beside the Arabic. Content people write or that
+ * Taslim writes for them (briefs, captions, names, emails) is never translated.
  */
 
 export const AR = {
@@ -38,7 +39,7 @@ export const AR = {
   Privacy: "الخصوصية",
   "Getting started": "البداية",
   "Your plan": "باقتك",
-  "AI credits": "رصيد الذكاء الاصطناعي",
+  "AI credits": "رصيد الذكاء الاصطناعي (AI credits)",
   "AI credits available": "الرصيد المتاح",
   "Need more credits?": "تحتاج رصيداً إضافياً؟",
   "Ask my admin": "اطلب من المسؤول",
@@ -349,7 +350,7 @@ export const AR = {
   "Custom length in seconds": "مدة مخصصة بالثواني",
   "Days left": "الأيام المتبقية",
   "Decline": "رفض",
-  "Default CTA": "دعوة الإجراء الافتراضية",
+  "Default CTA": "دعوة الإجراء الافتراضية (CTA)",
   "Delete photo": "حذف الصورة",
   "Delete video": "حذف الفيديو",
   "Deny": "رفض",
@@ -360,7 +361,7 @@ export const AR = {
   "Each scene opens with your clip, then a matching stock shot.": "يبدأ كل مشهد بمقطعك ثم لقطة مخزون مناسبة.",
   "Edit this version": "تعديل هذه النسخة",
   "Email": "البريد الإلكتروني",
-  "Email OTP": "رمز عبر البريد",
+  "Email OTP": "رمز التحقق عبر البريد (OTP)",
   "Ends": "ينتهي",
   "Energetic": "حيوي",
   "Engine": "المحرك",
@@ -514,7 +515,7 @@ export const AR = {
   "Saving…": "جارٍ الحفظ…",
   "Script, scenes, voiceover, subtitles and music, cut to the platform's format.": "نص ومشاهد وتعليق صوتي وترجمة وموسيقى بتنسيق المنصة.",
   "Search caption or title...": "ابحث في النص أو العنوان...",
-  "Security (2FA)": "الأمان (التحقق بخطوتين)",
+  "Security (2FA)": "الأمان (التحقق بخطوتين 2FA)",
   "Select month range": "اختر نطاق الأشهر",
   "Send request": "إرسال الطلب",
   "Senior leader (55 to 65)": "قائد خبير (55 إلى 65)",
@@ -528,7 +529,7 @@ export const AR = {
   "Square (1:1)": "مربع (1:1)",
   "Stock and your clips": "مخزون ومقاطعك",
   "Stock footage": "لقطات مخزون",
-  "Storyboard": "لوحة القصة",
+  "Storyboard": "لوحة القصة (Storyboard)",
   "Storyboard: approve the story before it renders": "لوحة القصة: اعتمد القصة قبل إنشاء الفيديو",
   "Subtitle position": "موضع الترجمة",
   "Subtitle size": "حجم الترجمة",
@@ -579,7 +580,7 @@ export const AR = {
   "What for? (optional)": "لماذا؟ (اختياري)",
   "What should change?": "ما الذي يجب تغييره؟",
   "What you do, who you serve and your offer. Every caption is written from this.": "ماذا تقدم ومن تخدم وما عرضك. كل نص يُكتب من هذا.",
-  "WhatsApp OTP": "رمز عبر واتساب",
+  "WhatsApp OTP": "رمز التحقق عبر واتساب (OTP)",
   "Who can watch this video": "من يمكنه مشاهدة الفيديو",
   "Who speaks in the video?": "من يتحدث في الفيديو؟",
   "Who the content is written for, and what it should lead them to.": "لمن يُكتب المحتوى، وإلى ماذا يقودهم.",
@@ -609,7 +610,13 @@ export const AR = {
   "Gender": "الجنس",
 };
 
-const SKIP = new Set(["TEXTAREA", "INPUT", "SCRIPT", "STYLE", "CODE", "PRE"]);
+const SKIP = new Set(["TEXTAREA", "INPUT", "SCRIPT", "STYLE", "CODE", "PRE", "SVG"]);
+const CACHE_KEY = "taslim_ar_cache_v1";
+const ORIGINAL = new WeakMap(); // text node -> its English text, so React updates and late translations work
+const ATTRS = ["placeholder", "title", "aria-label"];
+let cache = {};
+let pending = new Map(); // template -> Set of nodes/attribute targets waiting for it
+let timer = null;
 
 export function getUiLanguage() {
   try {
@@ -628,43 +635,146 @@ export function setUiLanguage(lang) {
   window.location.reload();
 }
 
-function translateNode(node) {
-  if (node.nodeType === Node.TEXT_NODE) {
-    const raw = node.nodeValue;
-    const key = raw.trim();
-    if (!key || !AR[key]) return;
-    const parent = node.parentElement;
-    if (!parent || SKIP.has(parent.tagName) || parent.closest("[data-no-translate],[contenteditable]")) return;
-    node.nodeValue = raw.replace(key, AR[key]);
-    return;
-  }
-  if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has(node.tagName)) {
-    if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "INPUT") {
-      const ph = node.getAttribute("placeholder");
-      if (ph && AR[ph]) node.setAttribute("placeholder", AR[ph]);
-    }
-    return;
-  }
-  if (node.closest?.("[data-no-translate]")) return;
-  for (const attr of ["title", "aria-label", "placeholder"]) {
-    const v = node.getAttribute?.(attr);
-    if (v && AR[v]) node.setAttribute(attr, AR[v]);
-  }
-  node.childNodes.forEach(translateNode);
+// "Version 3 of 7" -> template "Version {0} of {1}" + ["3", "7"], so one translation serves every number.
+function toTemplate(text) {
+  const nums = [];
+  const tpl = text.replace(/\d[\d,.:]*/g, (m) => `{${nums.push(m) - 1}}`);
+  return { tpl, nums };
 }
 
-/** Start the Arabic interface when chosen. Returns a stop function. */
+function fromTemplate(ar, nums) {
+  return ar.replace(/\{(\d+)\}/g, (m, i) => (nums[Number(i)] !== undefined ? nums[Number(i)] : m));
+}
+
+function wanted(text) {
+  return text.length <= 400 && /[A-Za-z]{2,}/.test(text) && !/@/.test(text) && !/^(https?:\/\/|www\.)/i.test(text);
+}
+
+// Arabic for one interface string, or null (and queue it for the server).
+function lookup(raw, target) {
+  const key = raw.trim();
+  if (!key) return null;
+  if (AR[key]) return raw.replace(key, AR[key]);
+  const m = key.match(/^(.*?)([:.…?!]*)$/);
+  const core = m ? m[1].trim() : key;
+  const tail = m ? m[2] : "";
+  if (core && AR[core]) return raw.replace(key, AR[core] + tail);
+  if (!wanted(key)) return null;
+  const { tpl, nums } = toTemplate(key);
+  if (cache[tpl]) return raw.replace(key, fromTemplate(cache[tpl], nums));
+  if (target) {
+    if (!pending.has(tpl)) pending.set(tpl, new Set());
+    pending.get(tpl).add(target);
+    schedule();
+  }
+  return null;
+}
+
+function schedule() {
+  if (timer) return;
+  timer = setTimeout(flush, 350);
+}
+
+async function flush() {
+  timer = null;
+  const batch = [...pending.keys()].slice(0, 60);
+  if (!batch.length) return;
+  const targets = batch.map((t) => [t, pending.get(t)]);
+  batch.forEach((t) => pending.delete(t));
+  try {
+    const resp = await fetch("/api/i18n/ar", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts: batch }),
+    });
+    const data = await resp.json();
+    const got = (data && data.t) || {};
+    Object.assign(cache, got);
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+    } catch {
+      // full storage: translations still apply for this visit
+    }
+    for (const [, set] of targets) set.forEach(applyTarget);
+  } catch {
+    // server unreachable: the English stays
+  }
+  if (pending.size) schedule();
+}
+
+function applyTarget(target) {
+  if (target.node) translateText(target.node);
+  else if (target.el) translateAttrs(target.el);
+}
+
+function blocked(el) {
+  return !el || SKIP.has(el.tagName) || el.closest("[data-no-translate],[contenteditable],[dir='auto']");
+}
+
+function translateText(node) {
+  const parent = node.parentElement;
+  if (blocked(parent)) return;
+  const current = node.nodeValue;
+  let original = ORIGINAL.get(node);
+  // React replaced the text, or this is the first visit: remember the English.
+  if (original === undefined || (current !== original.ar && current !== original.en)) {
+    original = { en: current, ar: null };
+    ORIGINAL.set(node, original);
+  }
+  const ar = lookup(original.en, { node });
+  if (ar && ar !== current) {
+    original.ar = ar;
+    node.nodeValue = ar;
+    parent.setAttribute("data-ar", "");
+  }
+}
+
+function translateAttrs(el) {
+  if (el.closest("[data-no-translate]")) return;
+  for (const attr of ATTRS) {
+    const v = el.getAttribute(attr);
+    if (!v) continue;
+    const en = el.getAttribute(`data-en-${attr}`) || v;
+    const ar = lookup(en, { el });
+    if (ar && ar !== v) {
+      el.setAttribute(`data-en-${attr}`, en);
+      el.setAttribute(attr, ar);
+    }
+  }
+}
+
+function walk(root) {
+  if (root.nodeType === Node.TEXT_NODE) {
+    translateText(root);
+    return;
+  }
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  translateAttrs(root);
+  if (SKIP.has(root.tagName) || root.matches?.("[data-no-translate],[dir='auto']")) return;
+  if (root.tagName === "SELECT") {
+    root.querySelectorAll("option").forEach((o) => o.childNodes.forEach(walk));
+    return;
+  }
+  root.childNodes.forEach(walk);
+}
+
+/** Start the Arabic interface when chosen. The layout is not changed; only the words are. */
 export function startArabicInterface() {
   if (getUiLanguage() !== "ar") return () => {};
-  document.documentElement.setAttribute("dir", "rtl");
-  document.documentElement.setAttribute("lang", "ar");
-  translateNode(document.body);
+  try {
+    cache = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {};
+  } catch {
+    cache = {};
+  }
+  walk(document.body);
   const obs = new MutationObserver((list) => {
     for (const m of list) {
-      if (m.type === "characterData") translateNode(m.target);
-      m.addedNodes.forEach(translateNode);
+      if (m.type === "characterData") translateText(m.target);
+      else if (m.type === "attributes") translateAttrs(m.target);
+      else m.addedNodes.forEach(walk);
     }
   });
-  obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
   return () => obs.disconnect();
 }
