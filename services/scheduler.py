@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -40,11 +40,24 @@ def display_zone() -> ZoneInfo:
 
 
 def _now() -> datetime:
-    return datetime.now(UTC)
+    return datetime.now(timezone.utc)
 
 
 def _iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).isoformat(timespec="seconds")
+    """Naive UTC 'YYYY-MM-DDTHH:MM:SS'. The columns are text: without an offset the SQL Server layer keeps the value
+    as text, so stored values compare correctly as strings and read back as ISO."""
+    return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def _parse_stored(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        dt = raw
+    else:
+        try:
+            dt = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
 def parse_local(value: str) -> datetime:
@@ -58,16 +71,13 @@ def parse_local(value: str) -> datetime:
         raise ScheduleError("The date and time are not valid.") from exc
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=display_zone())
-    return dt.astimezone(UTC)
+    return dt.astimezone(timezone.utc)
 
 
 def _local_label(iso: str) -> str:
-    try:
-        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+    dt = _parse_stored(iso)
+    if dt is None:
         return str(iso)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
     loc = dt.astimezone(display_zone())
     return loc.strftime("%a %d %b %Y, %H:%M") + " Riyadh time"
 
@@ -80,11 +90,8 @@ def _row(r: Any) -> dict[str, Any]:
         except (json.JSONDecodeError, TypeError):
             d[key.replace("_json", "")] = json.loads(default)
     d["when_label"] = _local_label(d.get("scheduled_at") or "")
-    try:
-        d["when_local"] = datetime.fromisoformat(str(d["scheduled_at"]).replace("Z", "+00:00")).astimezone(
-            display_zone()).strftime("%Y-%m-%dT%H:%M")
-    except (ValueError, KeyError):
-        d["when_local"] = ""
+    when = _parse_stored(d.get("scheduled_at"))
+    d["when_local"] = when.astimezone(display_zone()).strftime("%Y-%m-%dT%H:%M") if when else ""
     d["channel_labels"] = [CHANNEL_LABELS.get(p, p) for p in d.get("platforms") or []]
     return d
 

@@ -183,7 +183,7 @@ function LibraryDetails({ d, platform }) {
             <li key={`${v.version}-${i}`}>
               v{v.version}: {v.note}{" "}
               <span className="text-muted">
-                ({v.created_at ? new Date(v.created_at).toLocaleString("en-GB", { timeZone: "Asia/Riyadh", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""} Riyadh time)
+                ({v.created_at ? new Date(/[Zz+]/.test(v.created_at.slice(10)) ? v.created_at : `${v.created_at}Z`).toLocaleString("en-GB", { timeZone: "Asia/Riyadh", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""} Riyadh time)
               </span>
             </li>
           ))}

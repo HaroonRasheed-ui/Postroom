@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import db
@@ -51,7 +51,7 @@ def text_cost() -> float:
 
 
 def _month_start() -> str:
-    now = datetime.now(UTC)
+    now = datetime.now(timezone.utc)
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
 
 
@@ -125,7 +125,7 @@ def lock_and_check(conn: Any, company_id: int, cost_usd: float) -> None:
         cur = conn.execute("UPDATE platform_settings SET updated_at = updated_at WHERE setting_key = 'monthly_budget_usd'")
         if not cur.rowcount:
             conn.execute("INSERT INTO platform_settings (setting_key, setting_value, updated_at) VALUES "
-                         "('monthly_budget_usd', 0, ?)", (datetime.now(UTC).isoformat(timespec="seconds"),))
+                         "('monthly_budget_usd', 0, ?)", (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
         conn.execute("UPDATE companies SET monthly_cost_limit_usd = monthly_cost_limit_usd WHERE id = ?",
                      (int(company_id),))
     except Exception:

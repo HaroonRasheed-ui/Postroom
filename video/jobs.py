@@ -1226,7 +1226,7 @@ def approve_job(job_id: int, company_id: int, caption: str) -> str | None:
         cur = conn.execute(
             "UPDATE video_jobs SET approved_hash = ?, approved_at = ? WHERE id = ? AND company_id = ? "
             "AND status = 'COMPLETED'",
-            (fp, _now_iso(), int(job_id), int(company_id)),
+            (fp, _now_dt().replace(tzinfo=None).isoformat(timespec="seconds"), int(job_id), int(company_id)),
         )
     return fp if cur.rowcount == 1 else None
 

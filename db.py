@@ -758,10 +758,11 @@ def _track_draft_version(before: dict[str, Any], *, caption: str | None, image_k
     version = int(before.get("version") or 1)
     if (cap_changed or pic_changed) and not first_picture:
         version += 1
+    # Text columns: naive UTC ISO (an offset would make the SQL Server layer turn it into a datetime).
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
     note = "caption edited" if cap_changed and not pic_changed else (
         "first picture" if first_picture else "new picture" if pic_changed and not cap_changed
         else "caption and picture changed" if cap_changed else "approved")
-    now = _now()
     try:
         with session() as conn:
             if approved:
@@ -824,7 +825,7 @@ def claim_draft_publish_lock(draft_id: int, company_id: int, *, minutes: int = 5
     """A short lock so a double click or a retry while the first request is still running never posts twice."""
     from datetime import datetime, timedelta, timezone
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     stale = (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")
     try:
         with session() as conn:
