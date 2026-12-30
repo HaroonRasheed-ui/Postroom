@@ -1,3 +1,4 @@
+import FileInput from "../components/FileInput";
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiError, apiGet, apiPost } from "../api/client";
@@ -640,11 +641,9 @@ export default function RegisterPage() {
 
                   <label className="grid gap-1 text-[0.8125rem] font-semibold text-ink">
                     Personal or Brand Logo <span className={HINT_CLS}>optional · PNG, JPG, WEBP</span>
-                    <input
-                      type="file"
+                    <FileInput
                       accept="image/png,image/jpeg,image/webp"
                       onChange={(e) => setLogoFile(e.target.files?.[0] || null)}
-                      className="text-xs"
                     />
                   </label>
 
@@ -724,11 +723,9 @@ export default function RegisterPage() {
 
                   <label className="grid gap-1 text-[0.8125rem] font-semibold text-ink">
                     Company Logo <span className={HINT_CLS}>PNG, JPG, or WEBP (max 5 MB)</span>
-                    <input
-                      type="file"
+                    <FileInput
                       accept="image/png,image/jpeg,image/webp"
                       onChange={(e) => setLogoFile(e.target.files?.[0] || null)}
-                      className="text-xs"
                     />
                   </label>
 

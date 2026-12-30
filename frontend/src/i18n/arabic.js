@@ -7,6 +7,16 @@
  */
 
 export const AR = {
+  "Choose file": "اختر ملفاً",
+  "No file chosen": "لم يتم اختيار ملف",
+  "Menu": "القائمة",
+  "Close menu": "إغلاق القائمة",
+  "Right to left layout": "تخطيط من اليمين إلى اليسار",
+  active: "نشط",
+  "no plan": "بدون باقة",
+  expired: "منتهي",
+  suspended: "موقوف",
+  pending: "قيد الانتظار",
   // Navigation and shell
   Dashboard: "لوحة التحكم",
   Calendar: "التقويم",
@@ -611,7 +621,7 @@ export const AR = {
 };
 
 const SKIP = new Set(["TEXTAREA", "INPUT", "SCRIPT", "STYLE", "CODE", "PRE", "SVG"]);
-const CACHE_KEY = "taslim_ar_cache_v1";
+const CACHE_KEY = "taslim_ar_cache_v2";
 const ORIGINAL = new WeakMap(); // text node -> its English text, so React updates and late translations work
 const ATTRS = ["placeholder", "title", "aria-label"];
 let cache = {};
@@ -624,6 +634,23 @@ export function getUiLanguage() {
   } catch {
     return "en";
   }
+}
+
+export function getUiDirection() {
+  try {
+    return localStorage.getItem("taslim_ui_dir") === "rtl" ? "rtl" : "ltr";
+  } catch {
+    return "ltr";
+  }
+}
+
+export function setUiDirection(dir) {
+  try {
+    localStorage.setItem("taslim_ui_dir", dir === "rtl" ? "rtl" : "ltr");
+  } catch {
+    // storage unavailable
+  }
+  window.location.reload();
 }
 
 export function setUiLanguage(lang) {
@@ -690,7 +717,7 @@ async function flush() {
     });
     const data = await resp.json();
     const got = (data && data.t) || {};
-    Object.assign(cache, got);
+    for (const [k, v] of Object.entries(got)) cache[k] = clean(v);
     try {
       localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
     } catch {
@@ -708,6 +735,41 @@ function applyTarget(target) {
   else if (target.el) translateAttrs(target.el);
 }
 
+const BRANDS = "(?:LinkedIn|Facebook|Instagram|TikTok|X|WhatsApp|Taslim|Meta|Twitter|YouTube|Google)";
+const BRAND_RE = new RegExp(`\\s*\\(\\s*${BRANDS}(?:\\s+${BRANDS})*\\s*\\)`, "g");
+
+function clean(ar) {
+  return String(ar || "")
+    .replace(BRAND_RE, "")
+    .replace(/\(\(([^()]*)\)\)/g, "($1)")
+    .replace(/(\([^()]+\))\s*\1/g, "$1")
+    .replace(/[ \t]{2,}/g, " ");
+}
+
+// Emails and links keep their own left-to-right order inside Arabic sentences.
+const LTR_RUN = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|https?:\/\/\S+|www\.\S+)/g;
+function isolateLtr(text) {
+  return text.replace(LTR_RUN, (m) => (m.startsWith("\u2066") ? m : `\u2066${m}\u2069`));
+}
+
+// Dates and times shown in Arabic (Gregorian calendar, Latin digits so numbers stay easy to check).
+function patchDates() {
+  const AR_LOCALE = "ar-SA-u-ca-gregory-nu-latn";
+  const pick = (loc) => (!loc || /^en/i.test(String(loc)) ? AR_LOCALE : loc);
+  for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+    const orig = Date.prototype[name];
+    Date.prototype[name] = function (loc, opts) {
+      return orig.call(this, pick(loc), opts);
+    };
+  }
+  const DTF = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = function (loc, opts) {
+    return new DTF(pick(loc), opts);
+  };
+  Intl.DateTimeFormat.prototype = DTF.prototype;
+  Intl.DateTimeFormat.supportedLocalesOf = DTF.supportedLocalesOf;
+}
+
 function blocked(el) {
   return !el || SKIP.has(el.tagName) || el.closest("[data-no-translate],[contenteditable],[dir='auto']");
 }
@@ -722,7 +784,9 @@ function translateText(node) {
     original = { en: current, ar: null };
     ORIGINAL.set(node, original);
   }
-  const ar = lookup(original.en, { node });
+  const found = lookup(original.en, { node });
+  const ar = found ? isolateLtr(found) : LTR_RUN.test(current) && /[\u0600-\u06FF]/.test(parent.textContent) ? isolateLtr(current) : null;
+  LTR_RUN.lastIndex = 0;
   if (ar && ar !== current) {
     original.ar = ar;
     node.nodeValue = ar;
@@ -767,7 +831,26 @@ export function startArabicInterface() {
   } catch {
     cache = {};
   }
+  for (const k of Object.keys(cache)) cache[k] = clean(cache[k]);
+  if (getUiDirection() === "rtl") {
+    document.documentElement.setAttribute("dir", "rtl");
+  }
+  document.documentElement.setAttribute("lang", "ar");
+  patchDates();
   walk(document.body);
+  // Everything already translated on the server, so pages open in Arabic without waiting.
+  fetch("/api/i18n/ar", { credentials: "same-origin" })
+    .then((r) => r.json())
+    .then((data) => {
+      for (const [k, v] of Object.entries((data && data.t) || {})) cache[k] = clean(v);
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+      } catch {
+        // full storage
+      }
+      walk(document.body);
+    })
+    .catch(() => {});
   const obs = new MutationObserver((list) => {
     for (const m of list) {
       if (m.type === "characterData") translateText(m.target);

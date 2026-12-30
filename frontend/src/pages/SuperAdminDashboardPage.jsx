@@ -1,3 +1,4 @@
+import { channelLabel, localTime } from "../lib/labels";
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiError, apiGet } from "../api/client";
@@ -337,7 +338,7 @@ export default function SuperAdminDashboardPage() {
                 return (
                   <div key={p.platform} className="grid gap-1 text-xs">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase text-ink">{p.platform}</span>
+                      <span className="font-semibold text-ink">{channelLabel(p.platform)}</span>
                       <span className="text-muted tabular-nums">
                         {p.generated} gen · <span className="text-emerald-600 dark:text-emerald-400">{p.published} pub</span>
                         {p.failed > 0 ? <span className="text-red-500"> · {p.failed} fail</span> : null}
@@ -416,12 +417,12 @@ export default function SuperAdminDashboardPage() {
                     <td className="py-2.5 pr-3">
                       <div className="flex flex-wrap gap-1">
                         {(c.platforms || []).map((pl) => (
-                          <span key={pl} className="rounded bg-surface-2 border border-line px-1.5 py-0.5 text-[10px] uppercase">{pl}</span>
+                          <span key={pl} className="rounded bg-surface-2 border border-line px-1.5 py-0.5 text-[10px]">{channelLabel(pl)}</span>
                         ))}
                         {(c.platforms || []).length === 0 && <span className="text-muted">—</span>}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-3 text-muted tabular-nums">{c.last_activity ? c.last_activity.slice(0, 19) : "—"}</td>
+                    <td className="py-2.5 pr-3 text-muted tabular-nums">{c.last_activity ? localTime(c.last_activity) : "—"}</td>
                     <td className="py-2.5">
                       <button
                         type="button"
@@ -582,7 +583,7 @@ export default function SuperAdminDashboardPage() {
                       {(clientDetail.items || []).map((it) => (
                         <tr key={it.uid} className="border-b border-line/50">
                           <td className="py-1.5 pr-3 uppercase font-semibold">{it.kind}</td>
-                          <td className="py-1.5 pr-3 uppercase">{it.platform}</td>
+                          <td className="py-1.5 pr-3">{channelLabel(it.platform)}</td>
                           <td className="py-1.5 pr-3">
                             <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_BADGE[it.status] || ""}`}>
                               {it.status}
@@ -602,7 +603,7 @@ export default function SuperAdminDashboardPage() {
                             )}
                             {it.error_message && <div className="text-red-500">{it.error_message}</div>}
                           </td>
-                          <td className="py-1.5 text-muted tabular-nums">{String(it.published_at || it.created_at || "").slice(0, 19)}</td>
+                          <td className="py-1.5 text-muted tabular-nums">{localTime(it.published_at || it.created_at || "")}</td>
                         </tr>
                       ))}
                       {(clientDetail.items || []).length === 0 && (

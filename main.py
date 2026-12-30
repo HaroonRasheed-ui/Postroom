@@ -95,6 +95,11 @@ async def lifespan(_app: FastAPI):
     from services.license_reminders import reminder_loop
 
     _reminder_task = asyncio.create_task(reminder_loop(stop_event))  # noqa: F841 - stops with stop_event
+    # Saved channel return addresses still on ngrok/localhost move to the live address (PUBLIC_BASE_URL).
+    from video.social.apps import replace_temporary_redirects
+
+    for line in replace_temporary_redirects():
+        logger.info("Return address updated: %s", line)
     # Calendar: publishes scheduled posts and videos once, every minute (several processes are safe).
     from services.scheduler import scheduler_loop
 
@@ -1722,134 +1727,6 @@ async def api_mark_published_manually(request: Request):
         published_at=now,
     )
     return {"ok": True, "publication_id": pub_id, "content_item_id": int(content_item_id), "status": "published_manually"}
-
-
-@app.post("/api/social/x-selenium/auth")
-async def api_x_selenium_auth(request: Request):
-    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
-                         "it). Connect X with the official API instead."}, status_code=410)
-    company = _require_company_api(request)
-    if isinstance(company, JSONResponse):
-        return company
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-    browser = str((body or {}).get("browser") or "chrome")
-    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
-
-    try:
-        res = get_x_selenium_publisher().start_or_check_auth(
-            int(company["id"]),
-            company.get("user_id"),
-            browser=browser,
-        )
-        return res
-    except XSeleniumError as exc:
-        return JSONResponse(
-            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
-            status_code=400,
-        )
-
-
-@app.post("/api/social/x-selenium/prepare")
-async def api_x_selenium_prepare(request: Request):
-    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
-                         "it). Connect X with the official API instead."}, status_code=410)
-    company = _require_company_api(request)
-    if isinstance(company, JSONResponse):
-        return company
-    body = await request.json()
-    cid = int(company["id"])
-    caption = str(body.get("caption") or "").strip()
-    job_id = body.get("job_id")
-    idempotency_key = str(body.get("idempotency_key") or "").strip() or None
-    browser = str(body.get("browser") or "chrome")
-
-    media_path = None
-    if job_id is not None:
-        from video import jobs as vjobs
-        from video.storage import get_video_storage
-
-        job = vjobs.get_job_for_company(int(job_id), cid)
-        if not job:
-            return JSONResponse({"ok": False, "message": "Video job not found."}, status_code=404)
-        assets = vjobs.list_job_assets(int(job_id), cid)
-        primary = next((a for a in assets if a.get("asset_type") == "composed_video"), None) or next(
-            (a for a in assets if a.get("asset_type") == "video"), None
-        )
-        if primary and primary.get("storage_key"):
-            lp = get_video_storage().resolve_existing(str(primary["storage_key"]))
-            if lp is not None and lp.is_file():
-                media_path = str(lp)
-
-    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
-
-    try:
-        res = get_x_selenium_publisher().prepare_post(
-            cid,
-            company.get("user_id"),
-            caption=caption,
-            media_path=media_path,
-            idempotency_key=idempotency_key,
-            browser=browser,
-        )
-        return res
-    except XSeleniumError as exc:
-        return JSONResponse(
-            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
-            status_code=400,
-        )
-
-
-@app.post("/api/social/x-selenium/confirm")
-async def api_x_selenium_confirm(request: Request):
-    return JSONResponse({"ok": False, "message": "Posting to X through a browser is turned off (X does not allow "
-                         "it). Connect X with the official API instead."}, status_code=410)
-    company = _require_company_api(request)
-    if isinstance(company, JSONResponse):
-        return company
-    body = await request.json()
-    session_id = str(body.get("session_id") or "").strip()
-    confirmed = bool(body.get("confirmed"))
-    content_item_id = body.get("content_item_id")
-    from video.social.x_selenium import XSeleniumError, get_x_selenium_publisher
-
-    try:
-        res = get_x_selenium_publisher().confirm_and_publish(
-            int(company["id"]),
-            company.get("user_id"),
-            session_id=session_id,
-            confirmed=confirmed,
-            content_item_id=int(content_item_id) if content_item_id else None,
-        )
-        return res
-    except XSeleniumError as exc:
-        return JSONResponse(
-            {"ok": False, "code": exc.code, "message": str(exc), "web_intent_url": exc.web_intent_url},
-            status_code=400,
-        )
-
-
-@app.post("/api/social/x-selenium/close")
-async def api_x_selenium_close(request: Request):
-    company = _require_company_api(request)
-    if isinstance(company, JSONResponse):
-        return company
-    from video.social.x_selenium import get_x_selenium_publisher
-
-    get_x_selenium_publisher().close_session(int(company["id"]), company.get("user_id"))
-    return {"ok": True}
-
-
-@app.get("/api/social/x-selenium/diagnostics")
-async def api_x_selenium_diagnostics(request: Request):
-    company = _require_company_api(request)
-    if isinstance(company, JSONResponse):
-        return company
-    from video.social.x_selenium import get_x_selenium_publisher
-
-    return get_x_selenium_publisher().get_session_diagnostics(
-        int(company["id"]),
-        company.get("user_id"),
-    )
 
 
 @app.post("/api/social/x-publish")
@@ -4750,6 +4627,14 @@ def api_draft_performance(request: Request, draft_id: int):
 
 class UiTranslatePayload(BaseModel):
     texts: list[str] = []
+
+
+@app.get("/api/i18n/ar")
+def api_ui_translations():
+    """Every Arabic interface translation made so far, loaded once when the Arabic interface starts."""
+    from services import ui_translate
+
+    return {"ok": True, "t": ui_translate.all_cached()}
 
 
 @app.post("/api/i18n/ar")

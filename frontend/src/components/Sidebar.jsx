@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { getUiLanguage, setUiLanguage } from "../i18n/arabic";
+import React, { useEffect, useState } from "react";
+import { getUiDirection, getUiLanguage, setUiDirection, setUiLanguage } from "../i18n/arabic";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import LogoBadge from "./LogoBadge";
@@ -85,6 +85,9 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
   const onCreatePage = pathname === "/create";
   const activePlatform = onCreatePage ? searchParams.get("platform") || "linkedin" : "";
   const [createOpen, setCreateOpen] = useState(onCreatePage);
+  // Small screens (F-30): the menu sits behind one button instead of filling the top of the page.
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => setMenuOpen(false), [pathname]);
 
 
 
@@ -145,6 +148,18 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
             />
           </Link>
         </div>
+        <button
+          type="button"
+          onClick={() => setMenuOpen((v) => !v)}
+          aria-expanded={menuOpen}
+          aria-controls="mainNav"
+          className="hidden max-[900px]:inline-flex max-[900px]:order-2 items-center gap-1.5 rounded-[9px] border border-white/15 px-2.5 py-1.5 text-[0.8125rem] font-semibold text-white bg-white/[0.04]"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+            {menuOpen ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+          </svg>
+          {menuOpen ? "Close menu" : "Menu"}
+        </button>
 
         {!collapsed && (
           <div className="mt-3 mx-1 rounded-[12px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 max-[900px]:hidden">
@@ -210,7 +225,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           )}
         </div>
 
-        <nav className="grid gap-0.5 mt-1 max-[900px]:order-3 max-[900px]:w-full max-[900px]:flex max-[900px]:flex-wrap max-[900px]:gap-1 max-[900px]:mt-0" aria-label="Main">
+        <nav id="mainNav" className={`grid gap-0.5 mt-1 ${menuOpen ? "" : "max-[900px]:hidden"} max-[900px]:order-3 max-[900px]:w-full max-[900px]:flex max-[900px]:flex-wrap max-[900px]:gap-1 max-[900px]:mt-0`} aria-label="Main">
           <GroupLabel collapsed={collapsed}>Workspace</GroupLabel>
           <NavItem to="/dashboard" icon="dashboard" label="Dashboard" section="dashboard" active={pathname === "/dashboard"} collapsed={collapsed} />
           <NavItem to="/calendar" icon="calendar" label="Calendar" section="history" active={pathname === "/calendar"} collapsed={collapsed} />
@@ -247,6 +262,12 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
             العربية
           </button>
         </div>
+        {uiLang === "ar" && !collapsed && (
+          <label className="mt-1.5 px-2 flex items-center gap-1.5 text-[0.6875rem] text-side-muted cursor-pointer">
+            <input type="checkbox" checked={getUiDirection() === "rtl"} onChange={(e) => setUiDirection(e.target.checked ? "rtl" : "ltr")} />
+            Right to left layout
+          </label>
+        )}
         <div className={`mt-auto pt-3 max-[900px]:order-1 max-[900px]:m-0 max-[900px]:p-0 ${collapsed ? "grid justify-items-center gap-2" : "px-1"}`}>
           <div className={`flex items-center gap-2.5 rounded-[12px] ${collapsed ? "" : "border border-white/[0.07] bg-white/[0.03] p-2"} max-[900px]:border-0 max-[900px]:bg-transparent max-[900px]:p-0`}>
             <span

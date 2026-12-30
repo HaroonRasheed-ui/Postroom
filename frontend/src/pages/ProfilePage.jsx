@@ -1,3 +1,4 @@
+import FileInput from "../components/FileInput";
 import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
@@ -567,8 +568,7 @@ export default function ProfilePage() {
                 <div className="grid gap-2">
                   <label className="text-xs font-semibold text-ink">
                     Company Logo (PNG, SVG, JPG, WEBP — max 5 MB)
-                    <input
-                      type="file"
+                    <FileInput
                       accept=".png,.svg,.jpg,.jpeg,.webp,image/png,image/svg+xml,image/jpeg,image/webp"
                       disabled={uploadingLogo}
                       onChange={async (e) => {

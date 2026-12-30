@@ -10,6 +10,7 @@ Lookup order: database record (set in the UI) -> legacy environment variables (b
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -241,6 +242,43 @@ def default_redirect_uri(app: str, request_base: str | None = None) -> str:
     return f"{base_url(request_base)}/auth/{app}/callback"
 
 
+_TEMP_HOSTS = ("ngrok", "trycloudflare", "localhost", "127.0.0.1", "loca.lt")
+
+
+def _live_redirect(redirect: str, app: str, request_base: str | None = None) -> str:
+    """A return address still pointing at a temporary tunnel (ngrok) or localhost is moved to the live address
+    (PUBLIC_BASE_URL), keeping its path, once a real address is set."""
+    redirect = (redirect or "").strip()
+    if not redirect:
+        return default_redirect_uri(app, request_base)
+    live = base_url(None)
+    host = urlsplit(redirect).netloc.lower()
+    live_host = urlsplit(live).netloc.lower()
+    if live.startswith("https://") and not any(t in live_host for t in _TEMP_HOSTS) and any(t in host for t in _TEMP_HOSTS):
+        path = urlsplit(redirect).path or f"/auth/{app}/callback"
+        return f"{live}{path}"
+    return redirect
+
+
+def replace_temporary_redirects() -> list[str]:
+    """Run at start: saved return addresses on ngrok or localhost are rewritten to the live address."""
+    changed: list[str] = []
+    try:
+        with db.session() as conn:
+            rows = conn.execute("SELECT app, redirect_uri FROM platform_apps").fetchall()
+            for row in rows:
+                old = str(row["redirect_uri"] or "")
+                if not old:
+                    continue
+                new = _live_redirect(old, str(row["app"]))
+                if new != old:
+                    conn.execute("UPDATE platform_apps SET redirect_uri = ? WHERE app = ?", (new, row["app"]))
+                    changed.append(f"{row['app']}: {old} -> {new}")
+    except Exception:  # noqa: BLE001 - never block start-up over this
+        logging.getLogger("postroom.apps").warning("Could not update saved return addresses", exc_info=True)
+    return changed
+
+
 def _row(app: str) -> dict[str, Any] | None:
     with db.session() as conn:
         row = conn.execute("SELECT * FROM platform_apps WHERE app = ?", (app,)).fetchone()
@@ -299,7 +337,7 @@ def get_credentials(app: str, *, request_base: str | None = None) -> AppCredenti
                 app=app,
                 client_id=str(row["client_id"]),
                 client_secret=secret,
-                redirect_uri=str(row.get("redirect_uri") or "") or default_redirect_uri(app, request_base),
+                redirect_uri=_live_redirect(str(row.get("redirect_uri") or ""), app, request_base),
                 source="db",
                 extra=extra,
             )
@@ -313,7 +351,7 @@ def get_credentials(app: str, *, request_base: str | None = None) -> AppCredenti
             app=app,
             client_id=env_id,
             client_secret=env_secret,
-            redirect_uri=redirect or default_redirect_uri(app, request_base),
+            redirect_uri=_live_redirect(redirect, app, request_base),
             source="env",
             extra=_tiktok_env_defaults() if app == "tiktok" else {},
         )
@@ -417,7 +455,7 @@ def admin_summary(request_base: str | None = None) -> list[dict[str, Any]]:
                 "has_saved_secret": bool(row),
                 "secret_unreadable": bool(row) and not secret_ok,
                 "secret_last4": (row or {}).get("secret_last4") or "",
-                "redirect_uri": creds.redirect_uri if creds else (os.getenv(spec.env_redirect, "").strip() or default_redirect_uri(key, request_base)),
+                "redirect_uri": creds.redirect_uri if creds else _live_redirect(os.getenv(spec.env_redirect, ""), key, request_base),
                 "suggested_redirect_uri": default_redirect_uri(key, request_base),
                 "extra": tiktok_settings() if key == "tiktok" else _extra(row),
                 "updated_at": (row or {}).get("updated_at") or "",

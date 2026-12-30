@@ -1,3 +1,4 @@
+import { channelLabel, localTime } from "../lib/labels";
 import React, { useCallback, useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
@@ -314,7 +315,7 @@ export default function AdminDashboardPage() {
                       <div className="font-semibold text-ink">{p.company_name || `Company #${p.company_id}`}</div>
                       <div className="text-muted">{p.company_email}</div>
                     </td>
-                    <td className="py-2 pr-3 uppercase font-semibold">{p.platform}</td>
+                    <td className="py-2 pr-3 font-semibold">{channelLabel(p.platform)}</td>
                     <td className="py-2 pr-3">
                       <span
                         className={`rounded-full px-2 py-0.5 font-semibold ${
@@ -337,7 +338,7 @@ export default function AdminDashboardPage() {
                       )}
                       {p.error_message && <div className="text-red-600 dark:text-red-400">{p.error_message}</div>}
                     </td>
-                    <td className="py-2 text-muted">{String(p.published_at || p.created_at || "").slice(0, 19)}</td>
+                    <td className="py-2 text-muted">{localTime(p.published_at || p.created_at || "")}</td>
                   </tr>
                 ))}
                 {(platformContent?.publications || []).length === 0 && (
@@ -371,11 +372,11 @@ export default function AdminDashboardPage() {
                       <div className="font-semibold text-ink">{v.company_name || `Company #${v.company_id}`}</div>
                       <div className="text-muted">{v.company_email}</div>
                     </td>
-                    <td className="py-2 pr-3 uppercase font-semibold">{v.target_platform}</td>
+                    <td className="py-2 pr-3 font-semibold">{channelLabel(v.target_platform)}</td>
                     <td className="py-2 pr-3">{v.video_mode} · {v.provider}</td>
                     <td className="py-2 pr-3 max-w-sm truncate">{v.caption || v.prompt || "—"}</td>
                     <td className="py-2 pr-3 font-semibold">{v.status}</td>
-                    <td className="py-2 text-muted">{String(v.created_at || "").slice(0, 19)}</td>
+                    <td className="py-2 text-muted">{localTime(v.created_at || "")}</td>
                   </tr>
                 ))}
                 {(platformContent?.video_jobs || []).length === 0 && (
@@ -605,7 +606,7 @@ export default function AdminDashboardPage() {
                 <div>
                   <div className="font-semibold text-ink">{n.message}</div>
                   <div className="text-muted">
-                    {n.event_type} · Company #{n.company_id} · {String(n.created_at || "").slice(0, 19)}
+                    {n.event_type} · Company #{n.company_id} · {localTime(n.created_at || "")}
                   </div>
                 </div>
                 {!n.is_read && (
@@ -661,7 +662,7 @@ export default function AdminDashboardPage() {
             <tbody>
               {usageEvents.map((ev) => (
                 <tr key={ev.id} className="border-b border-line/60">
-                  <td className="py-2 pr-3">{String(ev.created_at || "").slice(0, 19)}</td>
+                  <td className="py-2 pr-3">{localTime(ev.created_at || "")}</td>
                   <td className="py-2 pr-3">{ev.company_name || `#${ev.company_id}`}</td>
                   <td className="py-2 pr-3">{ev.resource_type}</td>
                   <td className="py-2 pr-3">{ev.provider} {ev.model ? `(${ev.model})` : ""}</td>
@@ -694,7 +695,7 @@ export default function AdminDashboardPage() {
             <tbody>
               {auditLogs.map((l) => (
                 <tr key={l.id} className="border-b border-line/60">
-                  <td className="py-2 pr-3">{String(l.created_at || "").slice(0, 19)}</td>
+                  <td className="py-2 pr-3">{localTime(l.created_at || "")}</td>
                   <td className="py-2 pr-3">{l.actor_email || `#${l.actor_admin_id}`}</td>
                   <td className="py-2 pr-3 font-semibold">{l.action}</td>
                   <td className="py-2 pr-3">{l.target_company_id ?? "—"}</td>
@@ -731,7 +732,7 @@ export default function AdminDashboardPage() {
                   {companyDataModal.profile?.email}
                   {companyDataModal.profile?.username ? ` · @${companyDataModal.profile.username}` : ""}
                   {companyDataModal.profile?.created_at
-                    ? ` · Registered ${String(companyDataModal.profile.created_at).slice(0, 19)}`
+                    ? ` · Registered ${localTime(companyDataModal.profile.created_at)}`
                     : ""}
                 </p>
               </div>
@@ -875,7 +876,7 @@ export default function AdminDashboardPage() {
                 <div className="flex flex-wrap gap-2">
                   {(companyDataModal.connected_accounts || []).map((a, idx) => (
                     <div key={idx} className="rounded-lg border border-line bg-surface px-3 py-1.5">
-                      <span className="font-semibold uppercase text-ink">{a.platform}</span>
+                      <span className="font-semibold text-ink">{channelLabel(a.platform)}</span>
                       {" · "}
                       <span>{a.account_name || a.account_id}</span>
                       {" · "}
@@ -909,19 +910,19 @@ export default function AdminDashboardPage() {
                     {(companyDataModal.video_jobs || []).map((v) => (
                       <tr key={`vj-${v.id}`} className="border-b border-line/50">
                         <td className="py-1.5 pr-3 font-semibold">Video #{v.id}</td>
-                        <td className="py-1.5 pr-3 uppercase">{v.target_platform}</td>
+                        <td className="py-1.5 pr-3">{channelLabel(v.target_platform)}</td>
                         <td className="py-1.5 pr-3 max-w-md truncate">{v.caption || v.prompt || "—"}</td>
                         <td className="py-1.5 pr-3 font-semibold">{v.status}</td>
-                        <td className="py-1.5 text-muted">{String(v.created_at || "").slice(0, 19)}</td>
+                        <td className="py-1.5 text-muted">{localTime(v.created_at || "")}</td>
                       </tr>
                     ))}
                     {(companyDataModal.drafts || []).map((d) => (
                       <tr key={`dr-${d.id}`} className="border-b border-line/50">
                         <td className="py-1.5 pr-3 font-semibold">Draft #{d.id}</td>
-                        <td className="py-1.5 pr-3 uppercase">{d.platform}</td>
+                        <td className="py-1.5 pr-3">{channelLabel(d.platform)}</td>
                         <td className="py-1.5 pr-3 max-w-md truncate">{d.caption || d.topic || "—"}</td>
                         <td className="py-1.5 pr-3 font-semibold">{d.status}</td>
-                        <td className="py-1.5 text-muted">{String(d.created_at || "").slice(0, 19)}</td>
+                        <td className="py-1.5 text-muted">{localTime(d.created_at || "")}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -948,7 +949,7 @@ export default function AdminDashboardPage() {
                   <tbody>
                     {[...(companyDataModal.publications || []), ...(companyDataModal.video_publications || [])].map((p, idx) => (
                       <tr key={`pub-${p.id}-${idx}`} className="border-b border-line/50">
-                        <td className="py-1.5 pr-3 uppercase font-semibold">{p.platform}</td>
+                        <td className="py-1.5 pr-3 font-semibold">{channelLabel(p.platform)}</td>
                         <td className="py-1.5 pr-3 font-semibold">{p.status}</td>
                         <td className="py-1.5 pr-3 max-w-md">
                           {p.platform_post_url && (
@@ -959,7 +960,7 @@ export default function AdminDashboardPage() {
                           {p.error_message && <div className="text-red-600 dark:text-red-400">{p.error_message}</div>}
                           {!p.platform_post_url && !p.error_message && (p.platform_post_id || "—")}
                         </td>
-                        <td className="py-1.5 text-muted">{String(p.published_at || p.created_at || "").slice(0, 19)}</td>
+                        <td className="py-1.5 text-muted">{localTime(p.published_at || p.created_at || "")}</td>
                       </tr>
                     ))}
                   </tbody>

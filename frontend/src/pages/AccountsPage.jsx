@@ -416,31 +416,6 @@ export default function AccountsPage() {
                       Set up
                     </Link>
                   )}
-                  {c.platform === "twitter_x" && (
-                    <div className="inline-flex items-center gap-1 rounded-[8px] border border-line bg-surface-2 p-0.5 text-xs">
-                      {[
-                        { key: "selenium", label: "Selenium Browser" },
-                        { key: "api", label: "Official API" },
-                      ].map((opt) => (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          className="rounded-[6px] px-2.5 py-1 font-medium text-ink hover:bg-surface"
-                          onClick={async () => {
-                            const saved = await apiPost("/api/settings/x-mode", { x_mode: opt.key });
-                            if (saved.ok) {
-                              setFlash({
-                                message: `X publishing engine set to ${opt.label}.`,
-                                kind: "ok",
-                              });
-                            }
-                          }}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   {c.status !== "connected" &&
                     c.status !== "needs_reconnect" &&
                     c.status !== "not_set_up" && (

@@ -29,7 +29,7 @@ def _cache_file() -> Path:
 
     d = Path(db.DATA_DIR)
     d.mkdir(parents=True, exist_ok=True)
-    return d / "ui_ar_cache.json"
+    return d / "ui_ar_cache_v2.json"
 
 
 def _load() -> dict[str, str]:
@@ -78,13 +78,17 @@ def translate(texts: list[str], *, allow_model: bool) -> dict[str, str]:
         "You translate the interface of a business web app (a social media content studio called Taslim) from "
         "English to Modern Standard Arabic as used in Saudi Arabia. Return JSON only: {\"t\": {\"<English>\": "
         "\"<Arabic>\", ...}} with every input string as a key, copied exactly. Translate interface wording "
-        "naturally and briefly, like a professional Saudi product. Keep unchanged: company and person names, brand "
-        "and platform names (Taslim, LinkedIn, Facebook, Instagram, TikTok, X, Meta, Gemini, OpenAI, fal.ai, ZATCA), "
-        "emails, links, numbers, dates, times, currency codes, file names, codes such as 16:9 or 9:16, and text in "
-        "{curly braces}. When an Arabic reader may not know a technical or product term (API, OTP, 2FA, "
-        "storyboard, caption, hashtag, Reels, credits, B-roll, lip sync, CTA, webhook, token), write the Arabic "
-        "followed by the English term in parentheses, for example: \"\u0644\u0648\u062d\u0629 \u0627\u0644\u0642\u0635\u0629 (Storyboard)\". "
-        "Keep the same punctuation at the end. A string that is only a name or code is returned unchanged."
+        "naturally and briefly, like a professional Saudi product. Rules: (1) Write platform and app names in Arabic "
+        "the way Saudi users write them, with no English beside them: LinkedIn=\u0644\u064a\u0646\u0643\u062f\u0625\u0646, "
+        "Facebook=\u0641\u064a\u0633\u0628\u0648\u0643, Instagram=\u0625\u0646\u0633\u062a\u063a\u0631\u0627\u0645, TikTok=\u062a\u064a\u0643 \u062a\u0648\u0643, "
+        "X=\u0625\u0643\u0633, WhatsApp=\u0648\u0627\u062a\u0633\u0627\u0628, Taslim=\u062a\u0633\u0644\u064a\u0645. (2) Keep unchanged: company and person names, "
+        "emails, links, numbers, dates, currency codes, file types (PNG, MP4), sizes (16:9), and text in {curly "
+        "braces}. (3) Only for a technical term an ordinary Arabic reader may not know (API, OTP, 2FA, storyboard, "
+        "caption, hashtag, Reels, credits, B-roll, lip sync, CTA, webhook, token, Brand Kit), write the Arabic and "
+        "then the English term once in parentheses, e.g. \"\u0644\u0648\u062d\u0629 \u0627\u0644\u0642\u0635\u0629 (Storyboard)\". Never add "
+        "parentheses for anything else, never twice in one string, and never when the English already has that "
+        "term in parentheses. (4) Keep the end punctuation. A string that is only a name or a code is returned "
+        "unchanged."
     )
     try:
         data = _complete(provider, resolve_model(provider, ""), system, json.dumps(todo, ensure_ascii=False), 0.1)
@@ -97,12 +101,27 @@ def translate(texts: list[str], *, allow_model: bool) -> dict[str, str]:
     with _LOCK:
         c = _load()
         for t in todo:
-            ar = str(got.get(t) or "").strip()
+            ar = _clean(str(got.get(t) or "").strip())
             if ar:
                 c[t] = ar[: MAX_LEN * 2]
                 out[t] = c[t]
         _save()
     return out
+
+
+_BRANDS = r"(?:LinkedIn|Facebook|Instagram|TikTok|X|WhatsApp|Taslim|Meta|Twitter|YouTube|Google)"
+
+
+def _clean(ar: str) -> str:
+    """Remove English brand names added in brackets and doubled brackets: "(Captions)((Captions))" -> "(Captions)"."""
+    ar = re.sub(r"\s*\(\s*" + _BRANDS + r"(?:\s+" + _BRANDS + r")*\s*\)", "", ar)
+    ar = re.sub(r"\(\(([^()]*)\)\)", r"(\1)", ar)
+    ar = re.sub(r"(\([^()]+\))\s*\1", r"\1", ar)
+    return re.sub(r"[ \t]{2,}", " ", ar).strip()
+
+
+def all_cached() -> dict[str, str]:
+    return dict(_load())
 
 
 def stats() -> dict[str, Any]:
