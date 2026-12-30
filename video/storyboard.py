@@ -41,6 +41,17 @@ def _seconds_for(say: str) -> float:
     return round(max(1.2, _words(say) / WORDS_PER_SECOND), 1)
 
 
+_PRODUCT = re.compile(
+    r"\b(?:product|bottle|perfume|fragrance|oud|bakhoor|coffee|latte|drink|juice|cake|dessert|dish|meal|burger|"
+    r"pizza|gift box|abaya|dress|shoe|handbag|gadget|furniture|sofa|cosmetic|skincare|serum|chocolate)(?:s|es)?\b"
+    r"|(?:قهوة|عطر|عود|بخور|عصير|كيك|حلى|وجبة|برجر|بيتزا|منتج|عباية|فستان|حذاء|أثاث|شوكولات)", re.IGNORECASE)
+
+
+def is_product_video(brief: str) -> bool:
+    """F-09: a video that sells a physical product must show the real product (the client's photo or clip)."""
+    return bool(_PRODUCT.search(brief or ""))
+
+
 def build(company: dict[str, Any] | None, *, brief: str, seconds: int, language: str, style: str,
           footage_source: str, linked_post: bool, offers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Write the scene plan (no render, no charge) and return it with timing and checks."""
@@ -130,9 +141,17 @@ def describe(plan_json: str, *, seconds: int, style: str, footage_source: str, l
         checks.append({"ok": bool(hit) or not key, "text": (
             "The brief's topic is in the script." if hit or not key else
             "The script does not mention what the brief promotes. Edit a scene to name it.")})
+    # F-09: product videos need the client's own photo or clip of the product.
+    if style not in ("2d", "3d") and is_product_video(brief):
+        has_own = linked_post or footage_source in ("mine", "mix")
+        checks.append({"ok": has_own, "required": True, "text": (
+            "Your own product picture or clip is used." if has_own else
+            "This video sells a product: add a photo or clip of it first (Footage panel: upload a clip, or make an "
+            "image post of the product and mention it in the brief). Stock video cannot show your real product.")})
     return {"plan_json": plan_json, "scenes": scenes, "target_seconds": seconds,
             "speech_seconds": total_speech, "estimated_seconds": round(est, 1), "checks": checks,
-            "all_ok": all(c["ok"] for c in checks), "language": data.get("language") or "en",
+            "all_ok": all(c["ok"] for c in checks), "blocked": any(c.get("required") and not c["ok"] for c in checks),
+            "language": data.get("language") or "en",
             "cta": data.get("cta") or ""}
 
 

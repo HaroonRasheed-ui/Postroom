@@ -24,6 +24,34 @@ const APP_NAMES = {
   x: "X (Twitter)",
 };
 
+/** D-09: checks the saved sign-in with the platform, without posting anything. */
+function ChannelTest({ platform }) {
+  const [state, setState] = useState(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <span className="block mt-1.5">
+      <button type="button" className="underline text-[0.8125rem]" disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            const { data } = await apiPost("/api/channels/test", { platform });
+            setState(data);
+          } finally {
+            setBusy(false);
+          }
+        }}>
+        {busy ? "Testing…" : "Run a connection test"}
+      </button>
+      {state && (
+        <span className={`block mt-1 ${state.ok ? "text-accent-text" : "text-danger"}`}>
+          {state.message}
+          {state.account ? ` Account: ${state.account}.` : ""}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export default function AccountsPage() {
   useDocumentTitle("Social Accounts");
   const { company, isAdmin, flash: globalFlash, clearFlash } = useAuth();
@@ -347,6 +375,7 @@ export default function AccountsPage() {
                         {readiness[c.platform].platform_review && (
                           <span className={`block mt-1 ${HINT_CLS}`}>{readiness[c.platform].platform_review}</span>
                         )}
+                        <ChannelTest platform={c.platform} />
                         {readiness[c.platform].last_live_post?.url && (
                           <a className="block mt-1" href={readiness[c.platform].last_live_post.url} target="_blank" rel="noreferrer">
                             Last confirmed live post

@@ -1323,6 +1323,18 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
             return JSONResponse({"ok": False, "message": f"The storyboard could not be used: {exc}"}, status_code=400)
         settings["storyboard_plan"] = approved
         settings["storyboard_seconds"] = dur
+        if style == "realistic" and sb.is_product_video(body.prompt or "") and \
+                settings["footage_source"] not in ("mine", "mix"):
+            try:
+                from video_engine.post_link import find_linked_post
+
+                has_post = find_linked_post(int(company_id), body.prompt or "",
+                                            draft_id=body.source_draft_id) is not None
+            except Exception:  # noqa: BLE001
+                has_post = False
+            if not has_post:
+                return JSONResponse({"ok": False, "message": "This video sells a product: add a photo or clip of the "
+                                     "product first, so the video shows the real thing."}, status_code=400)
     try:
         job, estimate, created = jobs.create_video_job(
             company_id=company_id,
@@ -1431,8 +1443,15 @@ def video_storyboard_check(request: Request, body: StoryboardCheckPayload):
         plan_json = sb.apply_edits(body.plan_json, body.scenes)
     except (ValueError, KeyError, TypeError) as exc:
         return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
-    board = sb.describe(plan_json, seconds=body.duration, style=style, footage_source=body.footage_source,
-                        linked_post=False, brief=body.prompt, offers=offers)
+    try:
+        from video_engine.post_link import find_linked_post
+
+        linked = find_linked_post(int(company_id), body.prompt) is not None
+    except Exception:  # noqa: BLE001
+        linked = False
+    board = sb.describe(plan_json, seconds=body.duration, style=style,
+                        footage_source=_resolve_footage_source(company_id, body.footage_source)
+                        if style == "realistic" else "stock", linked_post=linked, brief=body.prompt, offers=offers)
     return {"ok": True, **board}
 
 

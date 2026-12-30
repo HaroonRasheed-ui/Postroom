@@ -255,6 +255,36 @@ def _platform_caption_rule(platform: str) -> tuple[str, str]:
     return rule["name"], fmt
 
 
+# Opening structures, rotated so a client's posts on one channel do not all follow one pattern (section 6.3:
+# every LinkedIn caption was question, problem, service, closing question).
+_STRUCTURES = (
+    "a concrete customer moment told in one or two sentences, no question",
+    "the offer itself first: what it is, the price or date, and who it is for",
+    "one practical tip the audience can use today, then how the business helps",
+    "a short before-and-after of a typical customer, no question",
+    "a direct question to the audience",
+)
+
+
+def _structure_rule(company: dict[str, Any], platform: str) -> str:
+    try:
+        import db
+
+        recent = [d for d in db.list_drafts(int(company["id"]), limit=12)
+                  if str(d.get("platform") or "linkedin") == (platform or "linkedin")][:4]
+    except Exception:  # noqa: BLE001
+        recent = []
+    questions = sum(1 for d in recent if "?" in str(d.get("caption") or "").split("\n")[0][:200]
+                    or "؟" in str(d.get("caption") or "").split("\n")[0][:200])
+    pool = [s for s in _STRUCTURES if not (questions >= 1 and "question" in s)]
+    start = len(recent) % len(pool)
+    picks = [pool[(start + i) % len(pool)] for i in range(3)]
+    rule = ("Use a different opening structure for each caption, in this order: " + "; ".join(picks) + ". ")
+    if questions:
+        rule += "Do not open with a question and do not end with a question: recent posts already did. "
+    return rule
+
+
 def strategize(
     company: dict[str, Any],
     provider: str,
@@ -291,6 +321,7 @@ def strategize(
         "(empty if no brief). brief_matches_company: false only when the brief clearly promotes a different "
         "kind of business than this company (for example a cafe brief in an accounting firm's workspace). "
         "captions is an array of exactly 3 strings, each a complete post with genuinely different hooks. "
+        f"{_structure_rule(company, platform)}"
         "recommended is 0, 1, or 2. "
         f"Each caption follows this {pname} format: {pformat}. "
         "The first line must stand alone when the feed cuts the rest. "

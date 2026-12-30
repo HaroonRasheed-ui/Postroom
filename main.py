@@ -99,6 +99,10 @@ async def lifespan(_app: FastAPI):
     from services.scheduler import scheduler_loop
 
     _schedule_task = asyncio.create_task(scheduler_loop(stop_event))  # noqa: F841 - stops with stop_event
+    # Warnings before files are removed, and alerts for failed videos and broken connections.
+    from services.monitoring import monitoring_loop
+
+    _monitor_task = asyncio.create_task(monitoring_loop(stop_event))  # noqa: F841 - stops with stop_event
     import threading
 
     worker_stop = threading.Event()
@@ -4710,6 +4714,38 @@ def _sync_brand_kit_from_profile(company: dict | None) -> None:
         )
     except Exception:  # noqa: BLE001
         logger.debug("Brand kit sync skipped", exc_info=True)
+
+
+class ChannelTestPayload(BaseModel):
+    platform: str
+
+
+@app.post("/api/channels/test")
+def api_channel_test(request: Request, payload: ChannelTestPayload):
+    """D-09 publishing test: checks the saved sign-in with the platform without posting anything."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import channel_checks
+
+    return channel_checks.test_connection(int(company["id"]), payload.platform)
+
+
+@app.get("/api/drafts/{draft_id}/performance")
+def api_draft_performance(request: Request, draft_id: int):
+    """Likes, comments and shares of each live channel of a post, where the platform gives them."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    from services import channel_checks
+
+    draft = db.get_draft(draft_id, int(company["id"]))
+    if draft is None:
+        return JSONResponse({"ok": False, "message": "Post not found."}, status_code=404)
+    out = {}
+    for plat, info in (draft.get("published") or {}).items():
+        out[plat] = channel_checks.post_performance(int(company["id"]), plat, str((info or {}).get("post_id") or ""))
+    return {"ok": True, "performance": out}
 
 
 @app.get("/api/channels/readiness")

@@ -85,7 +85,7 @@ export default function StoryboardPanel({ board, setBoard, request, onApprove, o
       {board.dirty && <p className={`${HINT_CLS} m-0`}>You changed the words. Approving checks them again first.</p>}
       {error && <p className="m-0 text-danger text-[0.875rem]">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={BTN_PRIMARY} disabled={busy || checking} onClick={approve}>
+        <button type="button" className={BTN_PRIMARY} disabled={busy || checking || board.blocked} onClick={approve}>
           {checking ? "Checking…" : "Approve storyboard and make the video"}
         </button>
         <button type="button" className={BTN_GHOST} disabled={busy || checking} onClick={recheck}>
@@ -95,7 +95,10 @@ export default function StoryboardPanel({ board, setBoard, request, onApprove, o
           Write it again
         </button>
       </div>
-      {!board.all_ok && !board.dirty && (
+      {board.blocked && (
+        <p className="m-0 text-danger text-[0.875rem]">Fix the item marked as required, then choose Check again.</p>
+      )}
+      {!board.all_ok && !board.dirty && !board.blocked && (
         <p className={`${HINT_CLS} m-0`}>Some checks need attention. You can still approve, but fix them for the best result.</p>
       )}
     </section>

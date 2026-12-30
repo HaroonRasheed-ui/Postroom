@@ -124,6 +124,31 @@ const LIVE_LABELS = {
   tiktok: "TikTok",
 };
 
+/** Likes, comments and shares where the platform gives them; otherwise "not available yet" (never zero). */
+function Performance({ draftId }) {
+  const [perf, setPerf] = useState(undefined);
+  useEffect(() => {
+    let live = true;
+    apiGet(`/api/drafts/${draftId}/performance`, { cache: "no-store" })
+      .then(({ data, ok }) => live && setPerf(ok ? data.performance || {} : {}))
+      .catch(() => live && setPerf({}));
+    return () => {
+      live = false;
+    };
+  }, [draftId]);
+  const rows = Object.entries(perf || {}).filter(([, v]) => v);
+  if (perf === undefined) return <span className="text-muted">Performance: loading…</span>;
+  if (!rows.length) return <span className="text-muted">Performance: not available yet</span>;
+  return (
+    <span className="text-muted">
+      Performance:{" "}
+      {rows
+        .map(([plat, v]) => `${LIVE_LABELS[plat] || plat} ${v.likes} likes, ${v.comments} comments${v.shares !== undefined ? `, ${v.shares} shares` : ""}`)
+        .join(" · ")}
+    </span>
+  );
+}
+
 /** D-10: what happened to this post: version, approval, live links, brief, version history and reuse. */
 function LibraryDetails({ d, platform }) {
   const [versions, setVersions] = useState(null);
@@ -160,7 +185,7 @@ function LibraryDetails({ d, platform }) {
           ) : null}
         </span>
       ))}
-      {live.length > 0 && <span className="text-muted">Performance: not available yet</span>}
+      {live.length > 0 && <Performance draftId={d.id} />}
       {d.brief && (
         <span className="text-muted line-clamp-2" dir="auto">
           Brief: {d.brief}
@@ -283,6 +308,21 @@ export default function HistoryPage() {
     return allItems.filter((item) => item.platform === selectedPlatform);
   }, [allItems, selectedPlatform]);
 
+  // D-10: the counts beside each status are the number of items that filter really returns.
+  const statusCounts = useMemo(() => {
+    const base = mediaTab === "all" ? platformItems : platformItems.filter((item) => item.kind === mediaTab);
+    const map = { all: base.length };
+    for (const item of base) {
+      const b = statusBucket(item.data);
+      map[b] = (map[b] || 0) + 1;
+    }
+    return map;
+  }, [platformItems, mediaTab]);
+  const months = useMemo(
+    () => [...new Set(allItems.map((item) => String(item.createdAt || "").slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m)))].sort().reverse(),
+    [allItems]
+  );
+
   const visibleItems = useMemo(() => {
     let list = mediaTab === "all" ? platformItems : platformItems.filter((item) => item.kind === mediaTab);
     if (statusFilter !== "all") {
@@ -297,7 +337,7 @@ export default function HistoryPage() {
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       list = list.filter((item) => {
-        const txt = `${item.data.caption || ""} ${item.data.title || ""} ${item.data.prompt || ""}`.toLowerCase();
+        const txt = `${item.data.caption || ""} ${item.data.title || ""} ${item.data.prompt || ""} ${item.data.brief || ""}`.toLowerCase();
         return txt.includes(q);
       });
     }
@@ -379,7 +419,7 @@ export default function HistoryPage() {
             Create content
           </Link>
         </div>
-        <div className="col-span-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr] gap-2.5 pt-2.5 mt-1 border-t border-side-line/60 relative">
+        <div className="col-span-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr_1fr] gap-2.5 pt-2.5 mt-1 border-t border-side-line/60 relative">
           <input
             type="search"
             value={searchQuery}
@@ -401,7 +441,32 @@ export default function HistoryPage() {
           >
             {STATUS_FILTERS.map((o) => (
               <option key={o.key} value={o.key} className="bg-[#0b1020] text-[#eef2ff]">
-                {o.label}
+                {o.label} ({statusCounts[o.key] || 0})
+              </option>
+            ))}
+          </select>
+          <select
+            value={dateFrom && dateTo && dateFrom.slice(0, 7) === dateTo.slice(0, 7) && dateFrom.endsWith("-01") ? dateFrom.slice(0, 7) : ""}
+            onChange={(e) => {
+              const m = e.target.value;
+              if (!m) {
+                setDateFrom("");
+                setDateTo("");
+              } else {
+                const [y, mo] = m.split("-").map(Number);
+                const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+                setDateFrom(`${m}-01`);
+                setDateTo(`${m}-${String(last).padStart(2, "0")}`);
+              }
+              setPage(1);
+            }}
+            aria-label="Filter by month"
+            className="w-full rounded-[8px] border border-side-line bg-black/25 px-2.5 py-1.5 text-[0.8125rem] text-side-ink"
+          >
+            <option value="" className="bg-[#0b1020] text-[#eef2ff]">All months</option>
+            {months.map((m) => (
+              <option key={m} value={m} className="bg-[#0b1020] text-[#eef2ff]">
+                {new Date(`${m}-15T00:00:00Z`).toLocaleString("en", { month: "long", year: "numeric", timeZone: "UTC" })}
               </option>
             ))}
           </select>

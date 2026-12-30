@@ -63,8 +63,11 @@ def _sections(page: str) -> tuple[str, list[tuple[str, str]], str, list[tuple[st
                 ("Why", ("Only to make, store and publish your content, to run your plan and credits, and to keep the "
                  "service secure.")),
                 ("AI and hosting providers", ("To write and make content we send the brief and your profile text to AI "
-                 "providers (for example Google Gemini, OpenAI and fal.ai), and to stock footage services for "
-                 "matching clips. They process it to answer the request.")),
+                 "providers, and search words to stock footage services. They process it only to answer the request: "
+                 "Google Gemini (writing; Google global infrastructure), OpenAI (pictures; USA), fal.ai (motion, AI "
+                 "video and voice; USA), Cloudflare, Pollinations and Hugging Face (free pictures; global), Pexels "
+                 "and Pixabay (stock video search; global). Approved posts go to the social platforms you connect. "
+                 "The database and your files are kept on our own server.")),
                 ("How long", ("Finished posts and videos are kept for 12 months unless you delete them earlier. "
                  "Connection tokens are deleted when you disconnect an account.")),
                 ("Marketing", "We do not sell your data or use it to advertise to you."),
@@ -75,9 +78,11 @@ def _sections(page: str) -> tuple[str, list[tuple[str, str]], str, list[tuple[st
                 ("ما نحتفظ به", ("ملف منشأتك وشعارها وإعدادات الهوية، والموجزات التي تكتبها، والمنشورات والصور "
                  "والفيديوهات المنشأة لك، ونتائج النشر، وأسماء مستخدميك وبريدهم الإلكتروني.")),
                 ("لماذا", "فقط لإنشاء محتواك وحفظه ونشره، وتشغيل باقتك ورصيدك، وحماية الخدمة."),
-                ("مزودو الذكاء الاصطناعي والاستضافة", ("لإنشاء المحتوى نرسل الموجز ونص ملفك إلى مزودي ذكاء اصطناعي "
-                 "(مثل Google Gemini وOpenAI وfal.ai) وإلى خدمات اللقطات لاختيار المقاطع المناسبة، ويعالجونها "
-                 "لتنفيذ الطلب فقط.")),
+                ("مزودو الذكاء الاصطناعي والاستضافة", ("لإنشاء المحتوى نرسل الموجز ونص ملفك إلى مزودي ذكاء اصطناعي، "
+                 "وكلمات البحث إلى خدمات اللقطات، ويعالجونها لتنفيذ الطلب فقط: Google Gemini (الكتابة؛ بنية Google "
+                 "العالمية)، OpenAI (الصور؛ الولايات المتحدة)، fal.ai (الحركة والفيديو والصوت؛ الولايات المتحدة)، "
+                 "Cloudflare وPollinations وHugging Face (صور مجانية؛ عالمي)، Pexels وPixabay (بحث اللقطات؛ عالمي). "
+                 "المنشورات المعتمدة تُرسل إلى المنصات التي تربطها، وقاعدة البيانات وملفاتك محفوظة على خادمنا.")),
                 ("مدة الحفظ", ("تُحفظ المنشورات والفيديوهات النهائية 12 شهرًا ما لم تحذفها قبل ذلك، وتُحذف بيانات "
                  "الربط عند فصل الحساب.")),
                 ("التسويق", "لا نبيع بياناتك ولا نستخدمها للإعلان لك."),

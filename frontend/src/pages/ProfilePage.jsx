@@ -430,6 +430,10 @@ export default function ProfilePage() {
           </form>
 
           {(!isSuperAdmin || impersonating) && <OffersCard onMessage={setBanner} />}
+          <p className={`${HINT_CLS} mt-2 mb-4`}>
+            <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/help">Help</a> ·{" "}
+            <a href="/support">Support</a> (English and Arabic)
+          </p>
 
           {!isSuperAdmin || impersonating ? (
             <div className="max-w-[960px] mt-8">
