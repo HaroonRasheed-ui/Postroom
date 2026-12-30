@@ -319,7 +319,7 @@ export default function AccountsPage() {
                               ? "Instagram connects through Facebook: sign in and pick the Facebook Page your Instagram professional account is linked to."
                               : c.platform === "linkedin_organization"
                                 ? "Sign in with a LinkedIn account that is an admin of your company Page."
-                                : `Connect ${c.label} to publish directly from Postroom.`}
+                                : `Connect ${c.label} to publish directly from Taslim.`}
                     </p>
                   </div>
                 </div>

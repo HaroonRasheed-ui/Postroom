@@ -197,7 +197,7 @@ export default function AdminDashboardPage() {
       <FlashBanner flash={flash} onDismiss={clearFlash} />
 
       <p className={`${HINT_CLS} m-0 -mt-2`}>
-        Clients, their licenses and approvals live in the Clients, Licenses, Approvals and Inbox tabs. This page is for
+        Clients, their licenses, approvals and credits live in the Clients, Licenses, Approvals and Credits tabs. This page is for
         your own team accounts, tier limits, AI usage, the audit log and the video worker.
       </p>
 

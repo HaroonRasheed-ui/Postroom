@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiError, apiGet } from "../api/client";
+import ContentPlanCard from "../components/ContentPlanCard";
 import FlashBanner from "../components/FlashBanner";
 import { PlatformIcon, UiIcon } from "../components/Icons";
 import { useAuth } from "../context/AuthContext";
@@ -247,7 +248,7 @@ export default function DashboardPage() {
           {
             done: platformStats.some((p) => (p.created_count || 0) > 0),
             title: "Create your first post",
-            hint: "Type an idea (or leave it blank) and Postroom writes the caption and designs the image.",
+            hint: "Type an idea (or leave it blank) and Taslim writes the caption and designs the image.",
             to: "/create?platform=linkedin",
             cta: "Create",
           },
@@ -303,6 +304,8 @@ export default function DashboardPage() {
           </Link>
         ))}
       </section>
+
+      {!isSuperAdmin && <ContentPlanCard />}
 
       {isSuperAdmin && adminOverview && (
         <section className={`${PANEL_CLS} mb-4 grid gap-3 border-brand/40`}>

@@ -122,7 +122,7 @@ export function ProtectedRoute({ children, requireAdmin = false }) {
             />
             <div className="min-w-0">
               <p className="m-0 text-[0.6875rem] font-semibold uppercase tracking-[0.14em] text-muted">
-                {impersonating ? `Client view · ${company?.company_name || ""}` : company?.company_name || "Postroom"}
+                {impersonating ? `Client view · ${company?.company_name || ""}` : company?.company_name || "Taslim"}
               </p>
               <p className="m-0 text-[0.875rem] font-semibold text-ink-2 truncate leading-tight">
                 {section.title} <span className="font-normal text-muted">· {section.sub}</span>

@@ -306,7 +306,7 @@ def request_content_approval(*, company_id: int, admin: dict[str, Any], item_typ
                              platforms: list[str], caption: str) -> int:
     if item_type not in ("draft", "video_job"):
         raise ValueError("Unknown content type.")
-    name = str(admin.get("name") or admin.get("company_name") or "Postroom team")
+    name = str(admin.get("name") or admin.get("company_name") or "Taslim team")
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO content_approvals (company_id, requested_by, requested_by_name, item_type, item_id, "
@@ -391,7 +391,7 @@ def decide_content_approval(approval_id: int, *, company_id: int, approve: bool,
 
 
 def request_data_access(*, company_id: int, admin: dict[str, Any], reason: str, scope: str = "confidential") -> int:
-    name = str(admin.get("name") or admin.get("company_name") or "Postroom admin")
+    name = str(admin.get("name") or admin.get("company_name") or "Taslim admin")
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO data_access_requests (company_id, admin_id, admin_name, scope, reason, status, created_at) "
@@ -518,7 +518,7 @@ def start_two_factor_setup(subject_type: str, subject_id: int, account_label: st
                          (subject_type, int(subject_id), _enc(secret), now, now))
     from urllib.parse import quote
 
-    issuer = "Postroom"
+    issuer = "Taslim"
     label = quote(f"{issuer}:{account_label}")
     uri = f"otpauth://totp/{label}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits=6&period=30"
     grouped = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))

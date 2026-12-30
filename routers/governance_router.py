@@ -224,10 +224,10 @@ class ApprovalRequestPayload(BaseModel):
 def request_approval_as_admin(request: Request, payload: ApprovalRequestPayload):
     """A super admin working as a client sends prepared content to that client for approval."""
     if not request.session.get("impersonator_id"):
-        return JSONResponse({"ok": False, "message": "Only the Postroom team can send posts for approval."}, status_code=403)
+        return JSONResponse({"ok": False, "message": "Only the Taslim team can send posts for approval."}, status_code=403)
     company = _client_company(request)
     admin = {"id": int(request.session["impersonator_id"]),
-             "name": str(request.session.get("impersonator_email") or "") or "Postroom team"}
+             "name": str(request.session.get("impersonator_email") or "") or "Taslim team"}
     try:
         aid = gov.request_content_approval(company_id=int(company["id"]), admin=admin, item_type=payload.item_type,
                                            item_id=payload.item_id, platforms=payload.platforms, caption=payload.caption)

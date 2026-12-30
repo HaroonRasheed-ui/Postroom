@@ -16,7 +16,7 @@ import { useAuth } from "../context/AuthContext";
  *   image's own edge colour, so the image reads as one clean tile.
  * - If the image cannot be analysed (e.g. cross-origin), a light plate is used,
  *   which is what most logos are designed for.
- * - If the image fails to load, the Postroom wordmark is shown instead of a broken icon.
+ * - If the image fails to load, the Taslim wordmark is shown instead of a broken icon.
  */
 
 const LIGHT_PLATE_LUM = 0.955; // #fffaf0
@@ -105,20 +105,20 @@ export function pickPlate(analysis, themeMode) {
 function Wordmark({ collapsed }) {
   if (collapsed) {
     return (
-      <span className="gold-fill grid h-9 w-9 place-items-center rounded-xl border text-sm font-extrabold">P</span>
+      <span className="gold-fill grid h-9 w-9 place-items-center rounded-xl border text-sm font-extrabold">T</span>
     );
   }
   return (
     <span className="relative z-[1] inline-flex items-center gap-2.5 self-start bg-transparent">
-      <span className="gold-fill grid h-8 w-8 place-items-center rounded-xl border text-sm font-extrabold">P</span>
+      <span className="gold-fill grid h-8 w-8 place-items-center rounded-xl border text-sm font-extrabold">T</span>
       <span className="font-display text-[1.2rem] font-extrabold tracking-tight text-side-ink">
-        Post<span className="bg-[linear-gradient(90deg,#a5b4fc,#f0abfc)] bg-clip-text text-transparent">room</span>
+        Tas<span className="bg-[linear-gradient(90deg,#a5b4fc,#f0abfc)] bg-clip-text text-transparent">lim</span>
       </span>
     </span>
   );
 }
 
-export default function LogoBadge({ logoUrl = null, alt = "Postroom", collapsed = false, size = "sidebar" }) {
+export default function LogoBadge({ logoUrl = null, alt = "Taslim", collapsed = false, size = "sidebar" }) {
   const { themeMode } = useAuth();
   const [analysis, setAnalysis] = useState(() => (logoUrl ? analysisCache.get(logoUrl) : undefined));
   const [failed, setFailed] = useState(false);

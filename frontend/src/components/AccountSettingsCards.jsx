@@ -76,7 +76,7 @@ export function PlanLicenseCard({ onMessage }) {
     <section id="plan" className={SECTION_CLS} aria-labelledby="setPlan">
       <div className={INTRO_CLS}>
         <h2 id="setPlan" className="text-[1.0625rem] mb-1 text-brand-text">Plan &amp; license</h2>
-        <p className="text-muted text-[0.8125rem] m-0">Set by Postroom. Renew or ask for a change and we'll confirm it. We remind you before it ends.</p>
+        <p className="text-muted text-[0.8125rem] m-0">Set by Taslim. Renew or ask for a change and we'll confirm it. We remind you before it ends.</p>
       </div>
       <div className={`${PANEL_CLS} grid gap-5`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -279,7 +279,7 @@ export function TwoFactorCard({ onMessage }) {
         {askPw && !setup && (
           <form onSubmit={begin} className="grid gap-3 rounded-[12px] border border-brand-line bg-brand-soft/50 p-4">
             <p className="m-0 text-[0.9375rem]">
-              <strong>Confirm it's you.</strong> Enter your Postroom password to set up two-step verification.
+              <strong>Confirm it's you.</strong> Enter your Taslim password to set up two-step verification.
             </p>
             <div className="flex flex-wrap items-end gap-3">
               <label className="min-w-[240px] flex-1">
@@ -316,7 +316,7 @@ export function TwoFactorCard({ onMessage }) {
             <ol className="m-0 pl-5 grid gap-2 text-[0.9375rem]">
               <li>Or open your authenticator app and choose <strong>Add account</strong> › <strong>Enter a setup key</strong>.</li>
               <li>
-                Account: <strong>Postroom</strong>. Key:
+                Account: <strong>Taslim</strong>. Key:
                 <code className="ml-2 select-all rounded-[6px] border border-line bg-surface px-2 py-1 font-mono text-[0.9375rem] tracking-wider">
                   {setup.secret_grouped}
                 </code>

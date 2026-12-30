@@ -96,7 +96,7 @@ export default function ResetPasswordPage() {
   return (
     <main className={AUTH_LAYOUT_CLS}>
       <AuthBrand
-        label="About Postroom"
+        label="About Taslim"
         title="Choose a new password."
         description="Pick a strong password of at least 8 characters for your company workspace."
         foot="Built for marketing teams and agencies across the GCC."

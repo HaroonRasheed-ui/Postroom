@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
+import OffersCard from "../components/OffersCard";
 import { BrandSwatches } from "../components/Icons";
 import { PlanLicenseCard } from "../components/AccountSettingsCards";
 import { useAuth } from "../context/AuthContext";
@@ -356,6 +357,8 @@ export default function ProfilePage() {
               </button>
             </div>
           </form>
+
+          {(!isSuperAdmin || impersonating) && <OffersCard onMessage={setBanner} />}
 
           {!isSuperAdmin || impersonating ? (
             <div className="max-w-[960px] mt-8">

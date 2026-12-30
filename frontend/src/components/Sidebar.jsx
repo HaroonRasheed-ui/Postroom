@@ -134,10 +134,10 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
         }`}
       >
         <div className={`flex items-center gap-2.5 ${collapsed ? "justify-center" : "px-1"}`}>
-          <Link className="inline-flex items-center no-underline min-w-0" to="/dashboard" title={company?.company_name || "Postroom"}>
+          <Link className="inline-flex items-center no-underline min-w-0" to="/dashboard" title={company?.company_name || "Taslim"}>
             <LogoBadge
               logoUrl={isSuperAdmin ? null : logoUrl}
-              alt={isSuperAdmin ? "Postroom" : company?.company_name || "Postroom"}
+              alt={isSuperAdmin ? "Taslim" : company?.company_name || "Taslim"}
               collapsed={collapsed}
               size="sidebar"
             />
@@ -148,7 +148,7 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           <div className="mt-3 mx-1 rounded-[12px] border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 max-[900px]:hidden">
             <p className="m-0 text-[0.6875rem] uppercase tracking-[0.12em] text-side-muted">Workspace</p>
             <p className="m-0 mt-0.5 text-[0.875rem] font-semibold text-white truncate" title={company?.company_name}>
-              {company?.company_name || (isSuperAdmin ? "Postroom HQ" : "My workspace")}
+              {company?.company_name || (isSuperAdmin ? "Taslim HQ" : "My workspace")}
             </p>
             {planLabel && (
               <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold text-[#c7d2fe] bg-[rgba(99,102,241,0.18)] border border-[rgba(129,140,248,0.35)]">
@@ -226,6 +226,14 @@ export default function Sidebar({ collapsed = false, onToggleCollapse }) {
           <NavItem to="/profile" icon="settings" label="Settings & security" section="settings" active={pathname === "/profile"} collapsed={collapsed} />
         </nav>
 
+        {!collapsed && (
+          <p className="mt-3 mb-0 px-2 text-[0.6875rem] text-side-muted max-[900px]:hidden">
+            <a className="text-side-muted hover:text-white no-underline" href="/help">Help</a> ·{" "}
+            <a className="text-side-muted hover:text-white no-underline" href="/support">Support</a> ·{" "}
+            <a className="text-side-muted hover:text-white no-underline" href="/terms">Terms</a> ·{" "}
+            <a className="text-side-muted hover:text-white no-underline" href="/privacy">Privacy</a>
+          </p>
+        )}
         <div className={`mt-auto pt-3 max-[900px]:order-1 max-[900px]:m-0 max-[900px]:p-0 ${collapsed ? "grid justify-items-center gap-2" : "px-1"}`}>
           <div className={`flex items-center gap-2.5 rounded-[12px] ${collapsed ? "" : "border border-white/[0.07] bg-white/[0.03] p-2"} max-[900px]:border-0 max-[900px]:bg-transparent max-[900px]:p-0`}>
             <span

@@ -23,6 +23,9 @@ export default function CreatePage() {
   const urlPlatform = searchParams.get("platform") || "linkedin";
   const urlFormat = searchParams.get("format") || "image";
   const urlDraftId = searchParams.get("draft_id") || "";
+  // A topic accepted from the content plan opens here with its brief filled in.
+  const urlBrief = searchParams.get("brief") || "";
+  const urlLang = searchParams.get("lang") || "";
 
   useEffect(() => {
     let active = true;
@@ -216,6 +219,8 @@ export default function CreatePage() {
               linkedinFormats={ctx.linkedin_formats}
               initialFlash={ctx.flash || flash}
               platformKey={selectedPlatform}
+              initialBrief={urlBrief}
+              initialLanguage={urlLang}
               platformName={activeMeta.display_name || "LinkedIn"}
               publishKey={activeMeta.publish_key || "linkedin_personal"}
             />
@@ -227,6 +232,7 @@ export default function CreatePage() {
             models={ctx.models || []}
             platformsMap={platformsMap}
             selectedPlatform={selectedPlatform}
+            initialPrompt={urlBrief}
             linkedinPageName={ctx.linkedin_page_name || ""}
             visible={effectiveFormat === "video"}
             onTestModeChange={setTestMode}

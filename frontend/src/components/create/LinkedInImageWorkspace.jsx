@@ -35,6 +35,8 @@ export default function LinkedInImageWorkspace({
   linkedinFormats,
   initialFlash,
   platformKey = "linkedin",
+  initialBrief = "",
+  initialLanguage = "",
   platformName = "LinkedIn",
   publishKey = "linkedin_personal",
 }) {
@@ -84,8 +86,8 @@ export default function LinkedInImageWorkspace({
   const [imageTick, setImageTick] = useState(0);
 
   // A reopened draft keeps its brief, language and format, so earlier work can be refined or repeated.
-  const [brief, setBrief] = useState(initialDraft?.brief || "");
-  const [contentLanguage, setContentLanguage] = useState(initialDraft?.content_language || "en");
+  const [brief, setBrief] = useState(initialBrief || initialDraft?.brief || "");
+  const [contentLanguage, setContentLanguage] = useState(initialLanguage || initialDraft?.content_language || "en");
   const [imageFormat, setImageFormat] = useState(
     initialDraft?.image_format || linkedinFormats?.[0]?.key || "square"
   );
@@ -361,7 +363,7 @@ export default function LinkedInImageWorkspace({
               <span className={STEP_NUM_CLS}>3</span>Generate and review
             </p>
             <p className={`${HINT_CLS} -mt-2.5 mb-4`}>
-              Postroom writes the caption and designs the image. You can edit the caption and
+              Taslim writes the caption and designs the image. You can edit the caption and
               approve it before anything is published.
             </p>
             <button
@@ -598,9 +600,35 @@ export default function LinkedInImageWorkspace({
                 </div>
               </form>
             )}
+
+            {(draft.brief || brief).trim() && (
+              <div className="py-3 px-[1.125rem] border-t border-line">
+                <p className={`${HINT_CLS} m-0 mb-2`}>
+                  Same brief and facts for another channel (each version is written for that channel):
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {OTHER_CHANNELS.filter((c) => c.key !== platformKey).map((c) => (
+                    <Link
+                      key={c.key}
+                      to={`/create?platform=${c.key}&lang=${contentLanguage}&brief=${encodeURIComponent(draft.brief || brief)}`}
+                      className={`${BTN_GHOST} py-1 px-3 text-xs no-underline`}
+                    >
+                      {c.label} version
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
           </article>
         )}
       </section>
     </section>
   );
 }
+
+const OTHER_CHANNELS = [
+  { key: "linkedin", label: "LinkedIn" },
+  { key: "facebook_page", label: "Facebook" },
+  { key: "instagram_reels", label: "Instagram" },
+  { key: "twitter_x", label: "X" },
+];

@@ -44,7 +44,7 @@ export default function ForgotPasswordPage() {
   return (
     <main className={AUTH_LAYOUT_CLS}>
       <AuthBrand
-        label="About Postroom"
+        label="About Taslim"
         title="Get back into your workspace."
         description="Enter your work email to request a password reset link. Links expire after 30 minutes and can only be used once."
         foot="Built for marketing teams and agencies across the GCC."

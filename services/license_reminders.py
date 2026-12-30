@@ -140,10 +140,10 @@ def _messages(company: dict[str, Any], lic: dict[str, Any], left: int, expired: 
         return {
             "client_title": "Your plan has ended",
             "client_text": f"Your {plan} plan ended on {end}. Renew it to keep creating and publishing content.",
-            "email_subject": "Your Postroom plan has ended",
+            "email_subject": "Your Taslim plan has ended",
             "email_body": (
-                f"Hello {name},\n\nYour Postroom {plan} plan ended on {end}. Creating and publishing is paused "
-                f"until it is renewed.\n\nRenew or choose a plan here: {link}\n\nThe Postroom team"
+                f"Hello {name},\n\nYour Taslim {plan} plan ended on {end}. Creating and publishing is paused "
+                f"until it is renewed.\n\nRenew or choose a plan here: {link}\n\nThe Taslim team"
             ),
             "admin_text": f"{name}: {plan} plan ended on {end}. Renew or follow up.",
             "admin_subject": f"Expired: {name} ({plan})",
@@ -154,11 +154,11 @@ def _messages(company: dict[str, Any], lic: dict[str, Any], left: int, expired: 
     return {
         "client_title": f"Your plan ends in {left} {day_word}",
         "client_text": f"Your {plan} plan ends on {end}. {ask}.",
-        "email_subject": f"Your Postroom plan ends in {left} {day_word}",
+        "email_subject": f"Your Taslim plan ends in {left} {day_word}",
         "email_body": (
-            f"Hello {name},\n\nThis is a reminder that your Postroom {plan} plan ends on {end} "
+            f"Hello {name},\n\nThis is a reminder that your Taslim {plan} plan ends on {end} "
             f"({left} {day_word} left). {ask}.\n\n"
-            f"{'Choose a plan' if demo else 'Renew'} here: {link}\n\nThe Postroom team"
+            f"{'Choose a plan' if demo else 'Renew'} here: {link}\n\nThe Taslim team"
         ),
         "admin_text": f"{name}: {plan} plan ends in {left} {day_word} ({end}).",
         "admin_subject": f"Ending in {left} {day_word}: {name} ({plan})",
@@ -222,7 +222,7 @@ def run_once(now: datetime | None = None) -> dict[str, Any]:
             db.create_admin_notification(cid, "license_expiring" if key != "expired" else "license_expired",
                                          msg["admin_text"])
             for to in admin_emails():
-                send_email(to, msg["admin_subject"], msg["admin_text"] + "\n\nOpen Postroom › Control center › Licenses.")
+                send_email(to, msg["admin_subject"], msg["admin_text"] + "\n\nOpen Taslim › Control center › Licenses.")
             with db.session() as conn:
                 conn.execute("UPDATE license_reminders SET channels = ? WHERE subscription_id = ? AND channels = ?",
                              (",".join(channels), sub_id, "pending"))

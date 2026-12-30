@@ -1998,3 +1998,32 @@ def update_user_fields(
     return get_user_by_id(user_id)
 
 
+
+
+# ------------------------------------------------------------------------------------------
+# Structured offers and approved facts (migration 0011)
+# ------------------------------------------------------------------------------------------
+
+
+def company_offers(company: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[str]]:
+    """(offers, approved facts) saved on the company; empty lists when none or before the migration."""
+    company = company or {}
+    try:
+        offers = json.loads(company.get("offers_json") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        offers = []
+    try:
+        facts = json.loads(company.get("approved_facts_json") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        facts = []
+    offers = [o for o in offers if isinstance(o, dict) and str(o.get("name") or "").strip()]
+    facts = [str(f).strip() for f in facts if str(f).strip()]
+    return offers, facts
+
+
+def set_company_offers(company_id: int, offers: list[dict[str, Any]], facts: list[str]) -> None:
+    with session() as conn:
+        conn.execute(
+            "UPDATE companies SET offers_json = ?, approved_facts_json = ? WHERE id = ?",
+            (json.dumps(offers, ensure_ascii=False), json.dumps(facts, ensure_ascii=False), int(company_id)),
+        )

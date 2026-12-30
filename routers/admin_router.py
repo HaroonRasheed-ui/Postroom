@@ -1823,5 +1823,5 @@ def admin_ai_spend(days: int = 30, admin: dict[str, Any] = Depends(require_super
         "free_videos": free_count,
         "by_client": rnd(by_client.values()),
         "by_model": rnd(by_model.values()),
-        "note": "Your real fal.ai balance is on the fal.ai dashboard (Billing). These figures are what Postroom ordered.",
+        "note": "Your real fal.ai balance is on the fal.ai dashboard (Billing). These figures are what Taslim ordered.",
     }

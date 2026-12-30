@@ -156,6 +156,7 @@ export default function VideoWorkspace({
   models,
   platformsMap,
   selectedPlatform,
+  initialPrompt = "",
   linkedinPageName,
   visible,
   onTestModeChange,
@@ -176,7 +177,7 @@ export default function VideoWorkspace({
   const [banner, setBanner] = useState(null);
   const [validatedPlan, setValidatedPlan] = useState(null);
   const [validatingPlan, setValidatingPlan] = useState(false);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt || "");
   const [selectedStyle, setSelectedStyle] = useState("realistic");
   const [footageSource, setFootageSource] = useState("auto");
   const [animationStyle, setAnimationStyle] = useState("anim_3d");

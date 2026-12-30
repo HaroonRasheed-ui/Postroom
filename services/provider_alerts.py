@@ -59,8 +59,8 @@ def report_provider_exhausted(provider: str, detail: str = "", *, company_id: in
         from services.license_reminders import admin_emails, send_email
 
         for to in admin_emails():
-            send_email(to, f"Postroom: {name} credit used up", message + "\n\nTop up the account, then nothing else "
-                       "is needed: Postroom switches back by itself.")
+            send_email(to, f"Taslim: {name} credit used up", message + "\n\nTop up the account, then nothing else "
+                       "is needed: Taslim switches back by itself.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Email alert for %s quota failed: %s", name, exc)
     return True

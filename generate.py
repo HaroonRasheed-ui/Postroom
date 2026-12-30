@@ -128,8 +128,34 @@ def _profile_block(company: dict[str, Any]) -> str:
         f"Voice: {company['voice']}\n"
         f"Brand colors: {company['brand_colors']}\n"
         f"Website: {company.get('website') or 'n/a'}"
+        + _offer_lines(company)
         + _business_lines(company)
     )
+
+
+def _offer_lines(company: dict[str, Any]) -> str:
+    """The business's saved offers and approved facts, exactly as entered (prices, dates, calls to action)."""
+    try:
+        import db
+
+        offers, facts = db.company_offers(company)
+    except Exception:  # noqa: BLE001
+        return ""
+    lines = []
+    for o in offers:
+        parts = [o.get("name", "")]
+        for key, label in (("price", "price"), ("valid_until", "valid until"), ("audience", "for"),
+                           ("call_to_action", "call to action"), ("details", "details")):
+            if o.get(key):
+                parts.append(f"{label}: {o[key]}")
+        lines.append("- " + "; ".join(parts))
+    out = ""
+    if lines:
+        out += "\nSaved offers (use these exact prices, dates and calls to action when the post is about one):\n" + "\n".join(lines)
+    if facts:
+        out += ("\nApproved facts (the only credentials, results or proof that may be claimed):\n"
+                + "\n".join(f"- {f}" for f in facts))
+    return out
 
 
 def _business_lines(company: dict[str, Any]) -> str:

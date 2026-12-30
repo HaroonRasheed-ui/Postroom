@@ -1116,7 +1116,7 @@ export default function ControlCenterPage() {
       {tab === "overview" && (
         <div className="grid gap-6">
           <div className="grid grid-cols-4 max-[1100px]:grid-cols-2 max-[600px]:grid-cols-1 gap-4">
-            <Kpi icon="users" label="Clients" value={overview?.total_users ?? clients.length} hint={`${overview?.suspended_users || 0} suspended`} />
+            <Kpi icon="users" label="Clients" value={clients.length} hint={`${overview?.suspended_users || 0} suspended`} />
             <Kpi icon="license" label="Active licenses" value={stats.active} tone="ok" hint={`${stats.noLicense} without an active plan`} />
             <Kpi icon="bell" label="Waiting for approval" value={overview?.pending_approvals ?? 0} tone="warn" hint="New accounts" />
             <Kpi icon="history" label="Expiring in 14 days" value={stats.expiring} tone={stats.expiring ? "err" : "ok"} hint="Renew from Licenses" />

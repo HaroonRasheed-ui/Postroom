@@ -17,9 +17,9 @@ export default function AuthBrand({
   const brandNode = customLogoUrl ? (
     <LogoBadge logoUrl={customLogoUrl} alt="Workspace logo" size="auth" />
   ) : showLogo ? (
-    <LogoBadge logoUrl={null} alt="Postroom" size="auth" />
+    <LogoBadge logoUrl={null} alt="Taslim" size="auth" />
   ) : (
-    <LogoBadge logoUrl={null} alt="Postroom" size="auth" />
+    <LogoBadge logoUrl={null} alt="Taslim" size="auth" />
   );
 
   return (

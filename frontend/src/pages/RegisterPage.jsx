@@ -103,7 +103,7 @@ export default function RegisterPage() {
   const [chatMessages, setChatMessages] = useState([
     {
       role: "assistant",
-      text: "Welcome to Postroom! Select Company or Individual, then verify your Email or WhatsApp OTP to unlock your profile form.",
+      text: "Welcome to Taslim! Select Company or Individual, then verify your Email or WhatsApp OTP to unlock your profile form.",
     },
   ]);
 
@@ -341,7 +341,7 @@ export default function RegisterPage() {
         ordered
         compact
         showLogo={false}
-        label="How Postroom works"
+        label="How Taslim works"
         title="Register once. Verified, approved, and ready to publish."
         description="Complete Step 1 verification, then enter your brand details in Step 2."
         foot="New accounts require administrator approval and an active package to generate content."

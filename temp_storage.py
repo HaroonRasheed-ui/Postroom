@@ -22,12 +22,12 @@ STATUS_DELETED = "DELETED"
 
 
 def retention_hours() -> float:
-    raw = os.getenv("IMAGE_RETENTION_HOURS", "24").strip()
+    raw = os.getenv("IMAGE_RETENTION_HOURS", "8760").strip()  # finished work is kept 12 months by default
     try:
         val = float(raw)
         return max(0.001, val)
     except ValueError:
-        return 24.0
+        return 8760.0
 
 
 def cleanup_interval_seconds() -> float:

@@ -132,6 +132,14 @@ def business_context(company: dict[str, Any] | None, *, chat: Any = None) -> str
     # new company, whose first content comes from the prompt and the profile above.
     from video_engine.brand_learning import learned_context
 
+    try:  # saved offers and approved facts, so videos use the same prices, dates and calls to action
+        from generate import _offer_lines
+
+        offers = _offer_lines(company).strip()
+        if offers:
+            text = f"{text}\n{offers}" if text else offers
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Offers not added to the business context: %s", exc)
     learned = learned_context(company, chat=chat)
     return f"{text}\n{learned}" if learned and text else (learned or text)
 

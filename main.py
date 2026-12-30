@@ -150,7 +150,7 @@ def _is_production() -> bool:
 
 from routers.admin_router import router as admin_router
 
-app = FastAPI(title="Postroom", lifespan=lifespan)
+app = FastAPI(title="Taslim", lifespan=lifespan)
 app.include_router(video_page_router)
 app.include_router(video_router)
 app.include_router(admin_router)
@@ -854,7 +854,23 @@ def _profile_values(
     missing = [name for name, value in fields.items() if name != "website" and not value]
     if missing:
         return "Fill in every brand field except the website."
+    site_error = _website_error(fields["website"])
+    if site_error:
+        return site_error
     return fields
+
+
+def _website_error(website: str) -> str:
+    """'' when the website is empty or looks like a web address; otherwise a plain message (an email address in
+    this field ended up on captions and end cards as a broken link)."""
+    import re
+
+    w = (website or "").strip()
+    if not w:
+        return ""
+    if "@" in w or " " in w or not re.match(r"^(https?://)?[\w-]+(\.[\w-]+)+(/\S*)?$", w, re.IGNORECASE):
+        return "Enter the website as a web address, for example www.yourcompany.com (not an email address)."
+    return ""
 
 
 def _hash_password(password: str) -> str:
@@ -1426,6 +1442,106 @@ def api_me(request: Request):
     }
 
 
+class ContentPlanPayload(BaseModel):
+    weeks: int = 2
+    posts_per_week: int = 3
+    goal: str = ""
+    language: str = "en"
+
+
+@app.post("/api/content-plan")
+def api_content_plan(request: Request, payload: ContentPlanPayload):
+    """A two-week plan of post topics from the business profile, saved offers and approved facts. Nothing is
+    generated or charged until the user opens a topic and creates it."""
+    from services.post_facts import language_rule
+
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    full = db.get_company(int(company["id"])) or company
+    n = max(2, min(12, int(payload.weeks or 2) * int(payload.posts_per_week or 3)))
+    system = (
+        f"You plan social media for one business. Return JSON only: {{\"topics\": [...]}} with exactly {n} items. "
+        "Each item: {\"title\": short topic, \"channel\": one of linkedin, facebook, instagram, x, tiktok, "
+        "\"format\": image or video, \"angle\": offer, tip, question, story or proof, \"brief\": 2 to 3 "
+        "sentences the user can create from, \"fact\": the saved offer or approved fact it relies on, or empty}. "
+        "Topics must not repeat each other; mix offers with useful tips and questions; spread channels and formats. "
+        "Use only prices, dates and claims that appear in the profile, offers or approved facts; invent none. "
+        f"{language_rule(payload.language if payload.language in ('en', 'ar', 'both') else 'en')}"
+    )
+    user = generate._profile_block(full) + (f"\nGoal for this period: {payload.goal.strip()[:300]}" if payload.goal.strip() else "")
+    provider = "gemini" if os.getenv("GEMINI_API_KEY", "").strip() else "openai"
+    try:
+        data = generate._complete(provider, generate.resolve_model(provider, ""), system, user, 0.8)
+    except generate.GenerationError as exc:
+        return JSONResponse({"ok": False, "message": f"Could not plan topics right now: {exc}"}, status_code=502)
+    seen: set[str] = set()
+    topics = []
+    for t in data.get("topics") or []:
+        if not isinstance(t, dict):
+            continue
+        title = " ".join(str(t.get("title") or "").split())[:120]
+        if not title or title.lower() in seen:
+            continue
+        seen.add(title.lower())
+        channel = str(t.get("channel") or "linkedin").lower()
+        channel = channel if channel in ("linkedin", "facebook", "instagram", "x", "tiktok") else "linkedin"
+        topics.append({
+            "title": title,
+            "channel": channel,
+            "format": "video" if str(t.get("format") or "").lower() == "video" else "image",
+            "angle": str(t.get("angle") or "")[:20],
+            "brief": " ".join(str(t.get("brief") or title).split())[:600],
+            "fact": " ".join(str(t.get("fact") or "").split())[:200],
+        })
+    return {"ok": True, "topics": topics[:n]}
+
+
+class OfferItem(BaseModel):
+    name: str = ""
+    price: str = ""
+    valid_until: str = ""
+    audience: str = ""
+    call_to_action: str = ""
+    details: str = ""
+
+
+class OffersPayload(BaseModel):
+    offers: list[OfferItem] = []
+    approved_facts: list[str] = []
+
+
+@app.get("/api/profile/offers")
+def api_get_offers(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    offers, facts = db.company_offers(db.get_company(int(company["id"])))
+    return {"ok": True, "offers": offers, "approved_facts": facts}
+
+
+@app.put("/api/profile/offers")
+def api_put_offers(request: Request, payload: OffersPayload):
+    """Services and offers as separate fields (name, price, valid until, audience, call to action) plus approved
+    facts: posts and videos reuse them exactly instead of reading one free-text box."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    offers = []
+    for o in payload.offers[:30]:
+        item = {k: " ".join(str(v or "").split())[:300] for k, v in o.model_dump().items()}
+        if item["name"]:
+            offers.append(item)
+    facts = [" ".join(f.split())[:300] for f in payload.approved_facts[:40] if f.strip()]
+    try:
+        db.set_company_offers(int(company["id"]), offers, facts)
+    except Exception:
+        logger.exception("Saving offers failed")
+        return JSONResponse({"ok": False, "message": "Could not save the offers. Run the database update first."},
+                            status_code=500)
+    return {"ok": True, "message": "Offers and approved facts saved.", "offers": offers, "approved_facts": facts}
+
+
 @app.get("/api/profile/logo")
 def api_profile_logo(request: Request):
     company = _require_company_api(request)
@@ -1930,6 +2046,9 @@ def api_brand_put(request: Request, payload: BrandKitPayload):
     company = _require_company_api(request)
     if isinstance(company, JSONResponse):
         return company
+    site_error = _website_error(payload.website)
+    if site_error:
+        return JSONResponse({"ok": False, "message": site_error}, status_code=400)
     kit = db.upsert_brand_kit(
         int(company["id"]),
         display_name=payload.display_name,
@@ -1992,6 +2111,17 @@ def accounts_page() -> Response:
 @app.get("/admin")
 def admin_page() -> Response:
     return _spa_response()
+
+
+@app.get("/terms")
+@app.get("/privacy")
+@app.get("/help")
+@app.get("/support")
+def public_info_page(request: Request):
+    """Terms, privacy notice, help and support, in English and Arabic, open without signing in."""
+    from services.public_pages import render
+
+    return HTMLResponse(render(request.url.path.strip("/")))
 
 
 @app.get("/login")
@@ -2271,10 +2401,10 @@ def _send_reset_email(to_email: str, reset_url: str) -> bool:
     password = (os.getenv("SMTP_PASSWORD", "") or os.getenv("SMTP_PASS", "")).strip()
     sender = os.getenv("SMTP_FROM", "").strip() or user or "noreply@postroom.local"
     msg = EmailMessage()
-    msg["Subject"] = "Reset your Postroom password"
+    msg["Subject"] = "Reset your Taslim password"
     msg["From"] = sender
     msg["To"] = to_email
-    msg.set_content(f"Use this link within 30 minutes to reset your Postroom password:\n\n{reset_url}\n")
+    msg.set_content(f"Use this link within 30 minutes to reset your Taslim password:\n\n{reset_url}\n")
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.starttls()
         if user and password:
@@ -2867,6 +2997,31 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
     Returns (caption, plan, edited, facts, missing, notes)."""
     from services import post_facts
 
+    # A saved offer named in the brief: its price, dates and call to action join the facts to keep, unless the
+    # brief gives its own (the brief wins, and a different price is pointed out to the user).
+    offer_facts: list[str] = []
+    offer_notes: list[str] = []
+    try:
+        offers, _approved = db.company_offers(db.get_company(int(company["id"])) or company)
+    except Exception:  # noqa: BLE001
+        offers = []
+    src_text = (fact_brief or brief).lower()
+    brief_numbers = post_facts._numbers(fact_brief or brief)
+    for o in offers:
+        name = str(o.get("name") or "").strip()
+        if not name or name.lower() not in src_text:
+            continue
+        price = str(o.get("price") or "").strip()
+        offer_price_nums = post_facts._numbers(price)
+        if price and brief_numbers and offer_price_nums and not offer_price_nums & brief_numbers:
+            offer_notes.append(f"The brief's price differs from the saved offer \"{name}\" ({price}). "
+                               "The brief was used; check which is correct.")
+        elif price and not brief_numbers:
+            offer_facts.append(f"{name}: {price}")
+        for key in ("valid_until", "call_to_action"):
+            if o.get(key) and str(o[key]).lower() not in src_text:
+                offer_facts.append(str(o[key]))
+
     def run(prov: tuple[str, str]):
         p_name, p_model = prov
 
@@ -2875,6 +3030,7 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
 
         source = (fact_brief or brief).strip()
         facts = post_facts.extract_facts(source, complete) if source else []
+        facts += [f for f in offer_facts if f.lower() not in {x.lower() for x in facts}]
         plan = generate.strategize(company, p_name, p_model, avoid, brief, platform=platform, language=language,
                                    facts=facts)
         caps = plan["captions"]
@@ -2907,7 +3063,7 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
             raise
         logger.warning("Gemini could not write the post; writing it with %s instead", fallback[0])
         caption, plan, edited, facts, missing = run(fallback)
-    notes: list[str] = []
+    notes: list[str] = list(offer_notes)
     if not post_facts.language_ok(caption, language):
         notes.append(f"Check the language: the caption is not fully in {post_facts.LANGUAGE_NAMES[language]}.")
     if missing:
@@ -3817,8 +3973,8 @@ def _start_connect(request: Request, app: str, hostfix: int, next_url: str | Non
             safe_origin = _html.escape(origin, quote=True)
             return HTMLResponse(
                 f"<!doctype html><html><body style='font-family:sans-serif;padding:2rem;max-width:560px;margin:auto'>"
-                f"<h2>Open Postroom on the TikTok callback address</h2>"
-                f"<p>Open Postroom at <a href='{safe_origin}/accounts'>{safe_origin}</a> to connect TikTok.</p>"
+                f"<h2>Open Taslim on the TikTok callback address</h2>"
+                f"<p>Open Taslim at <a href='{safe_origin}/accounts'>{safe_origin}</a> to connect TikTok.</p>"
                 f"</body></html>",
                 status_code=200,
             )

@@ -62,10 +62,10 @@ def _send_email_otp(recipient: str, code: str) -> bool:
     password = (os.getenv("SMTP_PASS") or "").strip()
     sender = (os.getenv("SMTP_FROM") or user or "no-reply@postroom.local").strip()
     msg = EmailMessage()
-    msg["Subject"] = "Postroom Verification Code (OTP)"
+    msg["Subject"] = "Taslim Verification Code (OTP)"
     msg["From"] = sender
     msg["To"] = recipient
-    msg.set_content(f"Your Postroom verification code is: {code}\n\nThis code expires in {OTP_TTL_SECONDS // 60} minutes.")
+    msg.set_content(f"Your Taslim verification code is: {code}\n\nThis code expires in {OTP_TTL_SECONDS // 60} minutes.")
     with smtplib.SMTP(host, port, timeout=15) as server:
         if port in (587, 25):
             server.starttls()
@@ -93,7 +93,7 @@ def _send_whatsapp_otp(phone: str, code: str) -> bool:
                 "messaging_product": "whatsapp",
                 "to": phone.lstrip("+"),
                 "type": "text",
-                "text": {"body": f"Your Postroom verification code is: {code}"},
+                "text": {"body": f"Your Taslim verification code is: {code}"},
             },
             timeout=15.0,
         )

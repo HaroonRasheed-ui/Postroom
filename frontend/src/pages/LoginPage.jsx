@@ -209,9 +209,9 @@ export default function LoginPage() {
         compact
         showLogo={false}
         customLogoUrl={lastLogoUrl}
-        label="About Postroom"
+        label="About Taslim"
         title="On-brand posts and videos, ready when your team is."
-        description="Postroom writes the caption, designs the image or produces the video in your company's voice and colours, then publishes once you approve it."
+        description="Taslim writes the caption, designs the image or produces the video in your company's voice and colours, then publishes once you approve it."
         foot="Built for marketing teams and agencies across the GCC."
       >
         <AuthPoint badge={<UiIcon name="check" size={12} />}>
@@ -504,7 +504,11 @@ export default function LoginPage() {
           </form>
           )}
           <p className="text-muted leading-normal mt-5 mb-0 text-[0.9375rem]">
-            New to Postroom? <Link to="/register">Sign up</Link>
+            New to Taslim? <Link to="/register">Sign up</Link>
+          </p>
+          <p className="text-muted mt-3 mb-0 text-[0.8125rem]">
+            <a href="/help">Help</a> · <a href="/support">Support</a> · <a href="/terms">Terms</a> ·{" "}
+            <a href="/privacy">Privacy</a>
           </p>
         </div>
       </section>

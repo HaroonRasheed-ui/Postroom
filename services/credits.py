@@ -555,7 +555,7 @@ CONFIDENTIAL_FIELDS = {"username": "Login username", "contact_number": "Contact 
 
 
 def request_change(*, company_id: int, admin: dict[str, Any], changes: dict[str, Any], reason: str = "") -> int:
-    name = str(admin.get("name") or admin.get("company_name") or admin.get("email") or "Postroom admin")
+    name = str(admin.get("name") or admin.get("company_name") or admin.get("email") or "Taslim admin")
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO client_change_requests (company_id, admin_id, admin_name, changes_json, reason, status, created_at) "

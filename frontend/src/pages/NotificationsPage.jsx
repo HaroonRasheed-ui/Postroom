@@ -60,7 +60,7 @@ function ApprovalCard({ item, onDecide, busy }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className={statusPillClass(statusTone(item.status))}>{item.status}</span>
           <span className={HINT_CLS}>
-            Prepared by <strong className="text-ink">{item.requested_by_name || "Postroom team"}</strong> · {when(item.created_at)}
+            Prepared by <strong className="text-ink">{item.requested_by_name || "Taslim team"}</strong> · {when(item.created_at)}
           </span>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -183,7 +183,7 @@ export default function NotificationsPage() {
         <div>
           <h1 className="m-0">Inbox & Approvals</h1>
           <p className="m-0 text-side-muted text-[0.8125rem]">
-            Posts waiting for your approval, plan updates and access requests from the Postroom team.
+            Posts waiting for your approval, plan updates and access requests from the Taslim team.
           </p>
         </div>
         {data?.unread ? (
@@ -229,7 +229,7 @@ export default function NotificationsPage() {
                         <UiIcon name="lock" size={16} />
                       </span>
                       <div className="min-w-0">
-                        <p className="m-0 font-semibold">{r.admin_name || "Postroom admin"} asked to view your confidential data</p>
+                        <p className="m-0 font-semibold">{r.admin_name || "Taslim admin"} asked to view your confidential data</p>
                         <p className={`${HINT_CLS} m-0`}>
                           Connected accounts and unpublished drafts · Reason: {r.reason || "support"} · {when(r.created_at)}
                         </p>

@@ -201,7 +201,7 @@ export default function CreditsTab({ isSuper, onBanner }) {
       <section className={`${PANEL_CLS} grid gap-3`}>
         <h2 className={SECTION_TITLE_CLS}>How credits work</h2>
         <p className={`${HINT_CLS} m-0`}>
-          Each plan gives monthly credits (set per tier in Team & system › Packages). A video reserves its credits when it
+          Each plan gives monthly credits (set per tier in Team & system › Tier limits). A video reserves its credits when it
           starts, charges the real cost when it finishes and returns the rest. Admin accounts never use credits.
         </p>
         <div className="grid grid-cols-3 max-[900px]:grid-cols-1 gap-3">
