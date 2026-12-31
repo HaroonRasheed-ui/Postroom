@@ -99,7 +99,9 @@ class LocalTempVideoStorage:
         if base_dir is not None:
             self.base_dir = base_dir
         elif env_dir:
-            self.base_dir = Path(env_dir)
+            from temp_storage import usable_dir
+
+            self.base_dir = usable_dir(Path(env_dir), "videos", "postroom_temp_videos")
         else:
             from temp_storage import shared_media_dir
 

@@ -66,12 +66,27 @@ class TempImageStorage(Protocol):
     def sweep_orphans(self, active_keys: set[str], max_age_hours: float) -> int: ...
 
 
+def usable_dir(path: Path, kind: str, legacy_name: str) -> Path:
+    """A configured folder on a drive that does not exist (e.g. D: on a server with only C:) falls back to the
+    shared folder instead of stopping image or video work."""
+    try:
+        anchor = Path(path.anchor) if path.anchor else None
+        if anchor is not None and not anchor.exists():
+            raise OSError(f"drive {path.anchor} not found")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    except OSError as exc:
+        fallback = shared_media_dir(kind, legacy_name)
+        logger.warning("Media folder %s cannot be used (%s); using %s instead", path, exc, fallback)
+        return fallback
+
+
 def shared_media_dir(kind: str, legacy_name: str) -> Path:
     """One folder every Taslim process on this server uses (the dev copy and the live site share one database, so
     they must share one media folder too). Windows: D:\\TaslimMedia\\<kind> when drive D exists, else
     C:\\TaslimMedia\\<kind>. Elsewhere: the system temp folder as before."""
     custom = os.getenv("TASLIM_MEDIA_ROOT", "").strip()
-    if custom:  # e.g. D:\\TaslimMedia_Dev for the development copy, so it never touches live files
+    if custom and (not Path(custom).anchor or Path(Path(custom).anchor).exists()):  # e.g. D:\\TaslimMedia_Dev for the development copy, so it never touches live files
         return Path(custom) / kind
     if os.name == "nt":
         root = Path("D:/TaslimMedia") if Path("D:/").exists() else Path("C:/TaslimMedia")
@@ -120,7 +135,7 @@ class LocalTempImageStorage:
         if base_dir is not None:
             self.base_dir = base_dir
         elif env_dir:
-            self.base_dir = Path(env_dir)
+            self.base_dir = usable_dir(Path(env_dir), "images", "postroom_temp_images")
         else:
             self.base_dir = shared_media_dir("images", "postroom_temp_images")
         self.base_dir.mkdir(parents=True, exist_ok=True)
