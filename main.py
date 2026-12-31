@@ -100,6 +100,11 @@ async def lifespan(_app: FastAPI):
 
     for line in replace_temporary_redirects():
         logger.info("Return address updated: %s", line)
+    # Media still on disk gets the 12-month keep time (F-14), also when an older setting gave it a day.
+    try:
+        _extend_media_expiry()
+    except Exception:  # noqa: BLE001 - never block start-up over this
+        logger.warning("Could not extend media keep time", exc_info=True)
     # Calendar: publishes scheduled posts and videos once, every minute (several processes are safe).
     from services.scheduler import scheduler_loop
 
@@ -4625,6 +4630,21 @@ def api_draft_performance(request: Request, draft_id: int):
     for plat, info in (draft.get("published") or {}).items():
         out[plat] = channel_checks.post_performance(int(company["id"]), plat, str((info or {}).get("post_id") or ""))
     return {"ok": True, "performance": out}
+
+
+def _extend_media_expiry() -> None:
+    from video.storage import compute_video_expiry_iso
+
+    img_exp = temp_storage.compute_expiry_iso()
+    vid_exp = compute_video_expiry_iso()
+    with db.session() as conn:
+        conn.execute(
+            "UPDATE drafts SET image_expires_at = ? WHERE image_key IS NOT NULL AND deleted_at IS NULL "
+            "AND COALESCE(image_status, '') NOT IN ('EXPIRED', 'DELETED')",
+            (img_exp,),
+        )
+        conn.execute("UPDATE video_jobs SET expires_at = ? WHERE status = 'COMPLETED'", (vid_exp,))
+        conn.execute("UPDATE video_assets SET expires_at = ? WHERE COALESCE(status, '') <> 'DELETED'", (vid_exp,))
 
 
 class UiTranslatePayload(BaseModel):

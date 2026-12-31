@@ -25,6 +25,9 @@ def retention_hours() -> float:
     raw = os.getenv("IMAGE_RETENTION_HOURS", "8760").strip()  # finished work is kept 12 months by default
     try:
         val = float(raw)
+        # Finished work is kept at least 12 months (document F-14) unless short retention is chosen on purpose.
+        if os.getenv("ALLOW_SHORT_MEDIA_RETENTION", "").strip() != "1":
+            val = max(val, 8760.0)
         return max(0.001, val)
     except ValueError:
         return 8760.0

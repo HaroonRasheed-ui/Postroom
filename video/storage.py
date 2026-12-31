@@ -31,9 +31,13 @@ ASSET_DELETED = "DELETED"
 def video_retention_hours() -> float:
     raw = os.getenv("VIDEO_RETENTION_HOURS", "8760").strip()  # finished videos are kept 12 months by default
     try:
-        return max(0.001, float(raw))
+        val = float(raw)
     except ValueError:
         return 8760.0
+    # Finished videos are kept at least 12 months (document F-14) unless short retention is chosen on purpose.
+    if os.getenv("ALLOW_SHORT_MEDIA_RETENTION", "").strip() != "1":
+        val = max(val, 8760.0)
+    return max(0.001, val)
 
 
 def video_cleanup_interval_seconds() -> float:
