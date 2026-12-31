@@ -124,6 +124,16 @@ def missing_facts(caption: str, facts: list[str], complete: Complete | None) -> 
     return missing
 
 
+def untranslated_words(caption: str, language: str) -> list[str]:
+    """English words left inside an Arabic post (e.g. "3 working days"): ordinary lowercase English words, not
+    names, codes or hashtags (SAR, ZATCA, WhatsApp, #Riyadh stay as they are)."""
+    if (language or "").lower() not in ("ar", "arabic"):
+        return []
+    body = re.sub(r"#\S+|https?://\S+|\S+@\S+", " ", caption or "")
+    runs = re.findall(r"(?<![A-Za-z])[a-z][a-z'-]{2,}(?:\s+[a-z][a-z'-]{1,})*", body)
+    return list(dict.fromkeys(r.strip() for r in runs))[:8]
+
+
 def facts_block(facts: list[str]) -> str:
     if not facts:
         return ""

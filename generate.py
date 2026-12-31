@@ -376,6 +376,7 @@ def edit_caption(
     facts: list[str] | None = None,
     missing: list[str] | None = None,
     remove: list[str] | None = None,
+    translate: list[str] | None = None,
 ) -> dict[str, str]:
     from services.post_facts import facts_block, language_rule
 
@@ -386,6 +387,9 @@ def edit_caption(
     if remove:
         fix += ("REMOVE these statements or words completely, they are not supported or are blocked by the "
                 "business; rewrite the sentence around them without them: " + "; ".join(remove) + ". ")
+    if translate:
+        fix += ("These English words are left in the post; write them in the post's language, keeping every number "
+                "exactly: " + "; ".join(translate) + ". ")
     system = (
         f"You polish one {pname} post. Return only JSON with keys caption, alt_text, image_brief. "
         f"caption keeps the same idea and this {pname} format: {pformat}. Make the first line sharper and every "

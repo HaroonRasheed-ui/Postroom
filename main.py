@@ -3013,12 +3013,13 @@ def _write_post_text(company: dict, *, platform: str, language: str, brief: str,
                                 "company_name", "what_they_do", "audience", "offer", "proof", "voice", "website")])
         claims = post_facts.unsupported_claims(caption, sources, platform=platform)
         hits = post_facts.blocked_hits(caption, blocked)
-        if (claims or hits) and not fixed_caption:
+        english_left = post_facts.untranslated_words(caption, language)
+        if (claims or hits or english_left) and not fixed_caption:
             p_name, p_model = used
             try:
                 fixed = generate.edit_caption(company, p_name, p_model, caption, plan.get("art_direction") or "",
                                               platform=platform, language=language, facts=facts,
-                                              remove=[*claims, *hits])
+                                              remove=[*claims, *hits], translate=english_left)
                 new_cap = fixed.get("caption") or caption
                 if post_facts.language_ok(new_cap, language) and len(
                         post_facts.missing_facts(new_cap, facts, None)) <= len(missing):
