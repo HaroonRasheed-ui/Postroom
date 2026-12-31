@@ -136,7 +136,7 @@ function IntegrationAppCard({ app, onSaved, onRemoved, onError }) {
           </span>
         )}
       </div>
-      <p className={HINT_CLS}>Covers {spec.covers}.</p>
+      <p className={HINT_CLS}>{`Used for ${spec.covers}.`}</p>
       {app.key === "tiktok" && !extra.audited && (
         <div className="py-2 px-3 rounded-[8px] border border-amber-500/30 bg-amber-500/10 text-xs text-ink">
           Test mode: TikTok posts are visible only to you (Only me), and the TikTok account must be set to Private.

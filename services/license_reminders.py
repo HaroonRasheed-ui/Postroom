@@ -128,7 +128,9 @@ def admin_emails() -> list[str]:
 
 
 def _app_url() -> str:
-    return (os.getenv("PUBLIC_BASE_URL") or os.getenv("APP_BASE_URL") or "").rstrip("/")
+    from video.social.apps import base_url
+
+    return base_url(None)
 
 
 def _messages(company: dict[str, Any], lic: dict[str, Any], left: int, expired: bool) -> dict[str, str]:

@@ -227,36 +227,39 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_TEMP_HOSTS = ("ngrok", "trycloudflare", "localhost", "127.0.0.1", "loca.lt")
+LIVE_URL_DEFAULT = "https://taslim.vdc.services:5000"
+
+
+def _is_temp(url: str) -> bool:
+    host = urlsplit(url or "").netloc.lower()
+    return not host or any(t in host for t in _TEMP_HOSTS)
+
+
 def base_url(request_base: str | None = None) -> str:
-    """Public address of this app: PUBLIC_BASE_URL, else PRODUCTION_URL, else the current request's host."""
+    """Public address of this app. A temporary tunnel (ngrok) or localhost is never used: PUBLIC_BASE_URL or
+    PRODUCTION_URL when they are real, else the current request's real host, else TASLIM_LIVE_URL (the live site)."""
     for name in ("PUBLIC_BASE_URL", "PRODUCTION_URL"):
         val = os.getenv(name, "").strip().rstrip("/")
-        if val.startswith(("http://", "https://")) and "your-domain.com" not in val:
+        if val.startswith(("http://", "https://")) and "your-domain.com" not in val and not _is_temp(val):
             return val
-    if request_base:
+    if request_base and not _is_temp(request_base):
         return request_base.rstrip("/")
-    return "http://localhost:8000"
+    return (os.getenv("TASLIM_LIVE_URL", "").strip().rstrip("/") or LIVE_URL_DEFAULT)
 
 
 def default_redirect_uri(app: str, request_base: str | None = None) -> str:
     return f"{base_url(request_base)}/auth/{app}/callback"
 
 
-_TEMP_HOSTS = ("ngrok", "trycloudflare", "localhost", "127.0.0.1", "loca.lt")
-
-
 def _live_redirect(redirect: str, app: str, request_base: str | None = None) -> str:
-    """A return address still pointing at a temporary tunnel (ngrok) or localhost is moved to the live address
-    (PUBLIC_BASE_URL), keeping its path, once a real address is set."""
+    """A return address on a temporary tunnel (ngrok) or localhost is moved to the live address, keeping its path."""
     redirect = (redirect or "").strip()
     if not redirect:
         return default_redirect_uri(app, request_base)
-    live = base_url(None)
-    host = urlsplit(redirect).netloc.lower()
-    live_host = urlsplit(live).netloc.lower()
-    if live.startswith("https://") and not any(t in live_host for t in _TEMP_HOSTS) and any(t in host for t in _TEMP_HOSTS):
+    if _is_temp(redirect):
         path = urlsplit(redirect).path or f"/auth/{app}/callback"
-        return f"{live}{path}"
+        return f"{base_url(request_base)}{path}"
     return redirect
 
 

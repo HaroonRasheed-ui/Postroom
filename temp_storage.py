@@ -63,6 +63,47 @@ class TempImageStorage(Protocol):
     def sweep_orphans(self, active_keys: set[str], max_age_hours: float) -> int: ...
 
 
+def shared_media_dir(kind: str, legacy_name: str) -> Path:
+    """One folder every Taslim process on this server uses (the dev copy and the live site share one database, so
+    they must share one media folder too). Windows: D:\\TaslimMedia\\<kind> when drive D exists, else
+    C:\\TaslimMedia\\<kind>. Elsewhere: the system temp folder as before."""
+    if os.name == "nt":
+        root = Path("D:/TaslimMedia") if Path("D:/").exists() else Path("C:/TaslimMedia")
+        return root / kind
+    return Path(tempfile.gettempdir()) / legacy_name
+
+
+def legacy_media_dirs(legacy_name: str) -> list[Path]:
+    """Older locations: each Windows account's own temp folder (where files went before the shared folder)."""
+    dirs = [Path(tempfile.gettempdir()) / legacy_name]
+    if os.name == "nt":
+        dirs.append(Path("C:/Windows/Temp") / legacy_name)
+        users = Path("C:/Users")
+        if users.is_dir():
+            try:
+                dirs.extend(u / "AppData" / "Local" / "Temp" / legacy_name for u in users.iterdir() if u.is_dir())
+            except OSError:
+                pass
+    return dirs
+
+
+def _recover_legacy(target: Path, legacy_name: str) -> bool:
+    """A file saved by another process into its own temp folder is copied into the shared folder on first use."""
+    import shutil
+
+    rel = target.name
+    for d in legacy_media_dirs(legacy_name):
+        src = d / rel
+        try:
+            if src.is_file() and src.resolve() != target.resolve():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class LocalTempImageStorage:
     """Stores temporary images in the OS temp directory (outside the project & .data dirs)."""
 
@@ -75,12 +116,15 @@ class LocalTempImageStorage:
         elif env_dir:
             self.base_dir = Path(env_dir)
         else:
-            self.base_dir = Path(tempfile.gettempdir()) / "postroom_temp_images"
+            self.base_dir = shared_media_dir("images", "postroom_temp_images")
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
     def _safe_path(self, key: str) -> Path:
         clean = Path(key).name
-        return self.base_dir / clean
+        path = self.base_dir / clean
+        if not path.is_file():
+            _recover_legacy(path, "postroom_temp_images")
+        return path
 
     def put_bytes(self, key: str, data: bytes, *, expires_at: str | None = None) -> str:
         self.base_dir.mkdir(parents=True, exist_ok=True)

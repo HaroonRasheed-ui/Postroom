@@ -8,6 +8,10 @@
 
 export const AR = {
   "Choose file": "اختر ملفاً",
+  "Super admin": "المشرف العام",
+  Admin: "مشرف",
+  "Redirect URL": "رابط إعادة التوجيه",
+  Copy: "نسخ",
   "No file chosen": "لم يتم اختيار ملف",
   "Menu": "القائمة",
   "Close menu": "إغلاق القائمة",

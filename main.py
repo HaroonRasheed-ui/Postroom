@@ -4237,7 +4237,9 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
 def _canonical_public_url() -> str:
-    return (os.getenv("PUBLIC_BASE_URL") or os.getenv("PRODUCTION_URL") or "").strip().rstrip("/")
+    from video.social.apps import base_url
+
+    return base_url(None)
 
 
 def _is_trusted_proxy_client(request: Request) -> bool:

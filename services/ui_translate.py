@@ -90,13 +90,18 @@ def translate(texts: list[str], *, allow_model: bool) -> dict[str, str]:
         "term in parentheses. (4) Keep the end punctuation. A string that is only a name or a code is returned "
         "unchanged."
     )
-    try:
-        data = _complete(provider, resolve_model(provider, ""), system, json.dumps(todo, ensure_ascii=False), 0.1)
-    except GenerationError as exc:
-        logger.info("Arabic interface translation unavailable: %s", exc)
-        return out
-    got = data.get("t") if isinstance(data, dict) else None
-    if not isinstance(got, dict):
+    got: dict[str, Any] = {}
+    # Small groups, so a long help text never cuts the model's answer short and loses the whole batch.
+    for i in range(0, len(todo), 12):
+        part = todo[i : i + 12]
+        try:
+            data = _complete(provider, resolve_model(provider, ""), system, json.dumps(part, ensure_ascii=False), 0.1)
+        except GenerationError as exc:
+            logger.info("Arabic interface translation unavailable: %s", exc)
+            continue
+        if isinstance(data, dict) and isinstance(data.get("t"), dict):
+            got.update(data["t"])
+    if not got:
         return out
     with _LOCK:
         c = _load()

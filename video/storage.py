@@ -7,7 +7,6 @@ import hashlib
 import logging
 import os
 import shutil
-import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -98,7 +97,9 @@ class LocalTempVideoStorage:
         elif env_dir:
             self.base_dir = Path(env_dir)
         else:
-            self.base_dir = Path(tempfile.gettempdir()) / "postroom_temp_videos"
+            from temp_storage import shared_media_dir
+
+            self.base_dir = shared_media_dir("videos", "postroom_temp_videos")
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._resolved_root = self.base_dir.resolve()
 
@@ -142,6 +143,20 @@ class LocalTempVideoStorage:
             path = self._safe_path(relative_key)
         except ValueError:
             return None
+        if not path.is_file():
+            # Made by another process into its own temp folder: copy it into the shared folder on first use.
+            from temp_storage import legacy_media_dirs
+
+            clean = relative_key.replace("\\", "/").lstrip("/")
+            for d in legacy_media_dirs("postroom_temp_videos"):
+                src = d / clean
+                try:
+                    if src.is_file() and src.resolve() != path:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, path)
+                        break
+                except OSError:
+                    continue
         return path if path.is_file() else None
 
     def delete_key(self, relative_key: str) -> bool:
