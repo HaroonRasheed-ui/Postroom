@@ -670,7 +670,7 @@ export default function DashboardPage() {
               <div className="rounded-[10px] bg-surface-2 border border-line py-2 px-3 flex items-center justify-between gap-2">
                 <span className="text-[0.75rem] text-muted">Peak Month</span>
                 <strong className="text-[0.8125rem] font-semibold text-ink tabular-nums">
-                  {monthlyHighlights.peak.full_label} ({monthlyHighlights.peak.created + monthlyHighlights.peak.uploaded})
+                  {monthlyHighlights.peak.full_label} ({monthlyHighlights.peak.created} created · {monthlyHighlights.peak.uploaded} uploaded)
                 </strong>
               </div>
             </div>

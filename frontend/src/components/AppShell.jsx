@@ -13,6 +13,7 @@ import Sidebar from "./Sidebar";
 const SECTIONS = {
   "/dashboard": { key: "dashboard", title: "Dashboard", sub: "Your content at a glance" },
   "/create": { key: "create", title: "Create", sub: "Posts and videos for every channel" },
+  "/calendar": { key: "history", title: "Calendar", sub: "Planned and published posts, in Riyadh time" },
   "/history": { key: "history", title: "Content history", sub: "Everything you've made and published" },
   "/accounts": { key: "accounts", title: "Social accounts", sub: "Connected channels" },
   "/notifications": { key: "inbox", title: "Inbox & approvals", sub: "Posts and requests waiting for you" },
