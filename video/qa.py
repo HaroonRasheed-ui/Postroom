@@ -72,7 +72,8 @@ def run_video_qa(
     )
 
     # 2. Scene count matches plan
-    scenes_ok = int(expected_scenes) == int(rendered_scenes)
+    # A scene can be made of two clips, so more cuts than scenes is fine; fewer means a scene is missing.
+    scenes_ok = int(rendered_scenes) >= int(expected_scenes)
     checks.append(
         {
             "id": "scene_count",

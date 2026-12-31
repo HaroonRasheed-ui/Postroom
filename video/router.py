@@ -996,8 +996,11 @@ def _measure_job_video(job_id: int, company_id: int) -> dict[str, float] | None:
                               "-f", "rawvideo", "-"], capture_output=True, timeout=120, check=False).stdout
         frames = np.frombuffer(raw, np.uint8)[: (len(raw) // (48 * 27)) * 48 * 27].reshape(-1, 27, 48).astype(float)
         cuts: list[float] = []
+        diffs = [float(np.abs(frames[i] - frames[i - 2]).mean()) for i in range(2, len(frames))]
+        # A cut stands out against the normal movement of this video (similar dark offices differ less than 35).
+        limit = max(14.0, 3.0 * float(np.median(diffs))) if diffs else 35.0
         for i in range(2, len(frames)):
-            if np.abs(frames[i] - frames[i - 2]).mean() > 35 and (not cuts or i / 4 - cuts[-1] > 1.0):
+            if diffs[i - 2] > limit and (not cuts or i / 4 - cuts[-1] > 1.0):
                 cuts.append(i / 4)
         return {"seconds": round(seconds, 2), "scenes": len(cuts) + 1}
     except Exception:  # noqa: BLE001 - fall back to the job record

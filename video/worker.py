@@ -1231,6 +1231,8 @@ class VideoWorker:
             "ai": ("AI generated for this video", "Generated for you; no third-party rights"),
             "fal": ("AI generated for this video", "Generated for you; no third-party rights"),
             "motion": ("AI motion from your post picture", "Generated for you from your own picture"),
+            "cloudflare": ("AI picture made for this video (Cloudflare Workers AI)", "Generated for you; no third-party rights"),
+            "higgsfield": ("AI video made for this video (Higgsfield)", "Generated for you; no third-party rights"),
         }
         rows: list[dict[str, Any]] = []
         try:
