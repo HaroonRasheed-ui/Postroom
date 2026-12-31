@@ -161,7 +161,9 @@ def note_engine(text: str) -> None:
 
 
 class HiggsfieldFirstProvider(FalVideoProvider):
-    """Same interface as the fal provider; realistic and animated clips go to Higgsfield first."""
+    """Same interface as the fal provider. Order for every paid clip (realistic, animated and the talking presenter):
+    1. Higgsfield plan credits through the CLI (HIGGSFIELD_MODE=cli), 2. the Higgsfield dollar API (HF_KEY;
+    not for the presenter, it has no lip-sync model), 3. fal."""
 
     def _estimate(self, base, model: str, duration: int):  # base is fal's CostEstimate, re-priced for Higgsfield
         rate = rate_for(model)
@@ -276,6 +278,32 @@ class HiggsfieldFirstProvider(FalVideoProvider):
         return ProviderJobSubmission(provider=self.name, model=req.model, request_id=PREFIX + rid, status="queued",
                                      estimated_cost=self._estimate(fal_est, model, int(payload["duration"])),
                                      uploaded_input_urls=tuple(uploaded))
+
+    def submit_talking_avatar(self, req):  # type: ignore[override]
+        """Talking presenter: plan credits through the CLI first, then fal (OmniHuman / Kling Avatar)."""
+        from video.providers import higgsfield_cli as cli
+
+        if cli.enabled() and (req.audio_bytes or req.audio_url):
+            try:
+                fal_est = self._safe_estimate(req, int(req.duration or 5))
+                from video.pricing import validate_spend_limit
+
+                validate_spend_limit(fal_est, approved=req.approved)
+                audio = req.audio_bytes
+                if audio is None and req.audio_url:
+                    audio = httpx.get(req.audio_url, timeout=60, follow_redirects=True).content
+                suffix = ".png" if "png" in (req.image_content_type or "") else ".jpg"
+                jid = cli.submit_avatar(req.image_bytes, req.image_url, suffix, audio or b"", req.prompt,
+                                        duration=req.duration, resolution=req.resolution)
+                model = os.getenv("HIGGSFIELD_CLI_AVATAR_MODEL", cli.DEFAULT_AVATAR)
+                note_engine(f"Higgsfield plan credits (CLI) presenter {model}")
+                logger.info("Submitted Higgsfield CLI presenter job=%s", jid)
+                return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+            except Exception as exc:  # noqa: BLE001 - fal presenter takes over
+                logger.warning("Higgsfield CLI presenter not used (%s); sending to fal", str(exc)[:200])
+                note_engine(f"Higgsfield plan credits (CLI) presenter not used: {str(exc)[:240]}")
+        return super().submit_talking_avatar(req)
 
     def get_job_status(self, model: str, request_id: str) -> ProviderJobStatus:
         from video.providers import higgsfield_cli as cli

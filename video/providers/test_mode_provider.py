@@ -49,7 +49,7 @@ def make_fal_provider() -> FalVideoProvider:
     from video.providers import higgsfield_cli as cli
 
     if cli.enabled():
-        logger.warning("Higgsfield plan credits (CLI) are ON: realistic and animated clips use them first")
+        logger.warning("Higgsfield plan credits (CLI) are ON: realistic, animated and presenter clips use them first")
         return hf.HiggsfieldFirstProvider()
     if not hf.enabled():
         logger.warning("Higgsfield is OFF in this process (no HF_KEY and HIGGSFIELD_MODE is not cli): videos use fal")

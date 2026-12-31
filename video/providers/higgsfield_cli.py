@@ -124,6 +124,61 @@ def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int |
             pass
 
 
+DEFAULT_AVATAR = "seedance_2_0"  # takes a start picture plus the voiceover as --audio (speech-driven clip)
+
+
+def submit_avatar(image: bytes | None, image_url: str | None, image_suffix: str, audio: bytes, prompt: str, *,
+                  duration: int | float | None, resolution: str | None) -> str:
+    """Talking presenter from the plan credits: the presenter picture as the start frame and our voiceover as the
+    audio the clip follows. Model: HIGGSFIELD_CLI_AVATAR_MODEL (default seedance_2_0; wan2_7 also takes one
+    --audio)."""
+    model = os.getenv("HIGGSFIELD_CLI_AVATAR_MODEL", DEFAULT_AVATAR).strip() or DEFAULT_AVATAR
+    folder = Path(tempfile.gettempdir()) / "taslim_hf_cli"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = int(time.time() * 1000)
+    img_path = folder / f"presenter_{stamp}{image_suffix}"
+    aud_path = folder / f"voice_{stamp}.mp3"
+    if image is None and image_url:
+        import httpx
+
+        r = httpx.get(image_url, timeout=60, follow_redirects=True)
+        r.raise_for_status()
+        image = r.content
+    if not image:
+        raise RuntimeError("No presenter picture")
+    img_path.write_bytes(image)
+    aud_path.write_bytes(audio)
+    res = "1080p" if str(resolution or "").lower().startswith("1080") else "720p"
+    d = max(4, min(15, int(round(float(duration or 5)))))
+    if model.startswith("wan2_6"):
+        d = 5 if d <= 5 else 10 if d <= 10 else 15
+    speak = ("The person in the picture talks straight to the camera, saying exactly the words of the audio, with "
+             "lips matching the speech, natural blinking, small head and hand movement. Same person, same place, "
+             "steady camera, no cuts, no text. " + (prompt or ""))[:2500]
+    image_flag = "--image" if model.startswith("wan2_6") else "--start-image"
+    args = ["generate", "create", model, "--prompt", speak, image_flag, str(img_path), "--audio", str(aud_path),
+            "--duration", str(d), "--json"]
+    if model.startswith("wan2_6"):
+        args += ["--quality", res]
+    else:
+        args += ["--resolution", res]
+    if model.startswith("seedance"):
+        args += ["--generate_audio", "false"]
+    try:
+        try:
+            return _job_id(_run(args, timeout=300))
+        except RuntimeError as exc:  # an option this model does not take: retry without it
+            if "generate_audio" in str(exc):
+                return _job_id(_run([a for a in args if a not in ("--generate_audio", "false")], timeout=300))
+            raise
+    finally:
+        for p in (img_path, aud_path):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def _job_id(data: Any) -> str:
     if isinstance(data, list) and data:
         first = data[0]
@@ -184,5 +239,5 @@ def account_status() -> dict[str, Any]:
     return data if isinstance(data, dict) else {"raw": data}
 
 
-__all__ = ["PREFIX", "account_status", "binary", "enabled", "job", "result_url", "state_of", "submit_image",
+__all__ = ["PREFIX", "account_status", "submit_avatar", "binary", "enabled", "job", "result_url", "state_of", "submit_image",
            "submit_image_bytes", "submit_text", "wait_for"]
