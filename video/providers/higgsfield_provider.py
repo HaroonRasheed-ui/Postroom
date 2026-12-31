@@ -1,0 +1,251 @@
+"""Higgsfield API as the first choice for AI video clips, with fal.ai kept as the automatic backup.
+
+How it works
+- Keys: HF_API_KEY_ID and HF_API_KEY_SECRET from console.higgsfield.ai (API keys, billed in US dollars per
+  generation; a higgsfield.ai web plan's credits do not apply to the API). HIGGSFIELD_API_KEY="id:secret" also works.
+- Realistic and animated scenes (text-to-video and image-to-video) go to Higgsfield. The talking presenter stays
+  on fal (OmniHuman / Kling Avatar), because the Higgsfield API has no lip-sync model.
+- If Higgsfield refuses a request (no balance, a rule, an outage), the same request goes to fal at once, so a video
+  is never lost. Requests sent to Higgsfield carry an "hf:" request id, so status and results are read from the
+  right place even after a restart.
+- Models (change with env, see .env.example):
+    HIGGSFIELD_T2V_MODEL  default bytedance/seedance-2.5/text-to-video   ($0.0738/s at 720p, 4 to 30 s)
+    HIGGSFIELD_I2V_MODEL  default bytedance/seedance-2.5/image-to-video  ($0.0738/s at 720p)
+  Seedance 2.5 keeps people and places steady across a whole shot and takes up to 30 s in one go, so a scene
+  does not have to be stitched from 5 s pieces. Kling 2.5 Turbo Pro (kling-video/v2.5-turbo/pro/...) is the
+  cheaper option at $0.042/s, 5 or 10 s.
+- Our own voiceover, music and subtitles are added afterwards, so the model's own sound is turned off.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from dataclasses import replace
+from typing import Any
+
+import httpx
+
+from video.providers.base import (
+    ImageToVideoRequest,
+    ProviderJobResult,
+    ProviderJobStatus,
+    ProviderJobSubmission,
+    TextToVideoRequest,
+    VideoProviderError,
+)
+from video.providers.fal_provider import FalVideoProvider
+
+logger = logging.getLogger("postroom.video.higgsfield")
+
+BASE_URL = "https://api.higgsfield.ai"
+PREFIX = "hf:"
+DEFAULT_T2V = "bytedance/seedance-2.5/text-to-video"
+DEFAULT_I2V = "bytedance/seedance-2.5/image-to-video"
+# US dollars per second of output at 720p (Higgsfield API price list, starting rates).
+RATES = {
+    "bytedance/seedance-2.5": 0.0738,
+    "kling-video/v2.5-turbo": 0.042,
+    "kling-video/v2.6": 0.07,
+    "kling-video/v3": 0.112,
+}
+_ASPECTS = ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9")
+
+
+def credentials() -> tuple[str, str] | None:
+    kid = os.getenv("HF_API_KEY_ID", "").strip()
+    sec = os.getenv("HF_API_KEY_SECRET", "").strip()
+    if not (kid and sec):
+        combined = os.getenv("HIGGSFIELD_API_KEY", "").strip()
+        if ":" in combined:
+            kid, sec = (p.strip() for p in combined.split(":", 1))
+    return (kid, sec) if kid and sec else None
+
+
+def enabled() -> bool:
+    return credentials() is not None and os.getenv("HIGGSFIELD", "on").strip().lower() not in ("off", "0", "false")
+
+
+def rate_for(model: str) -> float:
+    for prefix, rate in RATES.items():
+        if model.startswith(prefix):
+            return rate
+    return float(os.getenv("HIGGSFIELD_RATE_PER_SECOND", "0.08") or 0.08)
+
+
+def _headers() -> dict[str, str]:
+    creds = credentials()
+    if not creds:
+        raise VideoProviderError("Higgsfield keys are not set.")
+    return {"Authorization": f"Key {creds[0]}:{creds[1]}", "Content-Type": "application/json"}
+
+
+def submit(model: str, payload: dict[str, Any]) -> str:
+    """Queue one generation; returns Higgsfield's request id."""
+    headers = _headers() | {"Idempotency-Key": uuid.uuid4().hex}
+    r = httpx.post(f"{BASE_URL}/{model.strip('/')}", json=payload, headers=headers, timeout=60.0)
+    if r.status_code >= 400:
+        raise VideoProviderError(f"Higgsfield refused the request ({r.status_code}): {r.text[:300]}")
+    rid = str((r.json() or {}).get("request_id") or "").strip()
+    if not rid:
+        raise VideoProviderError("Higgsfield did not return a request id.")
+    return rid
+
+
+def status(request_id: str) -> dict[str, Any]:
+    r = httpx.get(f"{BASE_URL}/requests/{request_id}/status", headers=_headers(), timeout=30.0)
+    if r.status_code >= 400:
+        raise VideoProviderError(f"Higgsfield status failed ({r.status_code}): {r.text[:200]}")
+    return r.json() or {}
+
+
+def _duration(value: int | float | None, model: str) -> int:
+    d = int(round(float(value or 5)))
+    if model.startswith("kling-video/"):
+        return 10 if d > 7 else 5
+    return max(4, min(30, d))
+
+
+def _resolution(value: str | None) -> str:
+    v = (value or "720p").strip().lower().rstrip("p")
+    return "1080p" if v.startswith("1080") else "480p" if v.startswith("480") else "720p"
+
+
+def t2v_payload(model: str, req: TextToVideoRequest) -> dict[str, Any]:
+    payload: dict[str, Any] = {"prompt": req.prompt[:3000], "duration": _duration(req.duration, model)}
+    if model.startswith("bytedance/"):
+        aspect = (req.aspect_ratio or "16:9").strip()
+        payload |= {"resolution": _resolution(req.resolution), "aspect_ratio": aspect if aspect in _ASPECTS else "16:9",
+                    "generate_audio": False}
+        if req.style == "animated":
+            payload["prompt"] = (payload["prompt"] + " Stylized 3D animated characters, smooth expressive body "
+                                 "language, consistent characters.")[:3000]
+    else:
+        from video.providers.fal_provider import _negative_for
+
+        payload["negative_prompt"] = _negative_for(req.style)[:1000]
+    return payload
+
+
+def i2v_payload(model: str, prompt: str, image_url: str, duration: int | float | None, resolution: str | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"prompt": (prompt or "Natural, realistic motion.")[:3000], "image_url": image_url,
+                               "duration": _duration(duration, model)}
+    if model.startswith("bytedance/"):
+        payload |= {"resolution": _resolution(resolution), "generate_audio": False}
+    return payload
+
+
+class HiggsfieldFirstProvider(FalVideoProvider):
+    """Same interface as the fal provider; realistic and animated clips go to Higgsfield first."""
+
+    def _estimate(self, base, model: str, duration: int):  # base is fal's CostEstimate, re-priced for Higgsfield
+        rate = rate_for(model)
+        total = round(rate * duration, 4)
+        try:
+            return replace(base, provider="higgsfield", model=model, rate_per_second_usd=rate,
+                           estimated_total_usd=total, pricing_source="Higgsfield API price list")
+        except Exception:  # noqa: BLE001
+            return base
+
+    def submit_text_to_video(self, req: TextToVideoRequest) -> ProviderJobSubmission:
+        if not enabled() or req.generate_audio:  # native speech (Veo) stays on fal: Seedance runs silent here
+            return super().submit_text_to_video(req)
+        model = os.getenv("HIGGSFIELD_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
+        try:
+            payload = t2v_payload(model, req)
+            # The same approval and spend checks as fal, then the request goes to Higgsfield.
+            fal_est = self.estimate_cost(req.model, resolution=req.resolution or "720P",
+                                         duration=int(payload["duration"]), max_spend_usd=req.max_spend_usd)
+            from video.pricing import validate_spend_limit
+
+            validate_spend_limit(fal_est, approved=req.approved)
+            rid = submit(model, payload)
+        except Exception as exc:  # noqa: BLE001 - fal takes over
+            logger.warning("Higgsfield text-to-video not used (%s); sending to fal", str(exc)[:200])
+            return super().submit_text_to_video(req)
+        logger.info("Submitted Higgsfield T2V model=%s request_id=%s", model, rid)
+        return ProviderJobSubmission(provider=self.name, model=req.model, request_id=PREFIX + rid, status="queued",
+                                     estimated_cost=self._estimate(fal_est, model, int(payload["duration"])))
+
+    def submit_image_to_video(self, req: ImageToVideoRequest) -> ProviderJobSubmission:
+        if not enabled():
+            return super().submit_image_to_video(req)
+        model = os.getenv("HIGGSFIELD_I2V_MODEL", DEFAULT_I2V).strip() or DEFAULT_I2V
+        try:
+            image_url = req.image_url
+            uploaded: list[str] = []
+            if not image_url and req.image_bytes is not None:
+                image_url = self._upload_image_bytes(req.image_bytes, req.image_content_type)  # a public link
+                uploaded.append(image_url)
+            if not image_url:
+                raise VideoProviderError("No picture for image-to-video.")
+            payload = i2v_payload(model, req.prompt, image_url, req.duration, req.resolution)
+            fal_est = self.estimate_cost(req.model, resolution=req.resolution or "720P",
+                                         duration=int(payload["duration"]), max_spend_usd=req.max_spend_usd)
+            from video.pricing import validate_spend_limit
+
+            validate_spend_limit(fal_est, approved=req.approved)
+            rid = submit(model, payload)
+        except Exception as exc:  # noqa: BLE001 - fal takes over
+            logger.warning("Higgsfield image-to-video not used (%s); sending to fal", str(exc)[:200])
+            return super().submit_image_to_video(req)
+        logger.info("Submitted Higgsfield I2V model=%s request_id=%s", model, rid)
+        return ProviderJobSubmission(provider=self.name, model=req.model, request_id=PREFIX + rid, status="queued",
+                                     estimated_cost=self._estimate(fal_est, model, int(payload["duration"])),
+                                     uploaded_input_urls=tuple(uploaded))
+
+    def get_job_status(self, model: str, request_id: str) -> ProviderJobStatus:
+        if not str(request_id).startswith(PREFIX):
+            return super().get_job_status(model, request_id)
+        data = status(str(request_id)[len(PREFIX):])
+        raw = str(data.get("status") or "").lower()
+        state = {"completed": "completed", "failed": "failed", "nsfw": "failed", "canceled": "cancelled",
+                 "cancelled": "cancelled", "in_progress": "generating", "processing": "generating"}.get(raw, "queued")
+        logs = (f"Higgsfield: {raw}",) if raw else ()
+        if raw == "nsfw":
+            logs = ("Higgsfield blocked this clip by its content rules (nsfw).",)
+        return ProviderJobStatus(provider=self.name, model=model, request_id=request_id, state=state,
+                                 queue_position=None, logs=logs)
+
+    def get_job_result(self, model: str, request_id: str) -> ProviderJobResult:
+        if not str(request_id).startswith(PREFIX):
+            return super().get_job_result(model, request_id)
+        data = status(str(request_id)[len(PREFIX):])
+        video = data.get("video") if isinstance(data.get("video"), dict) else {}
+        url = str(video.get("url") or "").strip()
+        if not url:
+            raise VideoProviderError("Higgsfield result did not contain a video link.")
+        return ProviderJobResult(provider=self.name, model=model, request_id=request_id, video_url=url,
+                                 content_type="video/mp4", width=None, height=None, duration_seconds=None,
+                                 file_size_bytes=None, provider_metadata={"has_video": True, "engine": "higgsfield"})
+
+    def cancel_job(self, model: str, request_id: str) -> bool:
+        if not str(request_id).startswith(PREFIX):
+            return super().cancel_job(model, request_id)
+        r = httpx.post(f"{BASE_URL}/requests/{str(request_id)[len(PREFIX):]}/cancel", headers=_headers(), timeout=30.0)
+        return r.status_code < 400
+
+
+def animate_still(image_url: str, prompt: str, *, duration: int = 5) -> str | None:
+    """One still picture brought to life (used by the free/realistic engine). Returns the clip's link or None.
+    Waits up to about 6 minutes."""
+    import time
+
+    model = os.getenv("HIGGSFIELD_I2V_MODEL", DEFAULT_I2V).strip() or DEFAULT_I2V
+    rid = submit(model, i2v_payload(model, prompt, image_url, duration, "720p"))
+    deadline = time.monotonic() + 360
+    wait = 4.0
+    while time.monotonic() < deadline:
+        time.sleep(wait)
+        wait = min(10.0, wait + 2)
+        data = status(rid)
+        st = str(data.get("status") or "").lower()
+        if st == "completed":
+            return str(((data.get("video") or {}).get("url")) or "") or None
+        if st in ("failed", "nsfw", "canceled", "cancelled"):
+            raise VideoProviderError(f"Higgsfield clip ended as {st}")
+    raise VideoProviderError("Higgsfield clip took too long")
+
+
+__all__ = ["HiggsfieldFirstProvider", "animate_still", "credentials", "enabled", "rate_for"]

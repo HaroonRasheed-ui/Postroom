@@ -23,6 +23,7 @@ logger = logging.getLogger("postroom.video_engine.motion")
 
 DEFAULT_MODEL = "fal-ai/ltx-video/image-to-video"
 COST_PER_CLIP = float(os.getenv("POST_MOTION_COST", "0.02") or 0.02)
+_HF_USED: set[str] = set()  # clips made on Higgsfield (priced at its rate)
 # Set by the worker around a render so the clip cost lands on the right job.
 CURRENT_JOB_ID: contextvars.ContextVar[int | None] = contextvars.ContextVar("motion_job_id", default=None)
 
@@ -70,18 +71,31 @@ def _animate_one(image: Path, prompt: str, out_dir: Path) -> Path | None:
     import fal_client
     import httpx
 
+    from video.providers import higgsfield_provider as hf
     from video_engine.config import cache_dir
 
-    model = os.getenv("POST_MOTION_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    use_hf = hf.enabled()
+    model = (os.getenv("HIGGSFIELD_I2V_MODEL", hf.DEFAULT_I2V) if use_hf else
+             os.getenv("POST_MOTION_MODEL", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
     digest = hashlib.sha256(image.read_bytes() + prompt.encode("utf-8") + model.encode()).hexdigest()[:20]
     cached = cache_dir() / "motion" / f"{digest}.mp4"
     if cached.is_file() and cached.stat().st_size > 10_000:
         return cached
     client = fal_client.SyncClient(key=os.getenv("FAL_KEY", "").strip(), default_timeout=180.0)
-    url = client.upload_file(_prepare(image, out_dir))
-    result = client.subscribe(model, arguments={"prompt": prompt, "image_url": url, "negative_prompt": _NEGATIVE},
-                              client_timeout=240)
-    video_url = ((result or {}).get("video") or {}).get("url")
+    url = client.upload_file(_prepare(image, out_dir))  # a public link both engines can read
+    video_url = None
+    hf_made = False
+    if use_hf:  # Higgsfield first (Seedance 2.5 keeps the same people steady), fal as the backup
+        try:
+            video_url = hf.animate_still(url, prompt, duration=5)
+            hf_made = bool(video_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Higgsfield motion not used (%s); trying fal", str(exc)[:200])
+    if not video_url:
+        fal_model = os.getenv("POST_MOTION_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        result = client.subscribe(fal_model, arguments={"prompt": prompt, "image_url": url,
+                                                        "negative_prompt": _NEGATIVE}, client_timeout=240)
+        video_url = ((result or {}).get("video") or {}).get("url")
     if not video_url:
         return None
     r = httpx.get(video_url, timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=True)
@@ -90,6 +104,8 @@ def _animate_one(image: Path, prompt: str, out_dir: Path) -> Path | None:
         return None
     cached.parent.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(r.content)
+    if hf_made:
+        _HF_USED.add(str(cached))
     return cached
 
 
@@ -107,7 +123,10 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
             with db.session() as conn:
                 row = conn.execute("SELECT company_id FROM video_jobs WHERE id = ?", (int(job_id),)).fetchone()
             if row:
-                ok, why = paid_allowed(int(row[0]), len(stills[: max_clips()]) * COST_PER_CLIP)
+                from video.providers import higgsfield_provider as hf
+
+                each = hf.rate_for(os.getenv("HIGGSFIELD_I2V_MODEL", hf.DEFAULT_I2V)) * 5 if hf.enabled() else COST_PER_CLIP
+                ok, why = paid_allowed(int(row[0]), len(stills[: max_clips()]) * each)
                 if not ok:
                     logger.info("Motion skipped for job %s: %s", job_id, why)
                     return {}
@@ -129,14 +148,19 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
             if clip is not None:
                 out[key] = clip
     if out:
-        logger.info("Brought %d still(s) to life (%s), about $%.2f platform cost", len(out), ", ".join(out),
-                    len(out) * COST_PER_CLIP)
+        from video.providers import higgsfield_provider as hf
+
+        hf_clip = hf.rate_for(os.getenv("HIGGSFIELD_I2V_MODEL", hf.DEFAULT_I2V)) * 5
+        hf_n = sum(1 for p in out.values() if str(p) in _HF_USED)
+        spend = hf_n * hf_clip + (len(out) - hf_n) * COST_PER_CLIP
+        logger.info("Brought %d still(s) to life (%s; %d on Higgsfield), about $%.2f platform cost", len(out),
+                    ", ".join(out), hf_n, spend)
         job_id = CURRENT_JOB_ID.get()
         if job_id:  # the platform pays fal per clip: record it on the job so cost reports and limits see it
             try:
                 from video import jobs as _jobs
 
-                _jobs.record_spend(int(job_id), len(out) * COST_PER_CLIP)
+                _jobs.record_spend(int(job_id), spend)
             except Exception:  # noqa: BLE001
                 logger.debug("Motion cost not recorded", exc_info=True)
     return out

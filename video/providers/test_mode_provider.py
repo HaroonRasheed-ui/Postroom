@@ -41,7 +41,12 @@ def test_mode_enabled() -> bool:
 
 def make_fal_provider() -> FalVideoProvider:
     """The fal provider to use right now: the free local stand-in when test mode is on."""
-    return TestModeFalProvider() if test_mode_enabled() else FalVideoProvider()
+    if test_mode_enabled():
+        return TestModeFalProvider()
+    from video.providers import higgsfield_provider as hf
+
+    # Higgsfield first for realistic and animated clips when its API keys are set; fal is the backup.
+    return hf.HiggsfieldFirstProvider() if hf.enabled() else FalVideoProvider()
 
 
 _ASPECT_SIZE = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)}
