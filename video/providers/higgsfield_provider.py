@@ -172,17 +172,52 @@ class HiggsfieldFirstProvider(FalVideoProvider):
         except Exception:  # noqa: BLE001
             return base
 
+    def _safe_estimate(self, req, duration: int):
+        """fal's spend check for the same clip; a resolution fal does not list falls back to the model default."""
+        try:
+            return self.estimate_cost(req.model, resolution=req.resolution or "", duration=duration,
+                                      max_spend_usd=req.max_spend_usd)
+        except Exception:  # noqa: BLE001
+            caps = self.get_capabilities(req.model)
+            return self.estimate_cost(req.model, resolution=caps.default_resolution,
+                                      duration=int(caps.default_duration or duration), max_spend_usd=req.max_spend_usd)
+
+    def _plan_estimate(self, base):  # paid from the plan's credits, not dollars
+        try:
+            return replace(base, provider="higgsfield-plan", estimated_total_usd=0.0, rate_per_second_usd=0.0,
+                           pricing_source="Higgsfield plan credits (CLI)")
+        except Exception:  # noqa: BLE001
+            return base
+
     def submit_text_to_video(self, req: TextToVideoRequest) -> ProviderJobSubmission:
         if req.generate_audio:
             note_engine("fal used: this clip needs the model's own speech (Veo), which Higgsfield is not set for")
-        if not enabled() or req.generate_audio:  # native speech (Veo) stays on fal: Seedance runs silent here
+        if req.generate_audio:  # native speech (Veo) stays on fal
+            return super().submit_text_to_video(req)
+        from video.providers import higgsfield_cli as cli
+
+        if cli.enabled():  # plan credits through the official CLI
+            try:
+                fal_est = self._safe_estimate(req, int(req.duration or 5))
+                from video.pricing import validate_spend_limit
+
+                validate_spend_limit(fal_est, approved=req.approved)
+                jid = cli.submit_text(req.prompt, duration=req.duration, resolution=req.resolution,
+                                      aspect=req.aspect_ratio)
+                note_engine("Higgsfield plan credits (CLI) " + os.getenv("HIGGSFIELD_CLI_T2V_MODEL", cli.DEFAULT_T2V))
+                logger.info("Submitted Higgsfield CLI T2V job=%s", jid)
+                return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+            except Exception as exc:  # noqa: BLE001 - the dollar API or fal takes over
+                logger.warning("Higgsfield CLI not used (%s)", str(exc)[:200])
+                note_engine(f"Higgsfield plan credits (CLI) not used: {str(exc)[:240]}")
+        if not enabled():
             return super().submit_text_to_video(req)
         model = os.getenv("HIGGSFIELD_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
         try:
             payload = t2v_payload(model, req)
             # The same approval and spend checks as fal, then the request goes to Higgsfield.
-            fal_est = self.estimate_cost(req.model, resolution=req.resolution or "720P",
-                                         duration=int(payload["duration"]), max_spend_usd=req.max_spend_usd)
+            fal_est = self._safe_estimate(req, int(payload["duration"]))
             from video.pricing import validate_spend_limit
 
             validate_spend_limit(fal_est, approved=req.approved)
@@ -197,6 +232,24 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                                      estimated_cost=self._estimate(fal_est, model, int(payload["duration"])))
 
     def submit_image_to_video(self, req: ImageToVideoRequest) -> ProviderJobSubmission:
+        from video.providers import higgsfield_cli as cli
+
+        if cli.enabled() and req.image_bytes is not None:
+            try:
+                fal_est = self._safe_estimate(req, int(req.duration or 5))
+                from video.pricing import validate_spend_limit
+
+                validate_spend_limit(fal_est, approved=req.approved)
+                suffix = ".png" if "png" in (req.image_content_type or "") else ".jpg"
+                jid = cli.submit_image_bytes(req.image_bytes, suffix, req.prompt, duration=req.duration,
+                                             resolution=req.resolution)
+                note_engine("Higgsfield plan credits (CLI) " + os.getenv("HIGGSFIELD_CLI_I2V_MODEL", cli.DEFAULT_I2V))
+                logger.info("Submitted Higgsfield CLI I2V job=%s", jid)
+                return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Higgsfield CLI not used (%s)", str(exc)[:200])
+                note_engine(f"Higgsfield plan credits (CLI) not used: {str(exc)[:240]}")
         if not enabled():
             return super().submit_image_to_video(req)
         model = os.getenv("HIGGSFIELD_I2V_MODEL", DEFAULT_I2V).strip() or DEFAULT_I2V
@@ -209,8 +262,7 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             if not image_url:
                 raise VideoProviderError("No picture for image-to-video.")
             payload = i2v_payload(model, req.prompt, image_url, req.duration, req.resolution)
-            fal_est = self.estimate_cost(req.model, resolution=req.resolution or "720P",
-                                         duration=int(payload["duration"]), max_spend_usd=req.max_spend_usd)
+            fal_est = self._safe_estimate(req, int(payload["duration"]))
             from video.pricing import validate_spend_limit
 
             validate_spend_limit(fal_est, approved=req.approved)
@@ -226,6 +278,13 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                                      uploaded_input_urls=tuple(uploaded))
 
     def get_job_status(self, model: str, request_id: str) -> ProviderJobStatus:
+        from video.providers import higgsfield_cli as cli
+
+        if str(request_id).startswith(cli.PREFIX):
+            data = cli.job(str(request_id)[len(cli.PREFIX):])
+            st = cli.state_of(data)
+            return ProviderJobStatus(provider=self.name, model=model, request_id=request_id, state=st,
+                                     queue_position=None, logs=(f"Higgsfield CLI: {data.get('status')}",))
         if not str(request_id).startswith(PREFIX):
             return super().get_job_status(model, request_id)
         data = status(str(request_id)[len(PREFIX):])
@@ -239,6 +298,17 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                                  queue_position=None, logs=logs)
 
     def get_job_result(self, model: str, request_id: str) -> ProviderJobResult:
+        from video.providers import higgsfield_cli as cli
+
+        if str(request_id).startswith(cli.PREFIX):
+            data = cli.job(str(request_id)[len(cli.PREFIX):])
+            url = cli.result_url(data)
+            if not url:
+                raise VideoProviderError("Higgsfield CLI result did not contain a video link.")
+            return ProviderJobResult(provider=self.name, model=model, request_id=request_id, video_url=url,
+                                     content_type="video/mp4", width=None, height=None, duration_seconds=None,
+                                     file_size_bytes=None,
+                                     provider_metadata={"has_video": True, "engine": "higgsfield-cli"})
         if not str(request_id).startswith(PREFIX):
             return super().get_job_result(model, request_id)
         data = status(str(request_id)[len(PREFIX):])
@@ -251,6 +321,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                                  file_size_bytes=None, provider_metadata={"has_video": True, "engine": "higgsfield"})
 
     def cancel_job(self, model: str, request_id: str) -> bool:
+        if str(request_id).startswith("hfcli:"):
+            return False  # the CLI job finishes on its own; nothing more is charged by leaving it
         if not str(request_id).startswith(PREFIX):
             return super().cancel_job(model, request_id)
         r = httpx.post(f"{BASE_URL}/requests/{str(request_id)[len(PREFIX):]}/cancel", headers=_headers(), timeout=30.0)

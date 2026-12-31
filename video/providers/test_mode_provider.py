@@ -46,10 +46,15 @@ def make_fal_provider() -> FalVideoProvider:
     from video.providers import higgsfield_provider as hf
 
     # Higgsfield first for realistic and animated clips when its API keys are set; fal is the backup.
+    from video.providers import higgsfield_cli as cli
+
+    if cli.enabled():
+        logger.warning("Higgsfield plan credits (CLI) are ON: realistic and animated clips use them first")
+        return hf.HiggsfieldFirstProvider()
     if not hf.enabled():
-        logger.warning("Higgsfield is OFF in this process (no HF_KEY / HF_API_KEY_ID in its .env): videos use fal")
+        logger.warning("Higgsfield is OFF in this process (no HF_KEY and HIGGSFIELD_MODE is not cli): videos use fal")
         return FalVideoProvider()
-    logger.warning("Higgsfield is ON: realistic and animated clips go to Higgsfield first")
+    logger.warning("Higgsfield API is ON: realistic and animated clips go to Higgsfield first")
     return hf.HiggsfieldFirstProvider()
 
 

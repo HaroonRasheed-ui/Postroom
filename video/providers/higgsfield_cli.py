@@ -1,0 +1,188 @@
+"""Higgsfield CLI bridge: spend the higgsfield.ai plan credits (Plus, Ultra) from this server.
+
+The official Higgsfield CLI (npm package @higgsfield/cli, command `higgsfield`) signs in with a normal
+higgsfield.ai account in the browser and charges every generation to that account's plan credits. This module runs
+it as a subprocess, so the realistic and animated clips of a Taslim video can come out of the same credits the web
+plan shows. Turn it on with HIGGSFIELD_MODE=cli.
+
+One-time setup on the server, as the SAME Windows user that runs Taslim (the CLI keeps its sign-in in that
+user's profile):
+    npm install -g @higgsfield/cli
+    higgsfield auth login          (a browser opens; sign in with the plan's account)
+    higgsfield account status      (shows the plan and the credits left)
+
+Notes
+- Higgsfield describes the CLI for terminals, scripts and coding agents, and the dollar-billed API for apps; the
+  plan is the account holder's, who answers for its use. Credits reset with the plan each month.
+- Plan concurrency applies (Plus: 6 jobs at once). Unlimited and free generations do not apply to the CLI.
+- Any failure (signed out, no credits, a refused prompt) sends the clip to the dollar API or fal, so a video is
+  never lost; the reason is written on the job (engine_notes).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("postroom.video.higgsfield_cli")
+
+PREFIX = "hfcli:"
+DEFAULT_T2V = "seedance_2_5"
+DEFAULT_I2V = "seedance_2_5"
+
+
+def binary() -> str | None:
+    custom = os.getenv("HIGGSFIELD_CLI", "").strip()
+    if custom and Path(custom).exists():
+        return custom
+    for name in ("higgsfield", "higgsfield.cmd", "higgs", "hf"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if os.name == "nt":  # npm global folder of the current user
+        appdata = os.getenv("APPDATA", "")
+        for name in ("higgsfield.cmd", "higgsfield.exe"):
+            cand = Path(appdata) / "npm" / name
+            if cand.exists():
+                return str(cand)
+    return None
+
+
+def enabled() -> bool:
+    return os.getenv("HIGGSFIELD_MODE", "api").strip().lower() == "cli" and binary() is not None
+
+
+def _run(args: list[str], timeout: float = 120.0) -> Any:
+    exe = binary()
+    if not exe:
+        raise RuntimeError("Higgsfield CLI is not installed (npm install -g @higgsfield/cli)")
+    proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, check=False,
+                          encoding="utf-8", errors="replace")
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or out or f"exit {proc.returncode}").strip()[:400])
+    try:
+        return json.loads(out) if out else {}
+    except ValueError:
+        # Some versions print a line of text before the JSON.
+        start = min([i for i in (out.find("{"), out.find("[")) if i >= 0] or [-1])
+        if start >= 0:
+            return json.loads(out[start:])
+        raise RuntimeError(f"Higgsfield CLI answer was not JSON: {out[:200]}")
+
+
+def _duration(model: str, value: int | float | None) -> int:
+    d = int(round(float(value or 5)))
+    if model.startswith("kling"):
+        return 10 if d > 7 else 5
+    return max(4, min(15, d))
+
+
+def submit_text(prompt: str, *, duration: int | float | None, resolution: str | None, aspect: str | None) -> str:
+    model = os.getenv("HIGGSFIELD_CLI_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
+    res = "1080p" if str(resolution or "").startswith("1080") else "720p"
+    args = ["generate", "create", model, "--prompt", prompt[:2500], "--duration", str(_duration(model, duration)),
+            "--resolution", res, "--json"]
+    if aspect:
+        try:
+            return _job_id(_run([*args, "--aspect_ratio", str(aspect)]))
+        except RuntimeError as exc:  # a model without that option: send it without
+            if "aspect" not in str(exc).lower():
+                raise
+    return _job_id(_run(args))
+
+
+def submit_image(image: Path, prompt: str, *, duration: int | float | None, resolution: str | None) -> str:
+    model = os.getenv("HIGGSFIELD_CLI_I2V_MODEL", DEFAULT_I2V).strip() or DEFAULT_I2V
+    res = "1080p" if str(resolution or "").startswith("1080") else "720p"
+    args = ["generate", "create", model, "--prompt", (prompt or "Natural, realistic motion.")[:2500],
+            "--start-image", str(image), "--duration", str(_duration(model, duration)), "--resolution", res, "--json"]
+    if model.startswith("seedance"):
+        args[3:3] = ["--mode", "omni_reference"]
+    return _job_id(_run(args, timeout=240))
+
+
+def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int | float | None,
+                       resolution: str | None) -> str:
+    folder = Path(tempfile.gettempdir()) / "taslim_hf_cli"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"start_{int(time.time() * 1000)}{suffix}"
+    path.write_bytes(data)
+    try:
+        return submit_image(path, prompt, duration=duration, resolution=resolution)
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _job_id(data: Any) -> str:
+    if isinstance(data, list) and data:
+        first = data[0]
+        return str(first.get("id") if isinstance(first, dict) else first)
+    if isinstance(data, dict) and data.get("id"):
+        return str(data["id"])
+    raise RuntimeError(f"Higgsfield CLI did not return a job id: {str(data)[:200]}")
+
+
+def job(job_id: str) -> dict[str, Any]:
+    data = _run(["generate", "get", job_id, "--json"], timeout=60)
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    return data if isinstance(data, dict) else {}
+
+
+def state_of(data: dict[str, Any]) -> str:
+    raw = str(data.get("status") or "").lower()
+    if raw in ("completed", "complete", "succeeded", "success", "done"):
+        return "completed"
+    if raw in ("failed", "error", "nsfw", "rejected"):
+        return "failed"
+    if raw in ("canceled", "cancelled"):
+        return "cancelled"
+    if raw in ("in_progress", "processing", "running", "generating"):
+        return "generating"
+    return "queued"
+
+
+def result_url(data: dict[str, Any]) -> str:
+    for key in ("result_url", "url", "video_url"):
+        if data.get(key):
+            return str(data[key])
+    video = data.get("video") if isinstance(data.get("video"), dict) else {}
+    return str(video.get("url") or "")
+
+
+def wait_for(job_id: str, timeout: float = 600.0) -> str:
+    deadline = time.monotonic() + timeout
+    pause = 5.0
+    while time.monotonic() < deadline:
+        time.sleep(pause)
+        pause = min(15.0, pause + 2.0)
+        data = job(job_id)
+        st = state_of(data)
+        if st == "completed":
+            url = result_url(data)
+            if not url:
+                raise RuntimeError("Higgsfield CLI job finished without a link")
+            return url
+        if st in ("failed", "cancelled"):
+            raise RuntimeError(f"Higgsfield CLI job ended as {data.get('status')}")
+    raise RuntimeError("Higgsfield CLI job took too long")
+
+
+def account_status() -> dict[str, Any]:
+    data = _run(["account", "status", "--json"], timeout=60)
+    return data if isinstance(data, dict) else {"raw": data}
+
+
+__all__ = ["PREFIX", "account_status", "binary", "enabled", "job", "result_url", "state_of", "submit_image",
+           "submit_image_bytes", "submit_text", "wait_for"]

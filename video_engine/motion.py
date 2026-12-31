@@ -23,7 +23,8 @@ logger = logging.getLogger("postroom.video_engine.motion")
 
 DEFAULT_MODEL = "fal-ai/ltx-video/image-to-video"
 COST_PER_CLIP = float(os.getenv("POST_MOTION_COST", "0.02") or 0.02)
-_HF_USED: set[str] = set()  # clips made on Higgsfield (priced at its rate)
+_HF_USED: set[str] = set()  # clips made on the Higgsfield API (priced at its rate)
+_CLI_USED: set[str] = set()  # clips paid from the Higgsfield plan's credits (no dollar cost here)
 # Set by the worker around a render so the clip cost lands on the right job.
 CURRENT_JOB_ID: contextvars.ContextVar[int | None] = contextvars.ContextVar("motion_job_id", default=None)
 
@@ -35,7 +36,11 @@ def enabled() -> bool:
     mode = os.getenv("POST_MOTION", "auto").strip().lower()
     if mode in ("off", "0", "false", "no"):
         return False
-    return bool(os.getenv("FAL_KEY", "").strip())
+    if os.getenv("FAL_KEY", "").strip():
+        return True
+    from video.providers import higgsfield_cli
+
+    return higgsfield_cli.enabled()
 
 
 def max_clips() -> int:
@@ -81,17 +86,27 @@ def _animate_one(image: Path, prompt: str, out_dir: Path) -> Path | None:
     cached = cache_dir() / "motion" / f"{digest}.mp4"
     if cached.is_file() and cached.stat().st_size > 10_000:
         return cached
-    client = fal_client.SyncClient(key=os.getenv("FAL_KEY", "").strip(), default_timeout=180.0)
-    url = client.upload_file(_prepare(image, out_dir))  # a public link both engines can read
+    from video.providers import higgsfield_cli as hcli
+
     video_url = None
     hf_made = False
-    if use_hf:  # Higgsfield first (Seedance 2.5 keeps the same people steady), fal as the backup
+    cli_made = False
+    if hcli.enabled():  # plan credits through the official CLI (reads the local picture itself)
+        try:
+            video_url = hcli.wait_for(hcli.submit_image(_prepare(image, out_dir), prompt, duration=5,
+                                                       resolution="720p"), timeout=420)
+            cli_made = bool(video_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Higgsfield CLI motion not used (%s); trying the next engine", str(exc)[:200])
+    client = fal_client.SyncClient(key=os.getenv("FAL_KEY", "").strip(), default_timeout=180.0)
+    url = None if video_url else client.upload_file(_prepare(image, out_dir))  # a public link both engines can read
+    if use_hf and not video_url:  # Higgsfield first (Seedance 2.5 keeps the same people steady), fal as the backup
         try:
             video_url = hf.animate_still(url, prompt, duration=5)
             hf_made = bool(video_url)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Higgsfield motion not used (%s); trying fal", str(exc)[:200])
-    if not video_url:
+    if not video_url and url:
         fal_model = os.getenv("POST_MOTION_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
         result = client.subscribe(fal_model, arguments={"prompt": prompt, "image_url": url,
                                                         "negative_prompt": _NEGATIVE}, client_timeout=240)
@@ -106,6 +121,8 @@ def _animate_one(image: Path, prompt: str, out_dir: Path) -> Path | None:
     cached.write_bytes(r.content)
     if hf_made:
         _HF_USED.add(str(cached))
+    if cli_made:
+        _CLI_USED.add(str(cached))
     return cached
 
 
@@ -152,7 +169,8 @@ def animate(stills: list[tuple[str, Path, str]], out_dir: Path) -> dict[str, Pat
 
         hf_clip = hf.rate_for(os.getenv("HIGGSFIELD_I2V_MODEL", hf.DEFAULT_I2V)) * 5
         hf_n = sum(1 for p in out.values() if str(p) in _HF_USED)
-        spend = hf_n * hf_clip + (len(out) - hf_n) * COST_PER_CLIP
+        cli_n = sum(1 for p in out.values() if str(p) in _CLI_USED)
+        spend = hf_n * hf_clip + max(0, len(out) - hf_n - cli_n) * COST_PER_CLIP
         logger.info("Brought %d still(s) to life (%s; %d on Higgsfield), about $%.2f platform cost", len(out),
                     ", ".join(out), hf_n, spend)
         job_id = CURRENT_JOB_ID.get()
