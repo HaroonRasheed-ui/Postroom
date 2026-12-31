@@ -131,7 +131,9 @@ def untranslated_words(caption: str, language: str) -> list[str]:
         return []
     body = re.sub(r"#\S+|https?://\S+|\S+@\S+", " ", caption or "")
     runs = re.findall(r"(?<![A-Za-z])[a-z][a-z'-]{2,}(?:\s+[a-z][a-z'-]{1,})*", body)
-    return list(dict.fromkeys(r.strip() for r in runs))[:8]
+    months = re.findall(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|"
+                        r"December)\b", body)
+    return list(dict.fromkeys([r.strip() for r in runs] + months))[:8]
 
 
 def facts_block(facts: list[str]) -> str:

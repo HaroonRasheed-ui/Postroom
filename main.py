@@ -3983,6 +3983,15 @@ def api_studio_image_text(request: Request, payload: ImageTextPayload):
         norm = lambda v: "".join(ch for ch in v if ch.isdigit())  # noqa: E731
         if norm(overlay["price"]) not in {norm(p) for p in saved_prices}:
             warnings.append(f"The price on the picture is not one of your saved offers ({', '.join(saved_prices)}).")
+    # F-03: the picture must not show a different price from the post's own brief and caption.
+    if overlay["price"]:
+        from services import post_facts
+
+        pic = post_facts.price_numbers(overlay["price"])
+        post_prices = post_facts.price_numbers(" ".join([str(draft.get("brief") or ""), str(draft.get("caption") or "")]))
+        if pic and post_prices and not pic & post_prices:
+            warnings.append("The price on the picture (" + overlay["price"] + ") is different from the price in this "
+                            "post (" + ", ".join(sorted(post_prices)) + ").")
     try:
         png, render_warnings = image_text.render(base_bytes, overlay)
     except Exception as exc:  # noqa: BLE001
