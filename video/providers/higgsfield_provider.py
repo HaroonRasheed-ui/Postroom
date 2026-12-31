@@ -2,7 +2,8 @@
 
 How it works
 - Keys: HF_API_KEY_ID and HF_API_KEY_SECRET from console.higgsfield.ai (API keys, billed in US dollars per
-  generation; a higgsfield.ai web plan's credits do not apply to the API). HIGGSFIELD_API_KEY="id:secret" also works.
+  generation; a higgsfield.ai web plan's credits do not apply to the API). HF_KEY="id:secret" (the format the
+  Higgsfield console shows) also works.
 - Realistic and animated scenes (text-to-video and image-to-video) go to Higgsfield. The talking presenter stays
   on fal (OmniHuman / Kling Avatar), because the Higgsfield API has no lip-sync model.
 - If Higgsfield refuses a request (no balance, a rule, an outage), the same request goes to fal at once, so a video
@@ -57,7 +58,7 @@ def credentials() -> tuple[str, str] | None:
     kid = os.getenv("HF_API_KEY_ID", "").strip()
     sec = os.getenv("HF_API_KEY_SECRET", "").strip()
     if not (kid and sec):
-        combined = os.getenv("HIGGSFIELD_API_KEY", "").strip()
+        combined = (os.getenv("HF_KEY", "") or os.getenv("HIGGSFIELD_API_KEY", "")).strip()
         if ":" in combined:
             kid, sec = (p.strip() for p in combined.split(":", 1))
     return (kid, sec) if kid and sec else None

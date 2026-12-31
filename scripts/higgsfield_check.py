@@ -26,7 +26,7 @@ from video.providers import higgsfield_provider as hf  # noqa: E402
 
 def main() -> int:
     if not hf.credentials():
-        print("FAIL: HF_API_KEY_ID and HF_API_KEY_SECRET are not set in .env")
+        print("FAIL: no Higgsfield key in .env (HF_KEY=id:secret)")
         return 1
     r = httpx.get(f"{hf.BASE_URL}/requests/{uuid.uuid4()}/status", headers=hf._headers(), timeout=30)
     if r.status_code in (401, 403):
