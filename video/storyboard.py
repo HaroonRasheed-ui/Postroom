@@ -116,9 +116,11 @@ def describe(plan_json: str, *, seconds: int, style: str, footage_source: str, l
         f"The words need about {total_speech:.1f} s but you chose {seconds} s. Shorten a scene or choose a "
         "longer video.")})
     # Prices must stay whole inside one scene line (one subtitle).
-    script = " ".join(s["say"] for s in scenes)
+    script = post_facts.spoken_numbers(" ".join(s["say"] for s in scenes))
     brief_prices = post_facts.price_mentions(brief)
-    split = [p for p in brief_prices if p not in script and post_facts._numbers(p) & post_facts._numbers(script)]
+    lines = [post_facts.spoken_numbers(s["say"]) for s in scenes]
+    split = [p for p in brief_prices if post_facts._numbers(p) & post_facts._numbers(script)
+             and not any(post_facts._numbers(p) <= post_facts._numbers(ln) for ln in lines)]
     missing_prices = [p for p in brief_prices if not (post_facts._numbers(p) & post_facts._numbers(script))]
     if missing_prices:
         checks.append({"ok": False, "text": f"The price {', '.join(missing_prices)} from the brief is not said."})

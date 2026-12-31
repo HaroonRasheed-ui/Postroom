@@ -155,9 +155,33 @@ _CUR = r"(?:SAR|SR|S\.R\.|USD|AED|\$|ريال|ر\.س|riyals?)"
 _PRICE = re.compile(rf"(?:{_CUR}\s*\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s*{_CUR})", re.I)
 
 
+_UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+          "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40,
+          "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+
+
+def spoken_numbers(text: str) -> str:
+    """English number words written as digits ("five hundred riyals" -> "500 riyals"), so a price said in words
+    in a voiceover still counts as said."""
+    def conv(m: re.Match) -> str:
+        total, cur = 0, 0
+        for w in re.split(r"[\s-]+", m.group(0).lower()):
+            if w in _UNITS:
+                cur += _UNITS[w]
+            elif w == "hundred":
+                cur = max(cur, 1) * 100
+            elif w == "thousand":
+                total += max(cur, 1) * 1000
+                cur = 0
+        return str(total + cur)
+    words = "|".join(list(_UNITS) + ["hundred", "thousand"])
+    return re.sub(rf"\b(?:{words})(?:[\s-]+(?:and[\s-]+)?(?:{words}))*\b", conv, text or "", flags=re.I)
+
+
 def price_mentions(text: str) -> list[str]:
     """Price expressions with a currency ("SAR 3,500", "3500 ريال", "$99")."""
-    return [m.group(0).strip() for m in _PRICE.finditer(text or "")]
+    return [m.group(0).strip().rstrip(",.") for m in _PRICE.finditer(text or "")]
 
 
 def price_numbers(text: str) -> set[str]:
