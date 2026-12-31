@@ -3135,6 +3135,12 @@ class VideoWorker:
         """
         job_id = int(job["id"])
         done = threading.Event()
+        try:  # so engine choices (Higgsfield or fal, and why) are written on this job
+            from video_engine.motion import CURRENT_JOB_ID
+
+            CURRENT_JOB_ID.set(job_id)
+        except Exception:  # noqa: BLE001
+            pass
 
         def _beat() -> None:
             while not done.wait(30.0):

@@ -70,6 +70,9 @@ def shared_media_dir(kind: str, legacy_name: str) -> Path:
     """One folder every Taslim process on this server uses (the dev copy and the live site share one database, so
     they must share one media folder too). Windows: D:\\TaslimMedia\\<kind> when drive D exists, else
     C:\\TaslimMedia\\<kind>. Elsewhere: the system temp folder as before."""
+    custom = os.getenv("TASLIM_MEDIA_ROOT", "").strip()
+    if custom:  # e.g. D:\\TaslimMedia_Dev for the development copy, so it never touches live files
+        return Path(custom) / kind
     if os.name == "nt":
         root = Path("D:/TaslimMedia") if Path("D:/").exists() else Path("C:/TaslimMedia")
         return root / kind

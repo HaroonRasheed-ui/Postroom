@@ -46,7 +46,11 @@ def make_fal_provider() -> FalVideoProvider:
     from video.providers import higgsfield_provider as hf
 
     # Higgsfield first for realistic and animated clips when its API keys are set; fal is the backup.
-    return hf.HiggsfieldFirstProvider() if hf.enabled() else FalVideoProvider()
+    if not hf.enabled():
+        logger.warning("Higgsfield is OFF in this process (no HF_KEY / HF_API_KEY_ID in its .env): videos use fal")
+        return FalVideoProvider()
+    logger.warning("Higgsfield is ON: realistic and animated clips go to Higgsfield first")
+    return hf.HiggsfieldFirstProvider()
 
 
 _ASPECT_SIZE = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)}

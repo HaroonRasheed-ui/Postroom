@@ -95,6 +95,22 @@ async def lifespan(_app: FastAPI):
     from services.license_reminders import reminder_loop
 
     _reminder_task = asyncio.create_task(reminder_loop(stop_event))  # noqa: F841 - stops with stop_event
+    # Say plainly which database, media folder and video engine this process uses (dev and live must differ).
+    try:
+        import re as _re
+
+        from temp_storage import get_storage
+        from video.providers import higgsfield_provider as _hf
+        from video.storage import get_video_storage
+
+        _url = os.getenv("POSTROOM_DB_URL") or os.getenv("DATABASE_URL") or ""
+        _dbname = (_re.search(r"DATABASE%3D([^%;&]+)|DATABASE=([^;&]+)|/([^/?]+)\?", _url) or [None, None, None, None])
+        _dbname = next((g for g in (_dbname.groups() if hasattr(_dbname, "groups") else []) if g), "?")
+        logger.warning("This server uses database %s | images %s | videos %s | Higgsfield %s", _dbname,
+                       getattr(get_storage(), "base_dir", "?"), get_video_storage().base_dir,
+                       "ON" if _hf.enabled() else "OFF (no HF_KEY)")
+    except Exception:  # noqa: BLE001
+        logger.debug("Startup summary skipped", exc_info=True)
     # Saved channel return addresses still on ngrok/localhost move to the live address (PUBLIC_BASE_URL).
     from video.social.apps import replace_temporary_redirects
 

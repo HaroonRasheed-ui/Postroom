@@ -137,6 +137,29 @@ def i2v_payload(model: str, prompt: str, image_url: str, duration: int | float |
     return payload
 
 
+def note_engine(text: str) -> None:
+    """Write which engine made a clip (and why fal was used instead) on the current job, so the reason is visible
+    in the job record (settings_json.engine_notes) and in the server log."""
+    try:
+        import json
+
+        import db
+        from video_engine.motion import CURRENT_JOB_ID
+
+        job_id = CURRENT_JOB_ID.get()
+        if not job_id:
+            return
+        with db.session() as conn:
+            row = conn.execute("SELECT settings_json FROM video_jobs WHERE id = ?", (int(job_id),)).fetchone()
+            settings = json.loads((row[0] if row else None) or "{}")
+            notes = [n for n in settings.get("engine_notes") or [] if n != text]
+            settings["engine_notes"] = (notes + [text])[-10:]
+            conn.execute("UPDATE video_jobs SET settings_json = ? WHERE id = ?",
+                         (json.dumps(settings, ensure_ascii=False), int(job_id)))
+    except Exception:  # noqa: BLE001
+        logger.debug("Engine note not saved", exc_info=True)
+
+
 class HiggsfieldFirstProvider(FalVideoProvider):
     """Same interface as the fal provider; realistic and animated clips go to Higgsfield first."""
 
@@ -150,6 +173,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             return base
 
     def submit_text_to_video(self, req: TextToVideoRequest) -> ProviderJobSubmission:
+        if req.generate_audio:
+            note_engine("fal used: this clip needs the model's own speech (Veo), which Higgsfield is not set for")
         if not enabled() or req.generate_audio:  # native speech (Veo) stays on fal: Seedance runs silent here
             return super().submit_text_to_video(req)
         model = os.getenv("HIGGSFIELD_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
@@ -164,8 +189,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             rid = submit(model, payload)
         except Exception as exc:  # noqa: BLE001 - fal takes over
             logger.warning("Higgsfield text-to-video not used (%s); sending to fal", str(exc)[:200])
+            note_engine(f"fal used instead of Higgsfield: {str(exc)[:240]}")
             return super().submit_text_to_video(req)
         logger.info("Submitted Higgsfield T2V model=%s request_id=%s", model, rid)
+        note_engine(f"Higgsfield {model}")
         return ProviderJobSubmission(provider=self.name, model=req.model, request_id=PREFIX + rid, status="queued",
                                      estimated_cost=self._estimate(fal_est, model, int(payload["duration"])))
 
@@ -190,8 +217,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             rid = submit(model, payload)
         except Exception as exc:  # noqa: BLE001 - fal takes over
             logger.warning("Higgsfield image-to-video not used (%s); sending to fal", str(exc)[:200])
+            note_engine(f"fal used instead of Higgsfield: {str(exc)[:240]}")
             return super().submit_image_to_video(req)
         logger.info("Submitted Higgsfield I2V model=%s request_id=%s", model, rid)
+        note_engine(f"Higgsfield {model}")
         return ProviderJobSubmission(provider=self.name, model=req.model, request_id=PREFIX + rid, status="queued",
                                      estimated_cost=self._estimate(fal_est, model, int(payload["duration"])),
                                      uploaded_input_urls=tuple(uploaded))
