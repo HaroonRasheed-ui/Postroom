@@ -149,11 +149,11 @@ def _submit_text_with(model: str, prompt: str, *, duration: int | float | None, 
             "--resolution", res, "--json"]
     if aspect:
         try:
-            return _job_id(_run([*args, "--aspect_ratio", str(aspect)]))
+            return _create([*args, "--aspect_ratio", str(aspect)])
         except RuntimeError as exc:  # a model without that option: send it without
             if "aspect" not in str(exc).lower():
                 raise
-    return _job_id(_run(args))
+    return _create(args)
 
 
 def submit_image(image: Path, prompt: str, *, duration: int | float | None, resolution: str | None,
@@ -176,7 +176,7 @@ def _submit_image_with(model: str, image: Path, prompt: str, *, duration: int | 
             "--start-image", str(image), "--duration", str(_duration(model, duration)), "--resolution", res, "--json"]
     if model.startswith("seedance"):
         args[3:3] = ["--mode", "omni_reference"]
-    return _job_id(_run(args, timeout=240))
+    return _create(args, timeout=240)
 
 
 def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int | float | None,
@@ -213,11 +213,11 @@ def submit_dialogue(prompt: str, *, duration: int | float | None, aspect: str | 
     if model.startswith("seedance"):
         args += ["--generate_audio", "true", "--resolution", "720p"]
     try:
-        return _job_id(_run([*args, "--aspect_ratio", a]))
+        return _create([*args, "--aspect_ratio", a])
     except RuntimeError as exc:
         if "aspect" not in str(exc).lower():
             raise
-        return _job_id(_run(args))
+        return _create(args)
 
 
 DEFAULT_AVATAR = "seedance_2_0"  # takes a start picture plus the voiceover as --audio (speech-driven clip)
@@ -262,10 +262,10 @@ def submit_avatar(image: bytes | None, image_url: str | None, image_suffix: str,
         args += ["--generate_audio", "false"]
     try:
         try:
-            return _job_id(_run(args, timeout=300))
+            return _create(args, timeout=300)
         except RuntimeError as exc:  # an option this model does not take: retry without it
             if "generate_audio" in str(exc):
-                return _job_id(_run([a for a in args if a not in ("--generate_audio", "false")], timeout=300))
+                return _create([a for a in args if a not in ("--generate_audio", "false")], timeout=300)
             raise
     finally:
         for p in (img_path, aud_path):
@@ -273,6 +273,61 @@ def submit_avatar(image: bytes | None, image_url: str | None, image_suffix: str,
                 p.unlink()
             except OSError:
                 pass
+
+
+# Credits each plan job used, by job id (for the job's cost line and client billing).
+CREDITS: dict[str, float] = {}
+# Credits per second at 720p, measured on the account (generate cost / account transactions). 1080p is about 3x.
+_RATE_720 = {"wan2_7": 1.5, "seedance_2_5": 7.0, "seedance_2_0": 4.5}
+
+
+def credit_usd() -> float:
+    """What one plan credit costs (Plus: $59 / 1,200). HIGGSFIELD_CREDIT_USD overrides."""
+    try:
+        return float(os.getenv("HIGGSFIELD_CREDIT_USD", "0.049") or 0.049)
+    except ValueError:
+        return 0.049
+
+
+def _arg(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else ""
+
+
+def _credits_of(args: list[str]) -> float:
+    model = args[2] if len(args) > 2 else ""
+    has_files = any(f in args for f in ("--start-image", "--image", "--audio"))
+    if not has_files:  # exact price from Higgsfield, no uploads needed
+        try:
+            import re as _re
+
+            out = _run(["generate", "cost", *[a for a in args[2:] if a != "--json"]], timeout=40)
+            m = _re.search(r"(\d+(?:\.\d+)?)", json.dumps(out) if not isinstance(out, str) else out)
+            if m:
+                return float(m.group(1))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        secs = float(_arg(args, "--duration") or 5)
+    except ValueError:
+        secs = 5.0
+    res = (_arg(args, "--resolution") or _arg(args, "--quality") or "720p").lower()
+    rate = next((v for k, v in _RATE_720.items() if model.startswith(k)), 7.0)
+    return round(secs * rate * (3.0 if res.startswith("1080") else 1.0), 1)
+
+
+def _create(args: list[str], timeout: float = 120.0) -> str:
+    jid = _job_id(_run(args, timeout=timeout))
+    try:
+        CREDITS[jid] = _credits_of(args)
+    except Exception:  # noqa: BLE001
+        pass
+    return jid
+
+
+def plan_cost(jid: str) -> tuple[float, float]:
+    """(credits, dollars) for a plan job submitted from this process."""
+    cr = float(CREDITS.get(jid) or 0.0)
+    return cr, round(cr * credit_usd(), 4)
 
 
 def _job_id(data: Any) -> str:

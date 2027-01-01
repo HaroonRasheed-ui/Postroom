@@ -804,7 +804,11 @@ export default function HistoryPage() {
                             : "bg-accent-soft text-accent-text border border-accent-line"
                         }`}
                       >
-                        {v.uses_credits ? `AI credits · $${Number(v.cost_usd || 0).toFixed(2)}` : "Free"}
+                        {v.plan_credits
+                          ? `Higgsfield plan credits${Number(v.cost_usd || 0) > 0 ? ` · about $${Number(v.cost_usd).toFixed(2)}` : ""}`
+                          : v.uses_credits
+                            ? `AI credits · $${Number(v.cost_usd || 0).toFixed(2)}`
+                            : "Free"}
                       </span>
                       {v.prompt && (
                         <p className="m-0 text-ink-2 text-[0.8125rem] line-clamp-3 break-words">

@@ -2474,6 +2474,25 @@ class VideoWorker:
             pass
         return shots
 
+    def _shorten_script(self, job: dict[str, Any], script: str, *, keep_ratio: float, lang: str) -> str:
+        """Cut the narration to fit the approved length, keeping every price, date, offer and the call to action."""
+        words = script.split()
+        target = max(6, int(len(words) * max(0.4, min(0.95, keep_ratio))))
+        try:
+            parsed = self._reel_llm_json(
+                "Shorten this voiceover for a talking presenter. Return ONLY JSON {\"script\": \"...\"}. "
+                f"At most {target} words, same language, natural spoken sentences. Keep every price, number, date, "
+                "offer and the call to action exactly; drop filler first. Never read out a full web address "
+                "(say the domain only, for example blueledger.sa).",
+                script, max_tokens=60 + 4 * target, temperature=0.2)
+            out = " ".join(str(parsed.get("script") or "").split())
+            if out and len(out.split()) <= target + 2:
+                logger.info("Job %s voiceover shortened from %d to %d words to fit", job["id"], len(words), len(out.split()))
+                return out
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Job %s voiceover shortening failed: %s", job["id"], exc)
+        return script
+
     def _fit_voiceover(self, job: dict[str, Any], vo_path: Any, *, max_seconds: float) -> tuple[Any, float]:
         """Keep narration inside the approved (billable) avatar duration with a gentle speed-up."""
         from video import reel
@@ -2562,9 +2581,9 @@ class VideoWorker:
         _, dest = self.storage.asset_path(job_id, filename)
         dl = self.provider.download_result(res, dest)
         storage.validate_video_file(dl.local_path)
-        if str(request_id).startswith("hfcli:"):  # Higgsfield plan credits: no dollars spent
-            cost = 0.0
-            jobs.record_spend(job_id, 0.0, plan_credits=True)
+        if str(request_id).startswith("hfcli:"):  # Higgsfield plan credits: credits x price of one plan credit
+            cost = float(expected_cost or 0.0)
+            jobs.record_spend(job_id, cost, plan_credits=True)
         else:
             cost = float(res.actual_cost_usd or 0.0) or float(expected_cost or 0.0)
             jobs.record_spend(job_id, cost)
@@ -2984,6 +3003,17 @@ class VideoWorker:
 
             vo_path, _ = self._synthesize_voiceover(job, plan["script"], lang=vo_lang, default_gender="male")
             vo_path, vo_s = self._fit_voiceover(job, vo_path, max_seconds=speech_s + 0.2)
+            if vo_s > speech_s + 0.3:  # still too long at a calm pace: shorten the words (free) instead of failing
+                short = self._shorten_script(job, plan["script"], keep_ratio=(speech_s - 0.2) / max(vo_s, 0.1), lang=vo_lang)
+                if short and short != plan["script"]:
+                    plan["script"] = short
+                    try:
+                        (self.storage.job_dir(job_id) / "reel_script.json").write_text(
+                            __import__("json").dumps(plan, ensure_ascii=False), encoding="utf-8")
+                    except OSError:
+                        pass
+                    vo_path, _ = self._synthesize_voiceover(job, short, lang=vo_lang, default_gender="male")
+                    vo_path, vo_s = self._fit_voiceover(job, vo_path, max_seconds=speech_s + 0.2)
             logger.info("Job %s voiceover ready (%.1fs audio) at %.1fs", job_id, vo_s, time.monotonic() - t0)
             avatar_prompt = self._presenter_motion_prompt(
                 job, avatar_motion_prompt(resolve_persona(cast.gender, cast.age_group), personality=cast.personality))

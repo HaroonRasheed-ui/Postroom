@@ -926,6 +926,15 @@ def _repair_email_websites() -> None:
             logger.debug("Website repair skipped for %s", table, exc_info=True)
 
 
+def _history_cost(j: dict) -> float:
+    """Real spend when recorded; a failed or cancelled video with nothing recorded cost nothing (not the estimate)."""
+    if j.get("actual_cost_usd") is not None:
+        return float(j["actual_cost_usd"] or 0)
+    if str(j.get("status") or "") in ("failed", "cancelled", "canceled"):
+        return 0.0
+    return float(j.get("estimated_cost_usd") or 0)
+
+
 def _website_error(website: str) -> str:
     """'' when the website is empty or looks like a web address; otherwise a plain message (an email address in
     this field ended up on captions and end cards as a broken link)."""
@@ -1347,8 +1356,9 @@ def _build_history_data(company: dict, *, days: int = 30) -> dict:
             "publish_summary": pub_summary,
             "error_message": j.get("error_message"),
             "uses_credits": str(j.get("provider") or "") in ("fal", "openai_video"),
-            "cost_usd": float(j.get("actual_cost_usd") or j.get("estimated_cost_usd") or 0)
-            if str(j.get("provider") or "") in ("fal", "openai_video") else 0.0,
+            "cost_usd": _history_cost(j) if str(j.get("provider") or "") in ("fal", "openai_video") else 0.0,
+            "plan_credits": any("plan credits (CLI)" in str(n) and "not used" not in str(n) and "off:" not in str(n)
+                                for n in settings.get("engine_notes") or []),
         })
     raw_drafts = db.list_drafts(cid, limit=30, created_by=creator_id, since_iso=cutoff_iso)
     image_items = []

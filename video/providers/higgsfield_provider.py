@@ -194,10 +194,15 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             return self.estimate_cost(req.model, resolution=caps.default_resolution,
                                       duration=int(caps.default_duration or duration), max_spend_usd=req.max_spend_usd)
 
-    def _plan_estimate(self, base):  # paid from the plan's credits, not dollars
+    def _plan_estimate(self, base, jid: str = ""):
+        """Paid from the plan's credits: the cost is credits x what a plan credit costs (client billing and the
+        job's cost line use it)."""
+        from video.providers import higgsfield_cli as cli
+
+        credits, usd = cli.plan_cost(jid)
         try:
-            return replace(base, provider="higgsfield-plan", estimated_total_usd=0.0, rate_per_second_usd=0.0,
-                           pricing_source="Higgsfield plan credits (CLI)")
+            return replace(base, provider="higgsfield-plan", estimated_total_usd=usd, rate_per_second_usd=0.0,
+                           pricing_source=f"Higgsfield plan credits (CLI): {credits:g} credits")
         except Exception:  # noqa: BLE001
             return base
 
@@ -213,10 +218,11 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                     validate_spend_limit(fal_est, approved=req.approved)
                     jid = cli.submit_dialogue(req.prompt, duration=req.duration, aspect=req.aspect_ratio)
                     note_engine("Higgsfield plan credits (CLI) speaking scene "
-                                + os.getenv("HIGGSFIELD_CLI_DIALOGUE_MODEL", cli.DEFAULT_DIALOGUE))
+                                + os.getenv("HIGGSFIELD_CLI_DIALOGUE_MODEL", cli.DEFAULT_DIALOGUE)
+                                + f" ({cli.plan_cost(jid)[0]:g} credits)")
                     logger.info("Submitted Higgsfield CLI dialogue job=%s", jid)
                     return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
-                                                 status="queued", estimated_cost=self._plan_estimate(fal_est))
+                                                 status="queued", estimated_cost=self._plan_estimate(fal_est, jid))
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Higgsfield CLI speaking scene not used (%s); sending to fal", str(exc)[:200])
                     note_engine(f"Higgsfield plan credits (CLI) speaking scene not used: {str(exc)[:240]}")
@@ -233,10 +239,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 cinematic = _is_cinematic(req.model)
                 jid = cli.submit_text(req.prompt, duration=req.duration, resolution=req.resolution,
                                       aspect=req.aspect_ratio, cinematic=cinematic)
-                note_engine("Higgsfield plan credits (CLI) " + cli._model("t2v", cinematic))
+                note_engine(("Higgsfield plan credits (CLI) " + cli._model("t2v", cinematic)) + f" ({cli.plan_cost(jid)[0]:g} credits)")
                 logger.info("Submitted Higgsfield CLI T2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
-                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est, jid))
             except Exception as exc:  # noqa: BLE001 - the dollar API or fal takes over
                 logger.warning("Higgsfield CLI not used (%s)", str(exc)[:200])
                 note_engine(f"Higgsfield plan credits (CLI) not used: {str(exc)[:240]}")
@@ -276,10 +282,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 cinematic = _is_cinematic(req.model)
                 jid = cli.submit_image_bytes(req.image_bytes, suffix, req.prompt, duration=req.duration,
                                              resolution=req.resolution, cinematic=cinematic)
-                note_engine("Higgsfield plan credits (CLI) " + cli._model("i2v", cinematic))
+                note_engine(("Higgsfield plan credits (CLI) " + cli._model("i2v", cinematic)) + f" ({cli.plan_cost(jid)[0]:g} credits)")
                 logger.info("Submitted Higgsfield CLI I2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
-                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est, jid))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Higgsfield CLI not used (%s)", str(exc)[:200])
                 note_engine(f"Higgsfield plan credits (CLI) not used: {str(exc)[:240]}")
@@ -328,10 +334,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 jid = cli.submit_avatar(req.image_bytes, req.image_url, suffix, audio or b"", req.prompt,
                                         duration=req.duration, resolution=req.resolution)
                 model = os.getenv("HIGGSFIELD_CLI_AVATAR_MODEL", cli.DEFAULT_AVATAR)
-                note_engine(f"Higgsfield plan credits (CLI) presenter {model}")
+                note_engine((f"Higgsfield plan credits (CLI) presenter {model}") + f" ({cli.plan_cost(jid)[0]:g} credits)")
                 logger.info("Submitted Higgsfield CLI presenter job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
-                                             status="queued", estimated_cost=self._plan_estimate(fal_est))
+                                             status="queued", estimated_cost=self._plan_estimate(fal_est, jid))
             except Exception as exc:  # noqa: BLE001 - fal presenter takes over
                 logger.warning("Higgsfield CLI presenter not used (%s); sending to fal", str(exc)[:200])
                 note_engine(f"Higgsfield plan credits (CLI) presenter not used: {str(exc)[:240]}")

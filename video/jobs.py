@@ -636,8 +636,8 @@ def finalize_lost_claim(job_id: int) -> str:
 def record_spend(job_id: int, usd: float, *, plan_credits: bool = False) -> None:
     """Add provider spend as it happens (multi-render pipelines), so failed/retried attempts still count
     toward the daily budget and a retry that reuses finished clips is not billed twice. A clip paid from
-    Higgsfield plan credits records $0 (so the job total is real spend, not the fal estimate)."""
-    if plan_credits:
+    Higgsfield plan credits records credits x the price of one plan credit (never the fal estimate)."""
+    if plan_credits and (not usd or usd <= 0):
         with db.session() as conn:
             conn.execute("UPDATE video_jobs SET actual_cost_usd = COALESCE(actual_cost_usd, 0), updated_at = ? "
                          "WHERE id = ?", (_now_iso(), job_id))
