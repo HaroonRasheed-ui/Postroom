@@ -124,6 +124,32 @@ def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int |
             pass
 
 
+DEFAULT_DIALOGUE = "veo3_1"  # clips where the people speak their own lines (Premium), sound included
+
+
+def submit_dialogue(prompt: str, *, duration: int | float | None, aspect: str | None) -> str:
+    """A clip whose people say their lines themselves, with the model's own sound (HIGGSFIELD_CLI_DIALOGUE_MODEL,
+    default veo3_1: 4, 6 or 8 s; 16:9 or 9:16)."""
+    model = os.getenv("HIGGSFIELD_CLI_DIALOGUE_MODEL", DEFAULT_DIALOGUE).strip() or DEFAULT_DIALOGUE
+    d = int(round(float(duration or 6)))
+    if model.startswith("veo"):
+        d = 4 if d <= 4 else 6 if d <= 6 else 8
+    else:
+        d = max(4, min(15, d))
+    args = ["generate", "create", model, "--prompt", prompt[:2500], "--duration", str(d), "--json"]
+    a = str(aspect or "16:9")
+    if model.startswith("veo") and a not in ("16:9", "9:16"):
+        a = "9:16" if a in ("3:4", "4:5") else "16:9"
+    if model.startswith("seedance"):
+        args += ["--generate_audio", "true", "--resolution", "720p"]
+    try:
+        return _job_id(_run([*args, "--aspect_ratio", a]))
+    except RuntimeError as exc:
+        if "aspect" not in str(exc).lower():
+            raise
+        return _job_id(_run(args))
+
+
 DEFAULT_AVATAR = "seedance_2_0"  # takes a start picture plus the voiceover as --audio (speech-driven clip)
 
 
@@ -239,5 +265,5 @@ def account_status() -> dict[str, Any]:
     return data if isinstance(data, dict) else {"raw": data}
 
 
-__all__ = ["PREFIX", "account_status", "submit_avatar", "binary", "enabled", "job", "result_url", "state_of", "submit_image",
+__all__ = ["PREFIX", "account_status", "submit_avatar", "submit_dialogue", "binary", "enabled", "job", "result_url", "state_of", "submit_image",
            "submit_image_bytes", "submit_text", "wait_for"]

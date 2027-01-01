@@ -3171,9 +3171,11 @@ class VideoWorker:
         job_id = int(job["id"])
         done = threading.Event()
         try:  # so engine choices (Higgsfield or fal, and why) are written on this job
+            from video.providers.higgsfield_provider import LAST_JOB_ID
             from video_engine.motion import CURRENT_JOB_ID
 
             CURRENT_JOB_ID.set(job_id)
+            LAST_JOB_ID["id"] = job_id
         except Exception:  # noqa: BLE001
             pass
 

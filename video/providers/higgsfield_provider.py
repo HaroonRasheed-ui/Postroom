@@ -137,6 +137,9 @@ def i2v_payload(model: str, prompt: str, image_url: str, duration: int | float |
     return payload
 
 
+LAST_JOB_ID: dict[str, int] = {}  # scene clips are sent from worker threads, where the context value is empty
+
+
 def note_engine(text: str) -> None:
     """Write which engine made a clip (and why fal was used instead) on the current job, so the reason is visible
     in the job record (settings_json.engine_notes) and in the server log."""
@@ -146,7 +149,7 @@ def note_engine(text: str) -> None:
         import db
         from video_engine.motion import CURRENT_JOB_ID
 
-        job_id = CURRENT_JOB_ID.get()
+        job_id = CURRENT_JOB_ID.get() or LAST_JOB_ID.get("id")
         if not job_id:
             return
         with db.session() as conn:
@@ -192,11 +195,27 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             return base
 
     def submit_text_to_video(self, req: TextToVideoRequest) -> ProviderJobSubmission:
-        if req.generate_audio:
-            note_engine("fal used: this clip needs the model's own speech (Veo), which Higgsfield is not set for")
-        if req.generate_audio:  # native speech (Veo) stays on fal
-            return super().submit_text_to_video(req)
         from video.providers import higgsfield_cli as cli
+
+        if req.generate_audio:  # people speak their own lines (Premium): Veo on the plan credits, else fal Veo
+            if cli.enabled():
+                try:
+                    fal_est = self._safe_estimate(req, int(req.duration or 6))
+                    from video.pricing import validate_spend_limit
+
+                    validate_spend_limit(fal_est, approved=req.approved)
+                    jid = cli.submit_dialogue(req.prompt, duration=req.duration, aspect=req.aspect_ratio)
+                    note_engine("Higgsfield plan credits (CLI) speaking scene "
+                                + os.getenv("HIGGSFIELD_CLI_DIALOGUE_MODEL", cli.DEFAULT_DIALOGUE))
+                    logger.info("Submitted Higgsfield CLI dialogue job=%s", jid)
+                    return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
+                                                 status="queued", estimated_cost=self._plan_estimate(fal_est))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Higgsfield CLI speaking scene not used (%s); sending to fal", str(exc)[:200])
+                    note_engine(f"Higgsfield plan credits (CLI) speaking scene not used: {str(exc)[:240]}")
+            else:
+                note_engine("fal used: speaking scene (Veo) and Higgsfield plan credits are off")
+            return super().submit_text_to_video(req)
 
         if cli.enabled():  # plan credits through the official CLI
             try:
