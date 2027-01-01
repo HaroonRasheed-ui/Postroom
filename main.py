@@ -916,14 +916,14 @@ def _repair_email_websites() -> None:
     for table, key in (("companies", "id"), ("brand_kits", "company_id")):
         try:
             with db.session() as conn:
-                rows = conn.execute(f"SELECT {key}, website FROM {table} WHERE website LIKE '%@%'").fetchall()
+                rows = conn.execute(f"SELECT {key}, website FROM {table} WHERE website LIKE ?", ("%@%",)).fetchall()
                 for rid, site in rows:
                     host = re.sub(r"^[a-z]+://", "", str(site or "").strip(), flags=re.I).split("@")[-1].strip("/ ")
                     fixed = f"https://{host}" if re.match(r"^[\w-]+(\.[\w-]+)+$", host) else ""
                     conn.execute(f"UPDATE {table} SET website = ? WHERE {key} = ?", (fixed, rid))
                     logger.warning("Website field in %s %s was an email (%s); now %r", table, rid, site, fixed)
-        except Exception:  # noqa: BLE001 - a table without these columns is skipped
-            logger.debug("Website repair skipped for %s", table, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - a table without these columns is skipped
+            logger.warning("Website repair skipped for %s: %s", table, exc)
 
 
 def _history_cost(j: dict) -> float:

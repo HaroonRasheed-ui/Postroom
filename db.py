@@ -78,6 +78,10 @@ def _company_from_row(row: Any, *, include_secret: bool = False) -> dict[str, An
     data = dict(row)
     if not include_secret:
         data.pop("password_hash", None)
+    site = str(data.get("website") or "")
+    if "@" in site:  # an email saved as the website ("https://name@domain") is never spoken or shown as a link
+        host = site.split("://")[-1].split("@")[-1].strip("/ ")
+        data["website"] = f"https://{host}" if "." in host and " " not in host else ""
     return data
 
 
