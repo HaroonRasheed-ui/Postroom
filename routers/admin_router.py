@@ -736,7 +736,7 @@ def admin_reset_rbac_user_password(user_id: int, request: Request, admin: dict[s
     return {"ok": True, "temporary_password": temp_pw, "must_change_password": True}
 
 
-@router.post("/impersonate/{company_id}")
+@router.post("/impersonate/{company_id:int}")
 def admin_impersonate_company(company_id: int, request: Request, admin: dict[str, Any] = Depends(require_super_admin)):
     target = db.get_company(company_id)
     if not target:

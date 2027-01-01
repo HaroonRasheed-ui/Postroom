@@ -111,7 +111,9 @@ def missing_facts(caption: str, facts: list[str], complete: Complete | None) -> 
     if wording and complete is not None:
         system = (
             "Check a social media post against facts it must keep. The post may be in another language than the "
-            "facts; a faithful translation counts as kept. Return JSON only: "
+            "facts; a faithful translation or a paraphrase with the same meaning counts as kept (for example "
+            "'airport pickup from King Khalid Airport' is kept by 'استقبال من مطار الملك خالد'). List a fact only "
+            "when its meaning is really absent. Return JSON only: "
             '{"missing": ["fact copied exactly from the list", ...]}.'
         )
         user = "Facts:\n" + "\n".join(f"- {f}" for f in wording) + f"\n\nPost:\n{caption[:4000]}"
@@ -201,12 +203,28 @@ def price_conflicts(brief: str, offers: list[dict]) -> list[dict]:
     for o in offers or []:
         name = str(o.get("name") or "").strip()
         price = str(o.get("price") or "").strip()
-        if not name or not price or name.lower() not in low:
+        if not name or not price or not _names_offer(name, low):
             continue
         saved = _numbers(price)
         if saved and not saved & brief_prices:
             found.append({"offer": name, "saved_price": price, "brief_price": ", ".join(price_mentions(brief))})
     return found
+
+
+_STOP = {"with", "from", "for", "the", "and", "your", "our", "to", "of", "in", "on", "at", "a", "an"}
+
+
+def _names_offer(name: str, low_brief: str) -> bool:
+    """The brief talks about this saved offer: its whole name, or most of its meaningful words
+    ("Airport transfer to King Khalid Airport" matches "airport pickup from King Khalid Airport")."""
+    n = name.lower()
+    if n in low_brief:
+        return True
+    words = {w for w in re.findall(r"[\w\u0600-\u06FF]+", n) if len(w) > 2 and w not in _STOP}
+    if len(words) < 2:
+        return False
+    hits = sum(1 for w in words if w in low_brief or (len(w) > 4 and w[:-1] in low_brief))
+    return hits / len(words) >= 0.6
 
 
 def use_saved_price(brief: str, conflicts: list[dict]) -> str:
