@@ -4,11 +4,12 @@
 # Run in PowerShell as an account that can back up the database:
 #   powershell -ExecutionPolicy Bypass -File C:\inetpub\wwwroot\Postroom\scripts\backup.ps1 -Dest D:\TaslimBackups
 param(
-  [string]$Dest = "D:\TaslimBackups",
+  [string]$Dest = "",
   [string]$Database = "PostroomDB",
   [string]$SqlServer = "localhost",
   [string]$App = "C:\inetpub\wwwroot\Postroom"
-)
+)if (-not $Dest) { $Dest = $(if (Test-Path "D:\") { "D:\TaslimBackups" } else { "C:\TaslimBackups" }) }
+
 $ErrorActionPreference = "Stop"
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $stamp = Get-Date -Format "yyyyMMdd-HHmm"

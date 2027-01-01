@@ -7,8 +7,9 @@ param(
   [string]$Database = "PostroomDB",
   [string]$TestDatabase = "PostroomDB_RestoreTest",
   [string]$SqlServer = "localhost",
-  [string]$TestFolder = "D:\TaslimRestoreTest"
-)
+  [string]$TestFolder = ""
+)if (-not $TestFolder) { $TestFolder = $(if (Test-Path "D:\") { "D:\TaslimRestoreTest" } else { "C:\TaslimRestoreTest" }) }
+
 $ErrorActionPreference = "Stop"
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $bak = Join-Path $Backup "$Database.bak"
