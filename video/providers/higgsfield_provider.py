@@ -233,6 +233,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 logger.warning("Higgsfield CLI not used (%s)", str(exc)[:200])
                 note_engine(f"Higgsfield plan credits (CLI) not used: {str(exc)[:240]}")
         if not enabled():
+            if cli.why_off():
+                note_engine("fal used: plan credits off: " + cli.why_off())
             return super().submit_text_to_video(req)
         model = os.getenv("HIGGSFIELD_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
         try:
@@ -245,7 +247,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             rid = submit(model, payload)
         except Exception as exc:  # noqa: BLE001 - fal takes over
             logger.warning("Higgsfield text-to-video not used (%s); sending to fal", str(exc)[:200])
-            note_engine(f"fal used instead of Higgsfield: {str(exc)[:240]}")
+            off = cli.why_off()
+            note_engine(f"fal used instead of Higgsfield: {str(exc)[:200]}" + (f" | plan credits off: {off}" if off else ""))
             return super().submit_text_to_video(req)
         logger.info("Submitted Higgsfield T2V model=%s request_id=%s", model, rid)
         note_engine(f"Higgsfield {model}")
@@ -290,7 +293,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             rid = submit(model, payload)
         except Exception as exc:  # noqa: BLE001 - fal takes over
             logger.warning("Higgsfield image-to-video not used (%s); sending to fal", str(exc)[:200])
-            note_engine(f"fal used instead of Higgsfield: {str(exc)[:240]}")
+            off = cli.why_off()
+            note_engine(f"fal used instead of Higgsfield: {str(exc)[:200]}" + (f" | plan credits off: {off}" if off else ""))
             return super().submit_image_to_video(req)
         logger.info("Submitted Higgsfield I2V model=%s request_id=%s", model, rid)
         note_engine(f"Higgsfield {model}")
@@ -322,6 +326,8 @@ class HiggsfieldFirstProvider(FalVideoProvider):
             except Exception as exc:  # noqa: BLE001 - fal presenter takes over
                 logger.warning("Higgsfield CLI presenter not used (%s); sending to fal", str(exc)[:200])
                 note_engine(f"Higgsfield plan credits (CLI) presenter not used: {str(exc)[:240]}")
+        elif cli.why_off():
+            note_engine("fal presenter used: plan credits off: " + cli.why_off())
         return super().submit_talking_avatar(req)
 
     def get_job_status(self, model: str, request_id: str) -> ProviderJobStatus:

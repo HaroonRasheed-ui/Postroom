@@ -59,6 +59,17 @@ def enabled() -> bool:
     return os.getenv("HIGGSFIELD_MODE", "api").strip().lower() == "cli" and binary() is not None
 
 
+def why_off() -> str:
+    """Plain reason the plan-credit path is not used in this process (shown on the job)."""
+    mode = os.getenv("HIGGSFIELD_MODE", "api").strip().lower()
+    if mode != "cli":
+        return f"HIGGSFIELD_MODE is '{mode}' in this server's .env (needs cli)"
+    if binary() is None:
+        user = os.getenv("USERNAME") or os.getenv("USER") or "?"
+        return f"the Higgsfield CLI is not found for Windows user {user} (npm install -g @higgsfield/cli as that user)"
+    return ""
+
+
 def _run(args: list[str], timeout: float = 120.0) -> Any:
     exe = binary()
     if not exe:

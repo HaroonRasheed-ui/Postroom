@@ -306,7 +306,7 @@ class VideoWorker:
         target_words = max(10, min(170, int(round(max(4.0, dur_s - 0.8) * words_per_second))))
         # The client's own "Voiceover:" words are read as written when they fit (a little faster is fine).
         written = _written_voiceover(raw_text or "")
-        if written and len(written.split()) <= int(target_words * 1.25) + 4:
+        if written and len(written.split()) <= target_words + 3:
             if cache_file is not None:
                 try:
                     cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -2300,13 +2300,17 @@ class VideoWorker:
         # The presenter should talk for (almost) the whole approved duration: a 5 s video with 3.7 s of
         # speech looks unfinished. ElevenLabs Turbo reads ~10% faster than the cast's nominal pace, and
         # _fit_voiceover gently speeds up anything that still runs long.
-        target_words = max(8, min(120, int(round(max(3.0, dur_s - 0.3) * words_per_second * 1.12))))
+        # Calm, natural pace (about 2.3 words a second for a middle-aged presenter); never rushed.
+        target_words = max(8, min(120, int(round(max(3.0, dur_s - 0.6) * words_per_second))))
         plan: dict[str, Any] | None = None
         from video_engine.caption_extractor import extract_content_package
 
         # Words the client wrote to be spoken ("Voiceover: ...") are said exactly as written.
         _pkg = extract_content_package(main_description=str(job.get("prompt") or ""))
-        locked = " ".join(str(_pkg.voiceover_script or "").split()).strip(' "\'“”') if _pkg.voiceover_written else ""
+        written = _written_voiceover(str(job.get("prompt") or "")).strip(' "\'“”')
+        # Said exactly as written when it fits at a calm pace; otherwise shortened, keeping every fact.
+        locked = written if written and len(written.split()) <= target_words + 3 else ""
+        too_long = written if written and not locked else ""
         try:
             proof = str(company.get("proof") or "").strip()
             parsed = self._reel_llm_json(
@@ -2323,6 +2327,9 @@ class VideoWorker:
                 "fast-paced world, take your business to the next level. FOLLOW THE BRIEF: its key messages, facts, "
                 "names, numbers, offer, tone and order come first and override this default structure.\n"
                 + (f"- THE SCRIPT IS FIXED by the client: script must be exactly these words: {locked}\n" if locked else "")
+                + (f"- The client wrote these words, too long for {int(round(dur_s))} seconds at a calm pace: "
+                   f"{too_long}\n  Shorten them to {target_words} words: keep their order, every price, number, "
+                   "date, offer and the exact call to action; cut only filler.\n" if too_long else "")
                 + f"- headline: the on-screen hook for the first two seconds, at most 5 words, {lang_name}: a tension "
                 "or a question for the viewer, not the company name and not a generic slogan.\n"
                 f"- cta: call-to-action button text, at most 4 words, {lang_name}, a specific action (e.g. "
@@ -2476,7 +2483,8 @@ class VideoWorker:
         limit = max(2.0, float(max_seconds) - 0.1)
         if secs <= limit + 0.15:
             return vo_path, secs
-        tempo = min(1.25, secs / limit)
+        # Barely faster at most: a rushed presenter sounds unnatural (the script is shortened instead).
+        tempo = min(1.08, secs / limit)
         out = self.storage.job_dir(int(job["id"])) / "voiceover_fit.wav"
         proc = subprocess.run(
             [ffmpeg_bin(), "-y", "-v", "error", "-i", str(vo_path), "-filter:a", f"atempo={tempo:.4f}",
