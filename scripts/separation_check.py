@@ -49,8 +49,8 @@ def main() -> None:
     a = session(base, a_email, a_pw)
     _c, raw, _t = a("GET", "/api/history?days=365")
     hist = json.loads(raw or b"{}")
-    drafts = [int(i["id"]) for i in hist.get("images", []) if i.get("id")][:3]
-    jobs = [int(v["id"]) for v in hist.get("videos", []) if v.get("id")][:3]
+    drafts = [int(i["id"]) for i in (hist.get("image_items") or hist.get("images") or []) if i.get("id")][:3]
+    jobs = [int(v["id"]) for v in (hist.get("video_items") or hist.get("videos") or []) if v.get("id")][:3]
     _c, raw, _t = a("GET", "/api/schedule?start=2020-01-01T00:00&end=2100-01-01T00:00")
     scheds = [int(i["id"]) for i in json.loads(raw or b"{}").get("items", [])][:3]
     if not drafts and not jobs:

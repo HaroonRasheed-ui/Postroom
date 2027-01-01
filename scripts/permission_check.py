@@ -68,7 +68,7 @@ def main() -> None:
         print(f"{'ok  ' if ok else 'FAIL'} {method} {path} -> {code}")
 
     _code, hist = c("GET", "/api/history?days=365")
-    unapproved = [i for i in hist.get("images", []) if isinstance(i.get("id"), int) and not i.get("approval_valid")
+    unapproved = [i for i in (hist.get("image_items") or hist.get("images") or []) if isinstance(i.get("id"), int) and not i.get("approval_valid")
                   and not i.get("published")]
     if unapproved:
         d = unapproved[0]
