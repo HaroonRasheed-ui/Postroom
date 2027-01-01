@@ -2070,6 +2070,18 @@ class VideoWorker:
                 _, seconds = self._synthesize_voiceover(
                     job, str(plan["voiceover_script"]), lang=vo_lang, default_gender="male"
                 )
+                limit = footage_seconds + planned_cta - 0.2
+                if seconds > limit + 0.8:  # would stretch the end card past the chosen length: shorten the words
+                    try:
+                        cache = self.storage.job_dir(job_id) / f"spoken_script_{vo_lang}.txt"
+                        spoken = cache.read_text(encoding="utf-8").strip() if cache.is_file() else ""
+                        spoken = spoken or str(plan["voiceover_script"])
+                        short = self._shorten_script(job, spoken, keep_ratio=limit / seconds, lang=vo_lang)
+                        if short and short != spoken:
+                            cache.write_text(short, encoding="utf-8")  # subtitles follow the same words
+                            _, seconds = self._synthesize_voiceover(job, short, lang=vo_lang, default_gender="male")
+                    except Exception as exc:  # noqa: BLE001 - the longer voice still works (end card covers it)
+                        logger.warning("Job %s voiceover could not be shortened: %s", job_id, exc)
                 return seconds
 
             jobs.mark_processing(job_id)
