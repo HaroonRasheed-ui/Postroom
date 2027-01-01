@@ -163,6 +163,13 @@ def note_engine(text: str) -> None:
         logger.debug("Engine note not saved", exc_info=True)
 
 
+def _is_cinematic(fal_model: str) -> bool:
+    """The client picked Cinematic (Kling) or Premium (Veo): use the best Higgsfield model. Recommended (MiniMax)
+    and everything else uses the low-credit model."""
+    m = str(fal_model or "").lower()
+    return "kling" in m or "veo" in m
+
+
 class HiggsfieldFirstProvider(FalVideoProvider):
     """Same interface as the fal provider. Order for every paid clip (realistic, animated and the talking presenter):
     1. Higgsfield plan credits through the CLI (HIGGSFIELD_MODE=cli), 2. the Higgsfield dollar API (HF_KEY;
@@ -223,9 +230,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 from video.pricing import validate_spend_limit
 
                 validate_spend_limit(fal_est, approved=req.approved)
+                cinematic = _is_cinematic(req.model)
                 jid = cli.submit_text(req.prompt, duration=req.duration, resolution=req.resolution,
-                                      aspect=req.aspect_ratio)
-                note_engine("Higgsfield plan credits (CLI) " + os.getenv("HIGGSFIELD_CLI_T2V_MODEL", cli.DEFAULT_T2V))
+                                      aspect=req.aspect_ratio, cinematic=cinematic)
+                note_engine("Higgsfield plan credits (CLI) " + cli._model("t2v", cinematic))
                 logger.info("Submitted Higgsfield CLI T2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
                                              status="queued", estimated_cost=self._plan_estimate(fal_est))
@@ -265,9 +273,10 @@ class HiggsfieldFirstProvider(FalVideoProvider):
 
                 validate_spend_limit(fal_est, approved=req.approved)
                 suffix = ".png" if "png" in (req.image_content_type or "") else ".jpg"
+                cinematic = _is_cinematic(req.model)
                 jid = cli.submit_image_bytes(req.image_bytes, suffix, req.prompt, duration=req.duration,
-                                             resolution=req.resolution)
-                note_engine("Higgsfield plan credits (CLI) " + os.getenv("HIGGSFIELD_CLI_I2V_MODEL", cli.DEFAULT_I2V))
+                                             resolution=req.resolution, cinematic=cinematic)
+                note_engine("Higgsfield plan credits (CLI) " + cli._model("i2v", cinematic))
                 logger.info("Submitted Higgsfield CLI I2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
                                              status="queued", estimated_cost=self._plan_estimate(fal_est))

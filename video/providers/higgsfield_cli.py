@@ -34,8 +34,16 @@ from typing import Any
 logger = logging.getLogger("postroom.video.higgsfield_cli")
 
 PREFIX = "hfcli:"
-DEFAULT_T2V = "seedance_2_5"
-DEFAULT_I2V = "seedance_2_5"
+DEFAULT_T2V = "wan2_7"          # Recommended: 7.5 credits per 5 s at 720p
+DEFAULT_I2V = "wan2_7"
+DEFAULT_CINEMATIC = "seedance_2_5"  # Cinematic / Premium: 35 credits per 5 s at 720p, best people and motion
+
+
+def _model(kind: str, cinematic: bool) -> str:
+    if cinematic:
+        return os.getenv("HIGGSFIELD_CLI_CINEMATIC_MODEL", DEFAULT_CINEMATIC).strip() or DEFAULT_CINEMATIC
+    env, default = ("HIGGSFIELD_CLI_T2V_MODEL", DEFAULT_T2V) if kind == "t2v" else ("HIGGSFIELD_CLI_I2V_MODEL", DEFAULT_I2V)
+    return os.getenv(env, default).strip() or default
 
 
 def binary() -> str | None:
@@ -119,8 +127,23 @@ def _duration(model: str, value: int | float | None) -> int:
     return max(4, min(15, d))
 
 
-def submit_text(prompt: str, *, duration: int | float | None, resolution: str | None, aspect: str | None) -> str:
-    model = os.getenv("HIGGSFIELD_CLI_T2V_MODEL", DEFAULT_T2V).strip() or DEFAULT_T2V
+def submit_text(prompt: str, *, duration: int | float | None, resolution: str | None, aspect: str | None,
+                cinematic: bool = False) -> str:
+    """Recommended quality uses the low-credit model; Cinematic/Premium the best one. If the low-credit model
+    refuses the request (nothing is charged), the clip goes to the best model instead of leaving Higgsfield."""
+    model = _model("t2v", cinematic)
+    try:
+        return _submit_text_with(model, prompt, duration=duration, resolution=resolution, aspect=aspect)
+    except RuntimeError:
+        best = _model("t2v", True)
+        if model == best:
+            raise
+        logger.warning("Higgsfield %s refused the clip; using %s", model, best)
+        return _submit_text_with(best, prompt, duration=duration, resolution=resolution, aspect=aspect)
+
+
+def _submit_text_with(model: str, prompt: str, *, duration: int | float | None, resolution: str | None,
+                      aspect: str | None) -> str:
     res = "1080p" if str(resolution or "").startswith("1080") else "720p"
     args = ["generate", "create", model, "--prompt", prompt[:2500], "--duration", str(_duration(model, duration)),
             "--resolution", res, "--json"]
@@ -133,8 +156,21 @@ def submit_text(prompt: str, *, duration: int | float | None, resolution: str | 
     return _job_id(_run(args))
 
 
-def submit_image(image: Path, prompt: str, *, duration: int | float | None, resolution: str | None) -> str:
-    model = os.getenv("HIGGSFIELD_CLI_I2V_MODEL", DEFAULT_I2V).strip() or DEFAULT_I2V
+def submit_image(image: Path, prompt: str, *, duration: int | float | None, resolution: str | None,
+                 cinematic: bool = False) -> str:
+    model = _model("i2v", cinematic)
+    try:
+        return _submit_image_with(model, image, prompt, duration=duration, resolution=resolution)
+    except RuntimeError:
+        best = _model("i2v", True)
+        if model == best:
+            raise
+        logger.warning("Higgsfield %s refused the start image; using %s", model, best)
+        return _submit_image_with(best, image, prompt, duration=duration, resolution=resolution)
+
+
+def _submit_image_with(model: str, image: Path, prompt: str, *, duration: int | float | None,
+                       resolution: str | None) -> str:
     res = "1080p" if str(resolution or "").startswith("1080") else "720p"
     args = ["generate", "create", model, "--prompt", (prompt or "Natural, realistic motion.")[:2500],
             "--start-image", str(image), "--duration", str(_duration(model, duration)), "--resolution", res, "--json"]
@@ -144,13 +180,13 @@ def submit_image(image: Path, prompt: str, *, duration: int | float | None, reso
 
 
 def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int | float | None,
-                       resolution: str | None) -> str:
+                       resolution: str | None, cinematic: bool = False) -> str:
     folder = Path(tempfile.gettempdir()) / "taslim_hf_cli"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"start_{int(time.time() * 1000)}{suffix}"
     path.write_bytes(data)
     try:
-        return submit_image(path, prompt, duration=duration, resolution=resolution)
+        return submit_image(path, prompt, duration=duration, resolution=resolution, cinematic=cinematic)
     finally:
         try:
             path.unlink()
