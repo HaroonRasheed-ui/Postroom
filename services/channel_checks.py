@@ -20,7 +20,7 @@ TIMEOUT = 15.0
 def _graph() -> str:
     from video.social.publishers import _graph as g
 
-    return g()
+    return f"https://graph.facebook.com/{g()}"  # g() is only the version (v21.0); the test needs the full address
 
 
 def test_connection(company_id: int, platform: str) -> dict[str, Any]:
