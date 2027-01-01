@@ -7,6 +7,9 @@ from typing import Any
 import bcrypt
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+import logging
+
+logger = logging.getLogger("postroom.admin")
 
 import db
 from services.entitlements import get_subscription_summary
@@ -739,7 +742,8 @@ def admin_impersonate_company(company_id: int, request: Request, admin: dict[str
     if not target:
         raise HTTPException(status_code=404, detail="Company not found.")
     # Working on a client's behalf opens their confidential data: the client must have granted access.
-    if not int(target.get("is_admin") or 0) and not bool(int(target.get("is_internal") or 0)):
+    if not int(target.get("is_admin") or 0) and not bool(int(target.get("is_internal") or 0)) \
+            and not bool(db.profile_extra_raw(target).get("test_client")):
         from services import governance as _gov
 
         if not _gov.data_access_state(int(company_id)).get("granted"):
@@ -759,6 +763,60 @@ def admin_impersonate_company(company_id: int, request: Request, admin: dict[str
         user_agent=request.headers.get("user-agent", ""),
     )
     return {"ok": True, "company_id": int(company_id), "company_name": target.get("company_name")}
+
+
+class TestClientPayload(BaseModel):
+    company_name: str
+    what_they_do: str = ""
+    audience: str = ""
+    offer: str = ""
+    proof: str = ""
+    website: str = ""
+    brand_colors: str = "#0B2436"
+    business_lines: list[dict] = []
+
+
+@router.post("/test-clients")
+def admin_create_test_client(payload: TestClientPayload, request: Request,
+                             admin: dict[str, Any] = Depends(require_super_admin)):
+    """A test client for trying every client screen (approved, Demo licence). Its password is random and never
+    shown: staff open it with "work as this client" (impersonation), and an admin can set a real password later
+    with Set password if someone needs to sign in to it directly."""
+    import re as _re
+    import secrets
+
+    slug = _re.sub(r"[^a-z0-9]+", "", payload.company_name.lower())[:20] or "client"
+    email = f"test+{slug}{secrets.token_hex(2)}@taslim.test"
+    pw_hash = bcrypt.hashpw(secrets.token_urlsafe(32).encode()[:72], bcrypt.gensalt()).decode()
+    created = db.create_company(
+        email=email, password_hash=pw_hash, company_name=payload.company_name.strip()[:120],
+        what_they_do=payload.what_they_do, audience=payload.audience, offer=payload.offer, proof=payload.proof,
+        voice="Professional", brand_colors=payload.brand_colors or "#0B2436", website=payload.website,
+        account_type="company", otp_verified=True, approval_status="approved",
+        created_by_admin_id=int(admin["id"]),
+    )
+    cid = int(created["id"])
+    extra = {"test_client": True}
+    if payload.business_lines:
+        from main import _clean_business_lines
+
+        extra["business_lines"] = _clean_business_lines(payload.business_lines)
+    db.set_profile_extra(cid, extra)
+    licence = None
+    try:
+        from services import governance as _gov
+
+        pkgs = db.list_packages()
+        if pkgs:
+            licence = _gov.set_license(company_id=cid, package_id=int(pkgs[-1]["id"]), billing_period="demo",
+                                       starts_at=None, expires_at=None, admin_id=int(admin["id"]),
+                                       note="Test client")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Test client %s has no licence: %s", cid, exc)
+    db.record_audit_log(actor_id=int(admin["id"]), actor_email=str(admin.get("email") or ""),
+                        action="create_test_client", target_type="company", target_id=str(cid), company_id=cid,
+                        ip_address=_client_ip(request))
+    return {"ok": True, "company_id": cid, "email": email, "licence": bool(licence)}
 
 
 @router.post("/impersonate/stop")

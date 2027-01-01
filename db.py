@@ -927,6 +927,14 @@ def profile_extra(company: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def profile_extra_raw(company: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        data = json.loads((company or {}).get("profile_extra_json") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
 def set_profile_extra(company_id: int, extra: dict[str, Any]) -> None:
     """Saves the extras; keys not given (such as business_lines) keep their saved value."""
     with session() as conn:
