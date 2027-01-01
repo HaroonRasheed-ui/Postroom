@@ -4,6 +4,7 @@ import { apiError, apiGet } from "../api/client";
 import LinkedInImageWorkspace from "../components/create/LinkedInImageWorkspace";
 import VideoWorkspace from "../components/create/VideoWorkspace";
 import FlashBanner from "../components/FlashBanner";
+import BusinessLinePicker from "../components/BusinessLinePicker";
 import { PlatformIcon, UiIcon } from "../components/Icons";
 import { useAuth } from "../context/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -187,6 +188,7 @@ export default function CreatePage() {
           </div>
         )}
       </header>
+      <BusinessLinePicker className="max-w-[460px] mb-4" />
 
       <div
         id="testModeBanner"

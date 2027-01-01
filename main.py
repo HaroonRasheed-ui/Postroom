@@ -272,6 +272,24 @@ from starlette.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+_LINE_PATHS = ("/api/studio/generate", "/api/studio/revise", "/api/studio/regenerate-image", "/api/content-plan",
+               "/api/video/")
+
+
+@app.middleware("http")
+async def _business_line_middleware(request: Request, call_next):
+    """Generation requests made for one line of business (Create page selector) see the company narrowed to it.
+    Only these paths: the profile and offers pages always read and save the whole company."""
+    line = (request.headers.get("x-business-line") or "").strip()[:40]
+    if not line or not request.url.path.startswith(_LINE_PATHS):
+        return await call_next(request)
+    token = db.ACTIVE_LINE.set(line)
+    try:
+        return await call_next(request)
+    finally:
+        db.ACTIVE_LINE.reset(token)
+
+
 @app.middleware("http")
 async def _timing_log_middleware(request: Request, call_next):
     import time
@@ -726,6 +744,7 @@ def _public_company(company: dict | None) -> dict | None:
         return None
     out = {k: v for k, v in company.items() if k != "password_hash"}
     out["profile_extra"] = db.profile_extra(company)
+    out["business_lines"] = db.business_lines(company)
     return out
 
 
@@ -816,6 +835,7 @@ class ProfilePayload(BaseModel):
     languages: list[str] | None = None
     objective: str | None = None
     blocked_wording: str | None = None  # one per line or comma separated
+    business_lines: list[dict] | None = None  # [{id, name, description, services, audience, keywords}]
 
 
 class ChangePasswordPayload(BaseModel):
@@ -924,6 +944,27 @@ def _repair_email_websites() -> None:
                     logger.warning("Website field in %s %s was an email (%s); now %r", table, rid, site, fixed)
         except Exception as exc:  # noqa: BLE001 - a table without these columns is skipped
             logger.warning("Website repair skipped for %s: %s", table, exc)
+
+
+def _clean_business_lines(lines: list[dict]) -> list[dict]:
+    import re
+    import uuid
+
+    out, seen = [], set()
+    for item in lines[:12]:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())[:60]
+        if not name:
+            continue
+        lid = re.sub(r"[^a-z0-9_-]", "", str(item.get("id") or "").lower())[:40] or uuid.uuid4().hex[:8]
+        if lid in seen:
+            lid = uuid.uuid4().hex[:8]
+        seen.add(lid)
+        out.append({"id": lid, "name": name,
+                    **{k: " ".join(str(item.get(k) or "").split())[:600]
+                       for k in ("description", "services", "audience", "keywords")}})
+    return out
 
 
 def _history_cost(j: dict) -> float:
@@ -1598,11 +1639,39 @@ class OfferItem(BaseModel):
     audience: str = ""
     call_to_action: str = ""
     details: str = ""
+    line: str = ""  # business line id; empty = every line
 
 
 class OffersPayload(BaseModel):
     offers: list[OfferItem] = []
     approved_facts: list[str] = []
+
+
+class BusinessLinesPayload(BaseModel):
+    business_lines: list[dict] = []
+
+
+@app.get("/api/profile/business-lines")
+def api_get_business_lines(request: Request):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    return {"ok": True, "business_lines": db.business_lines(db.get_company(int(company["id"])))}
+
+
+@app.put("/api/profile/business-lines")
+def api_put_business_lines(request: Request, payload: BusinessLinesPayload):
+    """Lines of business (finance advisory, zakat, tax...): each post, plan or video can be made for one of them."""
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    lines = _clean_business_lines(payload.business_lines)
+    try:
+        db.set_profile_extra(int(company["id"]), {"business_lines": lines})
+    except Exception:
+        logger.exception("Saving business lines failed")
+        return JSONResponse({"ok": False, "message": "Could not save the business lines."}, status_code=500)
+    return {"ok": True, "message": "Business lines saved.", "business_lines": lines}
 
 
 @app.get("/api/profile/offers")
@@ -4260,6 +4329,11 @@ def api_profile_save(request: Request, payload: ProfilePayload):
         # The registered company name is locked for clients (it is tied to the license); staff can change it.
         profile_data["company_name"] = company.get("company_name") or profile_data.get("company_name")
     db.update_company(company["id"], **profile_data)
+    if payload.business_lines is not None:
+        try:
+            db.set_profile_extra(int(company["id"]), {"business_lines": _clean_business_lines(payload.business_lines)})
+        except Exception:  # noqa: BLE001
+            logger.warning("Business lines not saved", exc_info=True)
     if any(v is not None for v in (payload.business_type, payload.languages, payload.objective,
                                    payload.blocked_wording)):
         current = db.profile_extra(company)

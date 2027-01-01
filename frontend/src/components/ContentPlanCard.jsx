@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiError, apiPost } from "../api/client";
 import { PlatformIcon } from "./Icons";
+import BusinessLinePicker from "./BusinessLinePicker";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PANEL_CLS } from "../ui/classes";
 
 const CHANNEL_KEY = { linkedin: "linkedin", facebook: "facebook_page", instagram: "instagram_reels", x: "twitter_x", tiktok: "tiktok" };
@@ -83,6 +84,7 @@ export default function ContentPlanCard() {
           you open an accepted topic.
         </p>
       </div>
+      <BusinessLinePicker className="max-w-[460px]" />
       <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2.5 items-end">
         <label className="m-0">
           Period

@@ -3237,6 +3237,10 @@ class VideoWorker:
 
         beat = threading.Thread(target=_beat, name=f"job-{job_id}-heartbeat", daemon=True)
         beat.start()
+        line = str((job.get("settings") or {}).get("business_line") or "")
+        if line:  # the company is read narrowed to this line of business for the whole job (db.get_company)
+            db.JOB_LINE[job_id] = line
+            db.THREAD_JOB[threading.get_ident()] = job_id
         try:
             status = self._process_job(job)
             if status == jobs.STATUS_COMPLETED:
@@ -3255,6 +3259,8 @@ class VideoWorker:
                 return jobs.STATUS_FAILED
         finally:
             done.set()
+            db.JOB_LINE.pop(job_id, None)
+            db.THREAD_JOB.pop(threading.get_ident(), None)
 
     def _attach_caption(self, job: dict[str, Any]) -> None:
         """Write the post caption for a finished video from what it actually says (never the generation prompt):

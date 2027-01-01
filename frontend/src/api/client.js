@@ -32,12 +32,22 @@ export function apiError(resp, data, fallback = "Something went wrong. Try again
   return fallback;
 }
 
+// The line of business chosen on the Create page or content plan (finance, zakat, tax...). The server narrows the
+// company to it for generation requests only; profile and offers pages always see the whole company.
+let BUSINESS_LINE = "";
+export function setBusinessLine(id) {
+  BUSINESS_LINE = id || "";
+}
+export function getBusinessLine() {
+  return BUSINESS_LINE;
+}
+
 export async function apiRequest(url, options = {}) {
   const { method = "GET", body, headers = {}, ...rest } = options;
   const init = {
     method,
     credentials: "same-origin",
-    headers: { Accept: "application/json", ...headers },
+    headers: { Accept: "application/json", ...(BUSINESS_LINE ? { "X-Business-Line": BUSINESS_LINE } : {}), ...headers },
     ...rest,
   };
   if (body !== undefined) {

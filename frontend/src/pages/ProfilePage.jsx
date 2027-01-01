@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPatch, apiPost, apiPut } from "../api/client";
 import FlashBanner from "../components/FlashBanner";
 import OffersCard from "../components/OffersCard";
+import BusinessLinesCard from "../components/BusinessLinesCard";
 import { BrandSwatches } from "../components/Icons";
 import { PlanLicenseCard } from "../components/AccountSettingsCards";
 import { useAuth } from "../context/AuthContext";
@@ -430,6 +431,7 @@ export default function ProfilePage() {
             </div>
           </form>
 
+          {(!isSuperAdmin || impersonating) && <BusinessLinesCard onMessage={setBanner} />}
           {(!isSuperAdmin || impersonating) && <OffersCard onMessage={setBanner} />}
           <p className={`${HINT_CLS} mt-2 mb-4`}>
             <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/help">Help</a> ·{" "}

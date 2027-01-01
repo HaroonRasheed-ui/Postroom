@@ -128,6 +128,9 @@ def business_context(company: dict[str, Any] | None, *, chat: Any = None) -> str
         ("Never show", ", ".join(p.get("avoid") or [])),
     ]
     text = "\n".join(f"{k}: {v}" for k, v in parts if v)
+    rule = str((company or {}).get("business_line_rule") or "")
+    if rule:  # one line of business only (finance, zakat, tax...)
+        text = f"{rule}\n{text}" if text else rule
     # What the company itself approved (published posts and videos): its voice, themes and wording. Empty for a
     # new company, whose first content comes from the prompt and the profile above.
     from video_engine.brand_learning import learned_context

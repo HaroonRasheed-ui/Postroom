@@ -155,7 +155,75 @@ def create_company(
 def get_company(company_id: int) -> dict[str, Any] | None:
     with session() as conn:
         row = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
-    return _company_from_row(row)
+    company = _company_from_row(row)
+    line = active_business_line()
+    return focus_company(company, line) if company and line else company
+
+
+# ---- Business lines: one company, several lines of business (finance advisory, zakat, tax...). ----------------
+# A post, plan or video made for one line only talks about that line: get_company() returns the company narrowed to
+# it while a generation request (X-Business-Line header) or a video job of that line is being worked on.
+import contextvars as _cv
+import re as _re
+import threading as _th
+
+ACTIVE_LINE: _cv.ContextVar[str | None] = _cv.ContextVar("active_business_line", default=None)
+JOB_LINE: dict[int, str] = {}        # video job id -> business line id (set by the worker)
+THREAD_JOB: dict[int, int] = {}      # worker thread ident -> job id
+_JOB_THREAD = _re.compile(r"^(?:scenes|reel|voice|avatar-prep)-(\d+)")
+
+
+def active_business_line() -> str | None:
+    line = ACTIVE_LINE.get()
+    if line:
+        return line
+    if not JOB_LINE:
+        return None
+    th = _th.current_thread()
+    m = _JOB_THREAD.match(th.name or "")
+    job_id = int(m.group(1)) if m else THREAD_JOB.get(th.ident or 0)
+    return JOB_LINE.get(job_id) if job_id else None
+
+
+def business_lines(company: dict[str, Any] | None) -> list[dict[str, str]]:
+    try:
+        raw = json.loads((company or {}).get("profile_extra_json") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        raw = {}
+    out = []
+    for item in (raw.get("business_lines") if isinstance(raw, dict) else None) or []:
+        if isinstance(item, dict) and str(item.get("name") or "").strip():
+            out.append({k: str(item.get(k) or "").strip() for k in
+                        ("id", "name", "description", "services", "audience", "keywords")})
+    return out
+
+
+def focus_company(company: dict[str, Any], line_id: str) -> dict[str, Any]:
+    """The company narrowed to one business line: its description, services and audience, and only the offers
+    saved for that line (or for every line)."""
+    line = next((ln for ln in business_lines(company) if ln["id"] == line_id), None)
+    if not line:
+        return company
+    out = dict(company)
+    name = company.get("company_name") or "The company"
+    out["what_they_do"] = (f"{name}, {line['name']} line: {line['description']}".strip()
+                           if line["description"] else f"{name}, {line['name']}")
+    if line["services"]:
+        out["offer"] = line["services"]
+    if line["audience"]:
+        out["audience"] = line["audience"]
+    out["business_line"] = line
+    out["business_line_rule"] = (
+        f"This content is ONLY about the '{line['name']}' line of business"
+        + (f" ({line['keywords']})" if line["keywords"] else "")
+        + ". Do not mention or promote the company's other lines of business.")
+    try:
+        offers = json.loads(company.get("offers_json") or "[]")
+        out["offers_json"] = json.dumps([o for o in offers if isinstance(o, dict)
+                                         and str(o.get("line") or "") in ("", line_id)], ensure_ascii=False)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return out
 
 
 def get_company_by_email(email: str) -> dict[str, Any] | None:
@@ -860,7 +928,14 @@ def profile_extra(company: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def set_profile_extra(company_id: int, extra: dict[str, Any]) -> None:
+    """Saves the extras; keys not given (such as business_lines) keep their saved value."""
     with session() as conn:
+        row = conn.execute("SELECT profile_extra_json FROM companies WHERE id = ?", (int(company_id),)).fetchone()
+        try:
+            current = json.loads((row[0] if row else None) or "{}")
+        except (json.JSONDecodeError, TypeError):
+            current = {}
+        extra = {**(current if isinstance(current, dict) else {}), **extra}
         conn.execute("UPDATE companies SET profile_extra_json = ? WHERE id = ?",
                      (json.dumps(extra, ensure_ascii=False), int(company_id)))
 

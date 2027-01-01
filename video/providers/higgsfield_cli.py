@@ -128,10 +128,10 @@ def _duration(model: str, value: int | float | None) -> int:
 
 
 def submit_text(prompt: str, *, duration: int | float | None, resolution: str | None, aspect: str | None,
-                cinematic: bool = False) -> str:
+                cinematic: bool = False, model: str | None = None) -> str:
     """Recommended quality uses the low-credit model; Cinematic/Premium the best one. If the low-credit model
     refuses the request (nothing is charged), the clip goes to the best model instead of leaving Higgsfield."""
-    model = _model("t2v", cinematic)
+    model = model or _model("t2v", cinematic)
     try:
         return _submit_text_with(model, prompt, duration=duration, resolution=resolution, aspect=aspect)
     except RuntimeError:
@@ -157,8 +157,8 @@ def _submit_text_with(model: str, prompt: str, *, duration: int | float | None, 
 
 
 def submit_image(image: Path, prompt: str, *, duration: int | float | None, resolution: str | None,
-                 cinematic: bool = False) -> str:
-    model = _model("i2v", cinematic)
+                 cinematic: bool = False, model: str | None = None) -> str:
+    model = model or _model("i2v", cinematic)
     try:
         return _submit_image_with(model, image, prompt, duration=duration, resolution=resolution)
     except RuntimeError:
@@ -180,13 +180,13 @@ def _submit_image_with(model: str, image: Path, prompt: str, *, duration: int | 
 
 
 def submit_image_bytes(data: bytes, suffix: str, prompt: str, *, duration: int | float | None,
-                       resolution: str | None, cinematic: bool = False) -> str:
+                       resolution: str | None, cinematic: bool = False, model: str | None = None) -> str:
     folder = Path(tempfile.gettempdir()) / "taslim_hf_cli"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"start_{int(time.time() * 1000)}{suffix}"
     path.write_bytes(data)
     try:
-        return submit_image(path, prompt, duration=duration, resolution=resolution, cinematic=cinematic)
+        return submit_image(path, prompt, duration=duration, resolution=resolution, cinematic=cinematic, model=model)
     finally:
         try:
             path.unlink()

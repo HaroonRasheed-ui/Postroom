@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiError, apiGet, apiPut } from "../api/client";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PANEL_CLS } from "../ui/classes";
 
-const EMPTY = { name: "", price: "", valid_until: "", audience: "", call_to_action: "", details: "" };
+const EMPTY = { name: "", price: "", valid_until: "", audience: "", call_to_action: "", details: "", line: "" };
 const FIELDS = [
   ["name", "Service or offer", "e.g. ZATCA readiness check"],
   ["price", "Price", "e.g. SAR 3,500 or Free"],
@@ -18,6 +18,15 @@ export default function OffersCard({ onMessage }) {
   const [offers, setOffers] = useState([]);
   const [facts, setFacts] = useState("");
   const [saving, setSaving] = useState(false);
+  const [lines, setLines] = useState([]);
+
+  useEffect(() => {
+    const load = () =>
+      apiGet("/api/profile/business-lines", { cache: "no-store" }).then(({ ok, data }) => ok && setLines(data.business_lines || []));
+    load();
+    window.addEventListener("taslim:business-lines", load);
+    return () => window.removeEventListener("taslim:business-lines", load);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -71,6 +80,17 @@ export default function OffersCard({ onMessage }) {
                   </label>
                 ))}
               </div>
+              {lines.length > 0 && (
+                <label>
+                  Business line
+                  <select value={o.line || ""} onChange={update(i, "line")}>
+                    <option value="">Every line</option>
+                    {lines.map((l) => (
+                      <option key={l.id} value={l.id}>{l.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {o.name && !String(o.price || "").trim() && (
                 <p className="m-0 text-[0.8125rem] text-warn">
                   No price: posts and videos will not state one for this service until you add it (write Free if it is free).

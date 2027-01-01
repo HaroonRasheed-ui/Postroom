@@ -19,6 +19,18 @@ import { accountMismatch } from "../../ui/accountMatch";
 
 // OmniHuman 2.0 first: lip sync plus gestures that follow the speech, body language and natural
 // camera/background motion (about $0.105/s). Kling Avatar Standard is the budget choice (about $0.056/s).
+// The talking presenter is switched off for now (owner's decision); VITE_SHOW_PRESENTER=1 brings it back.
+const PRESENTER_ENABLED = import.meta.env.VITE_SHOW_PRESENTER === "1";
+// AI models the client can pick for realistic AI scenes (Higgsfield plan credits first, fal.ai as the fallback).
+const AI_MODEL_OPTIONS = [
+  { id: "auto", label: "Auto (recommended): low-credit model for Recommended, best model for Cinematic" },
+  { id: "wan2_7", label: "Wan 2.7: good quality, lowest credits (about 7.5 per 5 s scene)" },
+  { id: "seedance_2_5", label: "Seedance 2.5: best people and motion (about 35 per 5 s scene)" },
+  { id: "seedance_2_6", label: "Seedance 2.6: newest Seedance" },
+  { id: "kling3_0", label: "Kling 3.0: cinematic camera moves" },
+  { id: "kling2_6", label: "Kling 2.6: realistic people, mid credits" },
+  { id: "minimax_h3", label: "MiniMax H3: fast, dynamic scenes" },
+];
 const ANIM_AI_MODEL_ID = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video";
 
 /** True when a job was made by a paid AI provider (fal.ai or OpenAI video). */
@@ -219,7 +231,8 @@ export default function VideoWorkspace({
   const [falVideoReady, setFalVideoReady] = useState(false);
   const [openaiVideoReady, setOpenaiVideoReady] = useState(false);
   const [realisticReady, setRealisticReady] = useState(true);
-  const [presenterReady, setPresenterReady] = useState(true);
+  const [presenterReady, setPresenterReady] = useState(PRESENTER_ENABLED);
+  const [aiModel, setAiModel] = useState("auto");
   // "classic" = free built-in look; "modern3d" = AI 3D animated characters (fal, uses credits).
   const [aiLook, setAiLook] = useState("classic");
   // Realistic videos: "free" = real stock footage or the client's own clips (made on this server, no credits);
@@ -1022,7 +1035,7 @@ export default function VideoWorkspace({
       setFalVideoReady(falR);
       setOpenaiVideoReady(oaiR);
       setRealisticReady(realR);
-      setPresenterReady(presR);
+      setPresenterReady(PRESENTER_ENABLED && presR);
       creditRef.current = data.credits || null;
       setCreditInfo(data.credits || null);
 
@@ -1284,6 +1297,7 @@ export default function VideoWorkspace({
         (durVal === null || !(m.durations || []).includes(durVal));
 
       const payload = {
+        ai_model: selectedStyle === "realistic" ? aiModel : "auto",
         provider: freeMode || isAnim || costKind === "free" ? "free_engine" : useFal ? "fal" : useOpenAI ? "openai_video" : "free_engine",
         video_mode: isAnim ? "animated" : "realistic",
         visual_look: aiLook === "modern3d" && (aiAnim || selectedStyle === "talking_avatar") ? "animated_3d" : "live_action",
@@ -1973,6 +1987,7 @@ export default function VideoWorkspace({
                 </span>
               </button>
 
+              {PRESENTER_ENABLED && (
               <button
                 type="button"
                 className={styleCardClass(selectedStyle === "talking_avatar", !presenterReady)}
@@ -2018,6 +2033,7 @@ export default function VideoWorkspace({
                   </span>
                 )}
               </button>
+              )}
 
               <button
                 type="button"
@@ -2173,6 +2189,19 @@ export default function VideoWorkspace({
                       );
                     })}
                 </div>
+                {selectedStyle === "realistic" && (
+                  <label className="mt-3 grid gap-1">
+                    <span className="text-[0.8125rem] font-semibold text-ink-2">AI model</span>
+                    <select value={aiModel} onChange={(e) => setAiModel(e.target.value)}>
+                      {AI_MODEL_OPTIONS.map((o) => (
+                        <option key={o.id} value={o.id}>{o.label}</option>
+                      ))}
+                    </select>
+                    <span className={HINT_CLS}>
+                      Made from Higgsfield plan credits first; if that model is not available the scene falls back to fal.ai.
+                    </span>
+                  </label>
+                )}
               </div>
             )}
 
@@ -2253,7 +2282,7 @@ export default function VideoWorkspace({
             {!freeMode && falVideoReady && (selectedStyle === "talking_avatar" || (selectedStyle === "realistic" && realisticEngine === "ai")) && (
               <fieldset className="mt-4 grid gap-2 border-0 p-0 m-0">
                 <legend className="text-[0.8125rem] font-semibold text-ink-2 mb-1.5">Who speaks in the video?</legend>
-                <div className="grid grid-cols-3 max-[860px]:grid-cols-1 gap-2.5">
+                <div className={`grid ${PRESENTER_ENABLED ? "grid-cols-3" : "grid-cols-2"} max-[860px]:grid-cols-1 gap-2.5`}>
                   {[
                     {
                       key: "presenter",
@@ -2291,7 +2320,7 @@ export default function VideoWorkspace({
                       },
                       disabled: !realisticReady,
                     },
-                  ].map((o) => (
+                  ].filter((o) => PRESENTER_ENABLED || o.key !== "presenter").map((o) => (
                     <button
                       key={o.key}
                       type="button"
@@ -2566,18 +2595,22 @@ export default function VideoWorkspace({
                     <option value="minimax/h3-max-turbo/text-to-video">
                       Dynamic scenes, budget (about $0.13 to $0.20 per 5 s)
                     </option>
+                    {PRESENTER_ENABLED && (
                     <option value="minimax/h3-max/lip-sync/image-to-video">
                       Talking presenter, fast (ready in about 1 minute, about $0.40 per 5 s)
-                    </option>
+                    </option>)}
+                    {PRESENTER_ENABLED && (
                     <option value="fal-ai/bytedance/omnihuman/v1.5">
                       Talking presenter, natural body language and moving background (OmniHuman 2.0, about $0.53 per 5 s) - recommended
-                    </option>
+                    </option>)}
+                    {PRESENTER_ENABLED && (
                     <option value="fal-ai/kling-video/ai-avatar/v2/standard">
                       Talking presenter, budget (Kling Avatar, lip sync and small gestures, about $0.28 per 5 s)
-                    </option>
+                    </option>)}
+                    {PRESENTER_ENABLED && (
                     <option value="fal-ai/kling-video/ai-avatar/v2/pro">
                       Talking presenter, most realistic (about $0.58 per 5 s)
-                    </option>
+                    </option>)}
                     <option value="fal-ai/ltx-video">Low-cost test draft</option>
                   </select>
                 </label>

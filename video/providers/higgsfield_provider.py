@@ -163,6 +163,24 @@ def note_engine(text: str) -> None:
         logger.debug("Engine note not saved", exc_info=True)
 
 
+def _job_model() -> str | None:
+    """The AI model the client picked on the Create page for this job (settings.ai_model), if any."""
+    try:
+        import json
+
+        import db
+        from video_engine.motion import CURRENT_JOB_ID
+
+        job_id = CURRENT_JOB_ID.get() or LAST_JOB_ID.get("id")
+        if not job_id:
+            return None
+        with db.session() as conn:
+            row = conn.execute("SELECT settings_json FROM video_jobs WHERE id = ?", (int(job_id),)).fetchone()
+        return (json.loads((row[0] if row else None) or "{}").get("ai_model") or None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _is_cinematic(fal_model: str) -> bool:
     """The client picked Cinematic (Kling) or Premium (Veo): use the best Higgsfield model. Recommended (MiniMax)
     and everything else uses the low-credit model."""
@@ -237,9 +255,11 @@ class HiggsfieldFirstProvider(FalVideoProvider):
 
                 validate_spend_limit(fal_est, approved=req.approved)
                 cinematic = _is_cinematic(req.model)
+                chosen = _job_model()
                 jid = cli.submit_text(req.prompt, duration=req.duration, resolution=req.resolution,
-                                      aspect=req.aspect_ratio, cinematic=cinematic)
-                note_engine(("Higgsfield plan credits (CLI) " + cli._model("t2v", cinematic)) + f" ({cli.plan_cost(jid)[0]:g} credits)")
+                                      aspect=req.aspect_ratio, cinematic=cinematic, model=chosen)
+                note_engine(("Higgsfield plan credits (CLI) " + (chosen or cli._model("t2v", cinematic)))
+                            + f" ({cli.plan_cost(jid)[0]:g} credits)")
                 logger.info("Submitted Higgsfield CLI T2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
                                              status="queued", estimated_cost=self._plan_estimate(fal_est, jid))
@@ -280,9 +300,11 @@ class HiggsfieldFirstProvider(FalVideoProvider):
                 validate_spend_limit(fal_est, approved=req.approved)
                 suffix = ".png" if "png" in (req.image_content_type or "") else ".jpg"
                 cinematic = _is_cinematic(req.model)
+                chosen = _job_model()
                 jid = cli.submit_image_bytes(req.image_bytes, suffix, req.prompt, duration=req.duration,
-                                             resolution=req.resolution, cinematic=cinematic)
-                note_engine(("Higgsfield plan credits (CLI) " + cli._model("i2v", cinematic)) + f" ({cli.plan_cost(jid)[0]:g} credits)")
+                                             resolution=req.resolution, cinematic=cinematic, model=chosen)
+                note_engine(("Higgsfield plan credits (CLI) " + (chosen or cli._model("i2v", cinematic)))
+                            + f" ({cli.plan_cost(jid)[0]:g} credits)")
                 logger.info("Submitted Higgsfield CLI I2V job=%s", jid)
                 return ProviderJobSubmission(provider=self.name, model=req.model, request_id=cli.PREFIX + jid,
                                              status="queued", estimated_cost=self._plan_estimate(fal_est, jid))

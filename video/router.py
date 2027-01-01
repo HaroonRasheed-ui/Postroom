@@ -96,6 +96,7 @@ logger = logging.getLogger("postroom.video.router")
 
 
 class CreateVideoJobPayload(BaseModel):
+    ai_model: str = "auto"  # Higgsfield plan model chosen by the client: auto | wan2_7 | seedance_2_5 | kling3_0 | ...
     provider: str = "fal"
     video_mode: str = "realistic"  # "realistic" | "animated"
     model: str
@@ -680,6 +681,23 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
         "daily_budget": jobs.company_daily_budget(company_id),
         "plan_credits": _plan_credits_on(),
     }
+
+
+# AI models the client may pick for realistic AI scenes (Higgsfield plan credits; fal is the fallback).
+AI_MODEL_CHOICES = {"auto", "wan2_7", "seedance_2_5", "seedance_2_6", "kling3_0", "kling2_6", "minimax_h3", "veo3_1"}
+
+
+def _with_choices(body: Any, settings: dict[str, Any]) -> dict[str, Any]:
+    """Adds the client's model choice and the business line (Create page) to any new job's settings."""
+    import db as _db
+
+    model = str(getattr(body, "ai_model", "") or "auto")
+    if model in AI_MODEL_CHOICES and model != "auto":
+        settings["ai_model"] = model
+    line = _db.ACTIVE_LINE.get()
+    if line:
+        settings["business_line"] = line
+    return settings
 
 
 def _plan_credits_on() -> bool:
@@ -1357,7 +1375,7 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
             model=FREE_ENGINE_MODEL,
             generation_mode="animated" if style in ("2d", "3d") else "text_to_video",
             prompt=effective_prompt,
-            settings=settings,
+            settings=_with_choices(body, settings),
             duration_seconds=dur,
             resolution="720P",
             cost_approved=True,
@@ -1475,6 +1493,9 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
+    if body.generation_mode == "talking_avatar" and os.getenv("TASLIM_PRESENTER", "0").strip() != "1":
+        return JSONResponse({"ok": False, "message": "The talking presenter is switched off for now. Choose Realistic "
+                                                     "or Animated."}, status_code=400)
 
     from services.entitlements import check_generation_entitlement
     from services.usage_tracker import record_usage
@@ -1579,7 +1600,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
                 model=OPENAI_VIDEO_MODEL_ID,
                 generation_mode="text_to_video",
                 prompt=effective_prompt,
-                settings=oai_settings,
+                settings=_with_choices(body, oai_settings),
                 duration_seconds=dur,
                 resolution="720P",
                 # OpenAI scene videos are paid (images + narration), so require the user's explicit approval.
@@ -1668,7 +1689,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
                 model=STOCK_MODEL_ID,
                 generation_mode="text_to_video",
                 prompt=effective_prompt,
-                settings=stock_settings,
+                settings=_with_choices(body, stock_settings),
                 duration_seconds=dur,
                 resolution="720P",
                 cost_approved=True,
@@ -1881,7 +1902,7 @@ def create_job(request: Request, body: CreateVideoJobPayload):
             model=body.model,
             generation_mode=body.generation_mode,
             prompt=effective_prompt,
-            settings=settings,
+            settings=_with_choices(body, settings),
             duration_seconds=duration,
             resolution=resolution,
             cost_approved=body.cost_approved,
