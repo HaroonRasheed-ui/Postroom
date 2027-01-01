@@ -930,7 +930,7 @@ def _history_cost(j: dict) -> float:
     """Real spend when recorded; a failed or cancelled video with nothing recorded cost nothing (not the estimate)."""
     if j.get("actual_cost_usd") is not None:
         return float(j["actual_cost_usd"] or 0)
-    if str(j.get("status") or "") in ("failed", "cancelled", "canceled"):
+    if str(j.get("status") or "").lower() in ("failed", "cancelled", "canceled"):
         return 0.0
     return float(j.get("estimated_cost_usd") or 0)
 
