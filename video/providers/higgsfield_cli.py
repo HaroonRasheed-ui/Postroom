@@ -70,12 +70,35 @@ def why_off() -> str:
     return ""
 
 
+def _cli_env() -> dict[str, str]:
+    """Run the CLI with the profile of the Windows user who signed in (higgsfield auth login), even when Taslim
+    itself runs as another account such as SYSTEM. HIGGSFIELD_CLI_HOME=C:\\Users\\<user>, or taken from the
+    HIGGSFIELD_CLI path (C:\\Users\\<user>\\AppData\\Roaming\\npm\\higgsfield.cmd)."""
+    env = dict(os.environ)
+    home = os.getenv("HIGGSFIELD_CLI_HOME", "").strip()
+    if not home:
+        exe = os.getenv("HIGGSFIELD_CLI", "").strip()
+        parts = Path(exe).parts if exe else ()
+        low = [p.lower() for p in parts]
+        if "users" in low and len(parts) > low.index("users") + 1:
+            home = str(Path(*parts[: low.index("users") + 2]))
+    if home and os.name == "nt":
+        h = Path(home)
+        env.update({"USERPROFILE": str(h), "HOMEDRIVE": h.drive or "C:", "HOMEPATH": str(h)[len(h.drive):],
+                    "HOME": str(h), "APPDATA": str(h / "AppData" / "Roaming"),
+                    "LOCALAPPDATA": str(h / "AppData" / "Local")})
+        npm = str(h / "AppData" / "Roaming" / "npm")
+        node_dirs = [r"C:\Program Files\nodejs", r"C:\Program Files (x86)\nodejs"]
+        env["PATH"] = os.pathsep.join([npm, *node_dirs, env.get("PATH", "")])
+    return env
+
+
 def _run(args: list[str], timeout: float = 120.0) -> Any:
     exe = binary()
     if not exe:
         raise RuntimeError("Higgsfield CLI is not installed (npm install -g @higgsfield/cli)")
     proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, check=False,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", env=_cli_env())
     out = (proc.stdout or "").strip()
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or out or f"exit {proc.returncode}").strip()[:400])
