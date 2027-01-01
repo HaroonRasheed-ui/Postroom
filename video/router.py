@@ -1493,9 +1493,11 @@ def create_job(request: Request, body: CreateVideoJobPayload):
     company_id = _require_company_id(request)
     if isinstance(company_id, JSONResponse):
         return company_id
-    if body.generation_mode == "talking_avatar" and os.getenv("TASLIM_PRESENTER", "0").strip() != "1":
-        return JSONResponse({"ok": False, "message": "The talking presenter is switched off for now. Choose Realistic "
-                                                     "or Animated."}, status_code=400)
+    if (body.generation_mode == "talking_avatar" or "veo" in (body.model or "").lower()) and \
+            os.getenv("TASLIM_PRESENTER", "0").strip() != "1":
+        return JSONResponse({"ok": False, "message": "Lip-sync videos (talking presenter and people "
+                                                     "speaking on camera) are switched off for now. Choose Realistic "
+                                                     "with a narrator, or Animated."}, status_code=400)
 
     from services.entitlements import check_generation_entitlement
     from services.usage_tracker import record_usage

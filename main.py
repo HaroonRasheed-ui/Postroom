@@ -1674,6 +1674,48 @@ def api_put_business_lines(request: Request, payload: BusinessLinesPayload):
     return {"ok": True, "message": "Business lines saved.", "business_lines": lines}
 
 
+class SuggestLinesPayload(BaseModel):
+    save: bool = False  # True: save them when the company has no lines yet (right after sign-up)
+
+
+def _suggest_business_lines(company: dict) -> list[dict]:
+    """Splits the company's own description, services and offers into its lines of business (2 to 6)."""
+    offers, _facts = db.company_offers(company)
+    system = (
+        "You split one company into its separate lines of business, so each line can get its own posts and videos. "
+        "Use ONLY what the profile and offers say; invent no service. Return ONLY JSON "
+        '{"business_lines":[{"name":"...","keywords":"...","description":"...","services":"...","audience":"..."}]}. '
+        "2 to 6 lines; a company with a single activity gets 1. name: 2 to 4 words. keywords: topics it covers, comma "
+        "separated. description: one sentence in the company's voice. services: the services of this line, comma "
+        "separated. audience: who buys this line (empty if the profile does not say). Same language as the profile."
+    )
+    user = generate._profile_block(company)
+    if offers:
+        user += "\nSaved offers: " + "; ".join(str(o.get("name") or "") for o in offers[:20])
+    provider = "gemini" if os.getenv("GEMINI_API_KEY", "").strip() else "openai"
+    data = generate._complete(provider, generate.resolve_model(provider, ""), system, user, 0.3)
+    return _clean_business_lines([x for x in data.get("business_lines") or [] if isinstance(x, dict)])
+
+
+@app.post("/api/profile/business-lines/suggest")
+def api_suggest_business_lines(request: Request, payload: SuggestLinesPayload):
+    company = _require_company_api(request)
+    if isinstance(company, JSONResponse):
+        return company
+    full = db.get_company(int(company["id"])) or company
+    try:
+        lines = _suggest_business_lines(full)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Business line suggestion failed: %s", exc)
+        return JSONResponse({"ok": False, "message": "Could not suggest business lines right now. Try again."},
+                            status_code=502)
+    saved = False
+    if payload.save and lines and not db.business_lines(full):
+        db.set_profile_extra(int(company["id"]), {"business_lines": lines})
+        saved = True
+    return {"ok": True, "business_lines": lines, "saved": saved}
+
+
 @app.get("/api/profile/offers")
 def api_get_offers(request: Request):
     company = _require_company_api(request)

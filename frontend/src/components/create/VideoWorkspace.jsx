@@ -67,7 +67,9 @@ const QUALITY_OPTIONS = {
   realistic: [
     { id: "minimax/h3-max-turbo/text-to-video", title: "Recommended", hint: "Custom AI scenes at the lowest cost." },
     { id: "fal-ai/kling-video/v2.5-turbo/pro/text-to-video", title: "Cinematic", hint: "Richer people and camera moves, about 2x the cost." },
-    { id: "fal-ai/veo3.1/fast", title: "Premium", hint: "People speak on camera with lip sync." },
+    ...(import.meta.env.VITE_SHOW_PRESENTER === "1"
+      ? [{ id: "fal-ai/veo3.1/fast", title: "Premium", hint: "People speak on camera with lip sync." }]
+      : []),
   ],
 };
 
@@ -2279,10 +2281,10 @@ export default function VideoWorkspace({
               </div>
             </details>
 
-            {!freeMode && falVideoReady && (selectedStyle === "talking_avatar" || (selectedStyle === "realistic" && realisticEngine === "ai")) && (
+            {PRESENTER_ENABLED && !freeMode && falVideoReady && (selectedStyle === "talking_avatar" || (selectedStyle === "realistic" && realisticEngine === "ai")) && (
               <fieldset className="mt-4 grid gap-2 border-0 p-0 m-0">
                 <legend className="text-[0.8125rem] font-semibold text-ink-2 mb-1.5">Who speaks in the video?</legend>
-                <div className={`grid ${PRESENTER_ENABLED ? "grid-cols-3" : "grid-cols-2"} max-[860px]:grid-cols-1 gap-2.5`}>
+                <div className={`grid ${PRESENTER_ENABLED ? "grid-cols-3" : "grid-cols-1"} max-[860px]:grid-cols-1 gap-2.5`}>
                   {[
                     {
                       key: "presenter",
@@ -2320,7 +2322,7 @@ export default function VideoWorkspace({
                       },
                       disabled: !realisticReady,
                     },
-                  ].filter((o) => PRESENTER_ENABLED || o.key !== "presenter").map((o) => (
+                  ].filter((o) => PRESENTER_ENABLED || (o.key !== "presenter" && o.key !== "dialogue")).map((o) => (
                     <button
                       key={o.key}
                       type="button"
@@ -2589,9 +2591,10 @@ export default function VideoWorkspace({
                     <option value="fal-ai/kling-video/v2.5-turbo/pro/text-to-video">
                       Realistic people with a narrator (Kling 2.5, about $0.35 per 5 s scene)
                     </option>
+                    {PRESENTER_ENABLED && (
                     <option value="fal-ai/veo3.1/fast">
                       People speak in scenes with lip sync (Veo 3.1 Fast, about $0.90 per 6 s scene)
-                    </option>
+                    </option>)}
                     <option value="minimax/h3-max-turbo/text-to-video">
                       Dynamic scenes, budget (about $0.13 to $0.20 per 5 s)
                     </option>

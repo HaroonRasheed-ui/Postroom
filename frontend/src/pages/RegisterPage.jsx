@@ -1,7 +1,8 @@
+import RegisterLinesField from "../components/RegisterLinesField";
 import FileInput from "../components/FileInput";
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { apiError, apiGet, apiPost } from "../api/client";
+import { apiError, apiGet, apiPost, apiPut } from "../api/client";
 import AuthBrand, { AuthPoint } from "../components/AuthBrand";
 import FlashBanner from "../components/FlashBanner";
 import { useAuth } from "../context/AuthContext";
@@ -74,6 +75,7 @@ export default function RegisterPage() {
   const [countryQuery, setCountryQuery] = useState("");
   const [dialCode, setDialCode] = useState("");
   const [localPhone, setLocalPhone] = useState("");
+  const [regLines, setRegLines] = useState([]);
   const [form, setForm] = useState({
     email: "",
     username: "",
@@ -328,6 +330,13 @@ export default function RegisterPage() {
         return;
       }
       applyServerPayload(data);
+      // Business lines: the ones typed on the form, or Taslim splits the profile into lines by itself.
+      const typed = regLines.filter((l) => l.name.trim());
+      if (typed.length) {
+        apiPut("/api/profile/business-lines", { business_lines: typed }).catch(() => {});
+      } else if (accountType !== "individual") {
+        apiPost("/api/profile/business-lines/suggest", { save: true }).catch(() => {});
+      }
       navigate("/dashboard", { replace: true });
     } catch {
       showFlash("Can't reach the server. Check your connection and try again.", "error");
@@ -757,6 +766,7 @@ export default function RegisterPage() {
                       placeholder="Book a consultation"
                     />
                   </label>
+                  <RegisterLinesField lines={regLines} setLines={setRegLines} />
                   <label className="grid gap-1 text-[0.8125rem] font-semibold text-ink">
                     Proof
                     <input

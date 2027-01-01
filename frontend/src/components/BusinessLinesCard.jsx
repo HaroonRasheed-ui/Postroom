@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { apiError, apiGet, apiPut } from "../api/client";
+import { apiError, apiGet, apiPost, apiPut } from "../api/client";
 import { BTN_GHOST, BTN_PRIMARY, HINT_CLS, PANEL_CLS } from "../ui/classes";
 
 const EMPTY = { id: "", name: "", description: "", services: "", audience: "", keywords: "" };
@@ -16,6 +16,23 @@ const FIELDS = [
 export default function BusinessLinesCard({ onMessage }) {
   const [lines, setLines] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+
+  async function suggest() {
+    setSuggesting(true);
+    try {
+      const { resp, data, ok } = await apiPost("/api/profile/business-lines/suggest", {});
+      if (ok) {
+        const have = new Set(lines.map((l) => l.name.trim().toLowerCase()));
+        setLines((list) => [...list, ...(data.business_lines || []).filter((l) => !have.has(l.name.toLowerCase()))]);
+        onMessage?.({ message: "Suggested lines added below. Check them and press Save business lines.", kind: "ok" });
+      } else {
+        onMessage?.({ message: apiError(resp, data, "Could not suggest business lines."), kind: "error" });
+      }
+    } finally {
+      setSuggesting(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -88,9 +105,12 @@ export default function BusinessLinesCard({ onMessage }) {
               </div>
             </div>
           ))}
-          <div>
+          <div className="flex flex-wrap gap-2">
             <button type="button" className={BTN_GHOST} onClick={() => setLines((list) => [...list, { ...EMPTY }])}>
               Add a business line
+            </button>
+            <button type="button" className={BTN_GHOST} onClick={suggest} disabled={suggesting}>
+              {suggesting ? "Reading your profile…" : "Suggest lines from my profile"}
             </button>
           </div>
           <div className="flex justify-end">
