@@ -8,7 +8,8 @@ param(
   [string]$Database = "PostroomDB",
   [string]$SqlServer = "localhost",
   [string]$App = "C:\inetpub\wwwroot\Postroom"
-)if (-not $Dest) { $Dest = $(if (Test-Path "D:\") { "D:\TaslimBackups" } else { "C:\TaslimBackups" }) }
+)
+if (-not $Dest) { $Dest = $(if (Test-Path "D:\") { "D:\TaslimBackups" } else { "C:\TaslimBackups" }) }
 
 $ErrorActionPreference = "Stop"
 $sw = [Diagnostics.Stopwatch]::StartNew()
