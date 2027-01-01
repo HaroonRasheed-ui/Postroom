@@ -587,9 +587,13 @@ export default function VideoWorkspace({
         }
         finish(
           true,
-          `Estimated cost: about $${usdTotal.toFixed(2)} (${desc}, plus voiceover, captions and music).${
-            ci && ci.exempt ? " Admin account: no client credits are used." : ""
-          }`
+          data.plan_credits
+            ? `Made from Higgsfield plan credits first (${desc}; voiceover, captions and music are free). If plan credits are not available it falls back to fal at about $${usdTotal.toFixed(2)}.${
+                ci && ci.exempt ? " Admin account: no client credits are used." : ""
+              }`
+            : `Estimated cost: about $${usdTotal.toFixed(2)} (${desc}, plus voiceover, captions and music).${
+                ci && ci.exempt ? " Admin account: no client credits are used." : ""
+              }`
         );
       }, delay);
     },

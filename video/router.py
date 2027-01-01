@@ -653,6 +653,7 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
                 "broll_clips": 0,
                 "layout": layout.to_dict(),
                 "daily_budget": jobs.company_daily_budget(company_id),
+                "plan_credits": _plan_credits_on(),
             }
         if _is_reel_avatar(body.model):
             if not 5 <= body.duration <= REEL_MAX_SECONDS:
@@ -677,7 +678,18 @@ def estimate_video_cost(request: Request, body: EstimateCostPayload):
         "estimate": est.to_dict(),
         "broll_clips": reel.broll_count_for(body.duration) if extra else 0,
         "daily_budget": jobs.company_daily_budget(company_id),
+        "plan_credits": _plan_credits_on(),
     }
+
+
+def _plan_credits_on() -> bool:
+    """True when paid clips are made from Higgsfield plan credits first (the dollar estimate is then the fallback)."""
+    try:
+        from video.providers import higgsfield_cli
+
+        return bool(higgsfield_cli.enabled())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 REEL_MAX_SECONDS = 60

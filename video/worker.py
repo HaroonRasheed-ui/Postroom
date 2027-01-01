@@ -2194,7 +2194,7 @@ class VideoWorker:
             self._auto_postprocess(job, dest_path)
             recorded = (jobs.get_job(job_id) or {}).get("actual_cost_usd")
             final_status = jobs.mark_completed(
-                job_id, actual_cost_usd=None if recorded else (total_actual_cost or float(job["estimated_cost_usd"]))
+                job_id, actual_cost_usd=None if recorded is not None else (total_actual_cost or float(job["estimated_cost_usd"]))
             )
             self._best_effort_provider_cleanup(cleanup_urls)
             return final_status
@@ -2562,8 +2562,12 @@ class VideoWorker:
         _, dest = self.storage.asset_path(job_id, filename)
         dl = self.provider.download_result(res, dest)
         storage.validate_video_file(dl.local_path)
-        cost = float(res.actual_cost_usd or 0.0) or float(expected_cost or 0.0)
-        jobs.record_spend(job_id, cost)
+        if str(request_id).startswith("hfcli:"):  # Higgsfield plan credits: no dollars spent
+            cost = 0.0
+            jobs.record_spend(job_id, 0.0, plan_credits=True)
+        else:
+            cost = float(res.actual_cost_usd or 0.0) or float(expected_cost or 0.0)
+            jobs.record_spend(job_id, cost)
         return dl.local_path, res.video_url, cost
 
     def _reusable_clip(self, job: dict[str, Any], filename: str, manifest: dict[str, Any] | None = None) -> Any:
@@ -2652,6 +2656,13 @@ class VideoWorker:
                 return post_clip, None, 0.0
         if reel.broll_source() == "stock":
             return self._stock_reel_broll(job, idx, visual, aspect, filename, manifest)
+        try:  # cutaway people match the presenter's region (a Saudi presenter never cuts to a Western office)
+            company = db.get_company(int(job["company_id"])) or {}
+            if self._saudi_context(job, company) and "thobe" not in visual.lower():
+                visual = (f"{visual} Saudi / Gulf setting in Riyadh: any men wear white thobes with shemagh or ghutra, "
+                          "women wear abaya and hijab; no Western business suits.")
+        except Exception:  # noqa: BLE001
+            pass
         # The router picked the B-roll tier that fits the approved budget; older jobs fall back to the default.
         settings = job.get("settings") or {}
         model = str(settings.get("broll_model") or reel.broll_model())
@@ -3141,7 +3152,7 @@ class VideoWorker:
             # Spend was recorded per clip as it was delivered (including earlier attempts).
             recorded = (jobs.get_job(job_id) or {}).get("actual_cost_usd")
             final_status = jobs.mark_completed(
-                job_id, actual_cost_usd=None if recorded else float(job["estimated_cost_usd"])
+                job_id, actual_cost_usd=None if recorded is not None else float(job["estimated_cost_usd"])
             )
             logger.info("Job %s presenter reel completed in %.1fs (this attempt: $%.2f)", job_id, time.monotonic() - t0, total_cost)
             self._best_effort_provider_cleanup(cleanup_urls)

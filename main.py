@@ -116,6 +116,10 @@ async def lifespan(_app: FastAPI):
 
     for line in replace_temporary_redirects():
         logger.info("Return address updated: %s", line)
+    try:
+        _repair_email_websites()
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not repair website fields", exc_info=True)
     # Media still on disk gets the 12-month keep time (F-14), also when an older setting gave it a day.
     try:
         _extend_media_expiry()
@@ -902,6 +906,24 @@ def _profile_values(
     if site_error:
         return site_error
     return fields
+
+
+def _repair_email_websites() -> None:
+    """Older saves put an email in the website field ("https://abdulbais@blueledger.sa"), which videos then read
+    out as "Visit https://abdulbais@blueledger.sa". Keep only the domain: https://blueledger.sa."""
+    import re
+
+    for table, key in (("companies", "id"), ("brand_kits", "company_id")):
+        try:
+            with db.session() as conn:
+                rows = conn.execute(f"SELECT {key}, website FROM {table} WHERE website LIKE '%@%'").fetchall()
+                for rid, site in rows:
+                    host = re.sub(r"^[a-z]+://", "", str(site or "").strip(), flags=re.I).split("@")[-1].strip("/ ")
+                    fixed = f"https://{host}" if re.match(r"^[\w-]+(\.[\w-]+)+$", host) else ""
+                    conn.execute(f"UPDATE {table} SET website = ? WHERE {key} = ?", (fixed, rid))
+                    logger.warning("Website field in %s %s was an email (%s); now %r", table, rid, site, fixed)
+        except Exception:  # noqa: BLE001 - a table without these columns is skipped
+            logger.debug("Website repair skipped for %s", table, exc_info=True)
 
 
 def _website_error(website: str) -> str:
