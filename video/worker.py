@@ -139,6 +139,27 @@ def worker_job_timeout_seconds() -> float:
         return 900.0
 
 
+
+def _written_voiceover(text: str) -> str:
+    """The client's own spoken words: a "Voiceover:" section, on its own line or inside a paragraph."""
+    try:
+        from video_engine.caption_extractor import extract_content_package as _ecp
+
+        pkg = _ecp(main_description=text or "")
+        if pkg.voiceover_written and pkg.voiceover_script:
+            return " ".join(str(pkg.voiceover_script).split())
+    except Exception:  # noqa: BLE001
+        pass
+    import re as _re
+
+    m = _re.search(r"(?:voice\s*-?\s*over|narration|script)\s*:\s*(.+)$", text or "", flags=_re.I | _re.S)
+    if not m:
+        return ""
+    words = m.group(1)
+    # Stop at the next labelled section ("Caption:", "Scene 4:", "Hashtags:").
+    words = _re.split(r"\n\s*[A-Z][A-Za-z ]{2,20}:\s", words)[0]
+    return " ".join(words.split())[:1200]
+
 class VideoWorker:
     """Dedicated worker that claims queued jobs, runs provider lifecycle, and cleans up media."""
 
@@ -283,6 +304,16 @@ class VideoWorker:
 
         # Leave ~0.8s of breathing room so the narration ends before the picture does.
         target_words = max(10, min(170, int(round(max(4.0, dur_s - 0.8) * words_per_second))))
+        # The client's own "Voiceover:" words are read as written when they fit (a little faster is fine).
+        written = _written_voiceover(raw_text or "")
+        if written and len(written.split()) <= int(target_words * 1.25) + 4:
+            if cache_file is not None:
+                try:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    cache_file.write_text(written, encoding="utf-8")
+                except OSError:
+                    pass
+            return written
         llm = self._script_llm_client()
         if llm is not None:
             try:
@@ -302,7 +333,9 @@ class VideoWorker:
                                 "in the first sentence, one concrete benefit, and a clear call to action at the end. "
                                 "The brief may contain production notes, timings, tables, captions or developer instructions: "
                                 "NEVER read those aloud. No stage directions, no labels, no hashtags, no URLs, no emojis, "
-                                "no quotation marks."
+                                "no quotation marks. If the brief has a 'Voiceover:' line, keep its words and only "
+                                "shorten filler. ALWAYS keep every price, number, date, offer and the exact call to "
+                                "action (for example 'Book a demo on WhatsApp'); drop adjectives before dropping a fact."
                             ),
                         },
                         {
@@ -1587,7 +1620,7 @@ class VideoWorker:
         from video_engine.caption_extractor import extract_content_package as _ecp
 
         _pkg = _ecp(main_description=raw_prompt)
-        locked_vo = " ".join(str(_pkg.voiceover_script or "").split()) if _pkg.voiceover_written else ""
+        locked_vo = _written_voiceover(raw_prompt)
 
         llm = self._script_llm_client()
         if llm is not None:
@@ -1740,11 +1773,12 @@ class VideoWorker:
             "with natural motion (colleagues walking past, city traffic, moving reflections, swaying plants), "
             "shallow depth of field."
         )
-        place = (" Authentic Saudi / Gulf business setting: modern Riyadh offices, Arabic calligraphy art, "
+        place = (" Authentic Saudi / Gulf business setting: modern Riyadh offices with plain walls, glass and plants, "
                  "men in white thobes and shemagh or ghutra, women in abaya and hijab." if saudi else "")
         people = (" Same characters in every scene, identical faces and clothing: " + "; ".join(cast) + ".") if cast else ""
         clean = " ".join(str(visual or "").split())
-        return f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks."[:1900]
+        return (f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks, and no writing, "
+                "calligraphy, signs or posters on walls or screens.")[:1900]
 
     @staticmethod
     def _animated_prompt(visual: str, cast: list[str], *, saudi: bool, aspect: str) -> str:
@@ -1761,7 +1795,8 @@ class VideoWorker:
                  "shemagh, women in abaya and hijab." if saudi else "")
         people = (" Same animated characters in every scene, identical design and clothing: " + "; ".join(cast) + ".") if cast else ""
         clean = " ".join(str(visual or "").split())
-        return f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks."[:1900]
+        return (f"{clean} {look}{place}{people} No on-screen text, captions, logos or watermarks, and no writing, "
+                "calligraphy, signs or posters on walls or screens.")[:1900]
 
     def _scene_prompt(self, settings: dict[str, Any]):
         """The scene wrapper for this job's look: live action (default) or 3D animated characters."""

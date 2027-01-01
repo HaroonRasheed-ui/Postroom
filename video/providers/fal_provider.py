@@ -41,8 +41,8 @@ KLING25_T2V_MODEL = "fal-ai/kling-video/v2.5-turbo/pro/text-to-video"
 # Google Veo 3.1 Fast: most realistic motion and faces, higher price (audio off: we add our own voiceover).
 VEO31_FAST_T2V_MODEL = "fal-ai/veo3.1/fast"
 REALISTIC_NEGATIVE_PROMPT = (
-    "text, letters, words, subtitles, captions, watermark, logo, signature, cartoon, anime, 3d render, cgi, "
-    "illustration, blurry, low quality, distorted face, extra fingers, deformed hands"
+    "text, letters, words, subtitles, captions, watermark, logo, signature, arabic calligraphy, wall writing, "
+    "religious text, posters, cartoon, anime, 3d render, cgi, illustration, blurry, low quality, distorted face, extra fingers, deformed hands"
 )
 # 3D animated look (Pixar-quality characters): keep cartoons, block live action, text and stiffness.
 ANIMATED_NEGATIVE_PROMPT = (
