@@ -717,8 +717,8 @@ FREE_ENGINE_PROVIDER = "free_engine"
 FREE_ENGINE_MODEL = "free/scene-video-v1"
 # Styles of the Animated card (always made by video_engine.pipeline, never realistic stock footage).
 ENGINE_ANIMATION_STYLES: dict[str, str] = {
-    "anim_3d": "3D Character Animation",
-    "anim_2d": "2D Character Animation",
+    "anim_3d": "3D Realistic Presenter",
+    "anim_2d": "2D Anime Character",
     # "3D Motion Graphics" and "3D Corporate Explainer" are hidden: the free engine renders them exactly like
     # 3D Character Animation, so offering them as different styles would mislead the client.
 }

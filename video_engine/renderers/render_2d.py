@@ -277,7 +277,7 @@ def _load_rgba(path: Path, W: int, H: int, *, cover: bool, height: int | None = 
 class Flat2DWorld:
     """Scene-feeder opener for the 2D style. ``tl`` = Studio3DTimeline with ``performance`` planned."""
 
-    def __init__(self, tl: Any, character_kind: str = "male") -> None:
+    def __init__(self, tl: Any, character_kind: str = "male", *, realistic: bool = False) -> None:
         self.tl = tl
         self.W, self.H = tl.W, tl.H
         self.portrait = tl.portrait
@@ -286,8 +286,11 @@ class Flat2DWorld:
         self.navy: RGB = tuple(b.bg_top[:3])  # type: ignore[assignment]
         self.desk_y = self.H * (0.80 if self.portrait else 0.86)
         self.k_base = (self.H * (0.235 if self.portrait else 0.36)) / DESK_UNITS
-        self.sprites = self._load_char_sprites()
-        self.rig = None if self.sprites else CharacterRig(character_kind if character_kind in ("male", "female") else "male",
+        self.pack = _RealisticPresenter(tl, character_kind) if realistic else None
+        if self.pack is not None and not self.pack.ok:
+            self.pack = None
+        self.sprites = {} if self.pack else self._load_char_sprites()
+        self.rig = None if (self.sprites or self.pack) else CharacterRig(character_kind if character_kind in ("male", "female") else "male",
                                                          k_max=self.k_base * 1.15, accent=self.accent)
         self.face = plan_face(tl.total, [])
         self.sets = {env: self._build(env) for env in {p.env for p in tl.performance}}
@@ -648,6 +651,26 @@ class Flat2DWorld:
         mirror = pointing and tx < neck_x - 4 or (perf.facing == "left")
         if s.behind_char is not None:
             s.behind_char(frame, neck_x, k)
+        if self.pack is not None:
+            name = self.pack.pose_at(self, bi, t, tx < neck_x - 4)
+            prev = self.pack.pose_at(self, bi, max(0.0, t - _PACK_FADE), tx < neck_x - 4)
+            mix = 1.0
+            if prev != name:  # cross-fade the last _PACK_FADE seconds into the new pose
+                back = 0.0
+                while back < _PACK_FADE and self.pack.pose_at(self, bi, max(0.0, t - back - 0.04), tx < neck_x - 4) == name:
+                    back += 0.04
+                mix = min(1.0, back / _PACK_FADE)
+            img = self.pack.image(name, blink=self.face.lid(t) == "closed")
+            if mix < 1.0:
+                img = Image.blend(self.pack.image(prev, blink=False), img, mix)
+            sc = (k / self.k_base) * (1.0 + 0.004 * math.sin(2 * math.pi * 0.24 * t))
+            if abs(sc - 1.0) > 0.002:
+                img = img.resize((max(1, int(img.width * sc)), max(1, int(img.height * sc))), Image.Resampling.BILINEAR)
+            drop = neck_y - (self.desk_y - DESK_UNITS * k)
+            sway = int(self.W * 0.003 * math.sin(2 * math.pi * 0.17 * t))
+            _paste(frame, img, int(neck_x - img.width / 2) + sway, int(self.desk_y + self.H * 0.10 + drop - img.height))
+            self._chevrons = None
+            return
         if self.sprites:
             self._draw_sprite(frame, active, neck_x, neck_y, k, t, talk, mirror)
             self._chevrons = None
@@ -758,11 +781,90 @@ class _Flat2DStream:
         pass
 
 
-def flat2d_feeder(tl: Any, character: str = "male", *, print_seconds: float = 1.5) -> SceneFeeder:
+_PACK_FADE = 0.28  # seconds a pose change cross-fades
+_PACK_KEYS = {"male": "male_middle", "female": "female_young"}
+_GESTURE_POSE = {"wave": "pose_wave", "count": "pose_count", "welcome": "pose_welcome", "explain": "pose_explain",
+                 "thumbs": "pose_thumbs"}
+
+
+class _RealisticPresenter:
+    """The realistic Saudi presenter (assets/characters/<pack>/processed: a 3D-rendered man in thobe and shemagh,
+    or a woman in abaya and hijab) posed per scene: gestures from the choreography, calm alternation while the
+    narrator speaks, blinking. The mouth stays closed: no lip sync."""
+
+    def __init__(self, tl: Any, character_kind: str) -> None:
+        import json as _json
+
+        from video_engine.config import ASSETS
+
+        key = _PACK_KEYS.get(character_kind, "male_middle")
+        self.dir = ASSETS / "characters" / key / "processed"
+        self.ok = (self.dir / "base.png").is_file()
+        self.tl = tl
+        self.h = int(tl.H * (0.62 if tl.portrait else 0.82))
+        self._cache: dict[tuple[str, bool], Image.Image] = {}
+        try:
+            self.meta = _json.loads((self.dir / "pack.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.meta = {}
+        env_raw = getattr(tl, "env", None)
+        env = [float(v) for v in env_raw] if env_raw is not None else []
+        fps = float(getattr(tl, "fps", 25) or 25)
+        self.slot = 2.6
+        n = int(max(1.0, float(getattr(tl, "total", 10.0))) / self.slot) + 2
+        self.speaking = []
+        for i in range(n):
+            a, b = int(i * self.slot * fps), int((i + 1) * self.slot * fps)
+            vals = env[a:b]
+            self.speaking.append(bool(vals) and (sum(vals) / len(vals)) > 0.08)
+
+    def _load(self, name: str) -> Image.Image:
+        path = self.dir / f"{name}.png"
+        if not path.is_file():
+            path = self.dir / "base.png"
+        with Image.open(path) as im:
+            img = im.convert("RGBA")
+        sc = self.h / img.height
+        return img.resize((max(1, int(img.width * sc)), self.h), Image.Resampling.LANCZOS)
+
+    def image(self, name: str, *, blink: bool) -> Image.Image:
+        got = self._cache.get((name, blink))
+        if got is not None:
+            return got
+        img = self._load(name)
+        box = self.meta.get("eye_box")
+        blink_path = self.dir / "blink.png"
+        if blink and box and blink_path.is_file():  # every pose keeps the base face, so the eye patch fits
+            with Image.open(blink_path) as im:
+                patch = im.convert("RGBA")
+            sc = self.h / float((self.meta.get("size") or [0, 1584])[1])
+            patch = patch.resize((max(1, int((box[2] - box[0]) * sc)), max(1, int((box[3] - box[1]) * sc))),
+                                 Image.Resampling.LANCZOS)
+            img = img.copy()
+            img.alpha_composite(patch, (int(box[0] * sc), int(box[1] * sc)))
+        self._cache[(name, blink)] = img
+        return img
+
+    def pose_at(self, world: Any, bi: int, t: float, target_left: bool) -> str:
+        perf = world.tl.performance[bi]
+        active = next((g for g in perf.gestures if g.start <= t <= g.end), None)
+        if active is not None:
+            if active.kind == "point":
+                return "pose_point_left" if target_left else "pose_point_right"
+            return _GESTURE_POSE.get(active.kind, "pose_explain")
+        i = int(t / self.slot)
+        if i < len(self.speaking) and self.speaking[i] and i % 2 == 0:
+            return "pose_explain"
+        return "base"
+
+
+def flat2d_feeder(tl: Any, character: str = "male", *, print_seconds: float = 1.5,
+                  realistic: bool = False) -> SceneFeeder:
     """Background feeder for the 2D style: plans the choreography on ``tl`` and draws each scene's set and
-    character; cuts are brand-coloured wipes."""
+    character; cuts are brand-coloured wipes. ``realistic``: the 3D-rendered Saudi presenter instead of the
+    drawn cartoon character (the free "3D Realistic Presenter" style)."""
     tl.performance = plan_performance(tl, print_seconds=print_seconds)
-    world = Flat2DWorld(tl, character)
+    world = Flat2DWorld(tl, character, realistic=realistic)
     return SceneFeeder(tl, world.open, xfade=0.4, transition="wipe", accent=tuple(tl.brand.accent[:3]),
                        on_close=world.close)
 

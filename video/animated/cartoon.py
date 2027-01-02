@@ -977,7 +977,7 @@ class CartoonTimeline:
         lid = self.face.lid(t)
         if lid == "open" and pointing and self.layout.vertical:
             lid = "open"
-        mouth = self.mouth[i] if i < len(self.mouth) else "closed"
+        mouth = "closed"  # lip sync is off (owner decision); the face smiles, blinks and looks around
         return CharacterPose(
             x=x_off, y=y_off, sway=sway, breath=0.5 + 0.5 * math.sin(2 * math.pi * 0.24 * t),
             head_tilt=tilt, head_dy=3.0 * self.face.nod(t) + 1.6 * env, lid=lid, look=look,

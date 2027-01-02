@@ -9,6 +9,7 @@ titles, chips, captions, the invoice and the end card are drawn over it by the t
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from video_engine.config import STYLES
@@ -28,6 +29,12 @@ def make_feeder(style: str, tl: Any, *, character: str = "male", ffmpeg_exe: str
         from video_engine.renderers.render_2d import flat2d_feeder
 
         return flat2d_feeder(tl, character, print_seconds=print_seconds)
+    if style == "3d" and os.getenv("FREE_3D_ENGINE", "presenter").strip().lower() != "lowpoly":
+        # The realistic 3D-rendered Saudi presenter over the animated sets (the low-poly faceless Three.js
+        # figures stay available with FREE_3D_ENGINE=lowpoly).
+        from video_engine.renderers.render_2d import flat2d_feeder
+
+        return flat2d_feeder(tl, character, print_seconds=print_seconds, realistic=True)
     if style == "3d":
         from video_engine.renderers.render_3d import three_feeder
 

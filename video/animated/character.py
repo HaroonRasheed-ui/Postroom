@@ -286,7 +286,7 @@ def paint_head_base(style: CharacterStyle, k: float, ss: int) -> tuple[Image.Ima
 
     # --- face
     import os as _os
-    _faceless = _os.getenv("ANIMATED_FACELESS", "true").strip().lower() not in ("0", "false", "no", "off")
+    _faceless = _os.getenv("ANIMATED_FACELESS", "false").strip().lower() not in ("0", "false", "no", "off")
     fm = p.shape(face, style.skin)
     p.shade(path((47, -126), ((50, -96), (49, -64), (41, -44)), ((31, -24), (15, -12), (0, -11)),
                  ((12, -16), (28, -30), (36, -50)), ((42, -70), (44, -100), (40, -126))), style.skin_shade, clip=fm)
@@ -734,7 +734,7 @@ class CharacterRig:
 
     def _face(self, k: float, pose: CharacterPose) -> _Sprite:
         import os as _os
-        faceless = _os.getenv("ANIMATED_FACELESS", "true").strip().lower() not in ("0", "false", "no", "off")
+        faceless = _os.getenv("ANIMATED_FACELESS", "false").strip().lower() not in ("0", "false", "no", "off")
         if faceless:
             return self.sprites(k)["head"]
         brow_q = round(pose.brow * 4) / 4
