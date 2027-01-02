@@ -1157,7 +1157,7 @@ def admin_platform_content(admin: dict[str, Any] = Depends(require_super_admin))
             for r in conn.execute(
                 """
                 SELECT d.id, d.company_id, c.company_name, c.email AS company_email,
-                       d.status, d.caption, d.linkedin_post_urn, d.created_at
+                       d.image_status AS status, d.caption, d.linkedin_post_id AS linkedin_post_urn, d.created_at
                 FROM drafts d
                 LEFT JOIN companies c ON c.id = d.company_id
                 ORDER BY d.id DESC LIMIT 200
@@ -1169,7 +1169,8 @@ def admin_platform_content(admin: dict[str, Any] = Depends(require_super_admin))
             for r in conn.execute(
                 """
                 SELECT p.id, p.company_id, c.company_name, c.email AS company_email,
-                       p.platform, p.status, p.caption, p.platform_post_id, p.platform_post_url,
+                       p.platform, p.status, '' AS caption, p.external_post_id AS platform_post_id,
+                       p.external_url AS platform_post_url,
                        p.error_message, p.published_at, p.created_at, 'publication' AS source
                 FROM publications p
                 LEFT JOIN companies c ON c.id = p.company_id
@@ -1182,7 +1183,7 @@ def admin_platform_content(admin: dict[str, Any] = Depends(require_super_admin))
             for r in conn.execute(
                 """
                 SELECT vp.id, vp.company_id, c.company_name, c.email AS company_email,
-                       vp.platform, vp.status, '' AS caption, vp.platform_post_id, vp.platform_post_url,
+                       vp.platform, vp.status, vp.caption, vp.platform_post_id, vp.platform_post_url,
                        vp.error_message, vp.published_at, vp.created_at, 'video_publication' AS source
                 FROM video_publications vp
                 LEFT JOIN companies c ON c.id = vp.company_id

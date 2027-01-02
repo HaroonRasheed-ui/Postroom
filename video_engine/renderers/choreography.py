@@ -29,10 +29,11 @@ _ENV_WORDS: dict[str, tuple[str, ...]] = {
     "shop": ("shop", "shops", "store", "stores", "retail", "retailer", "cashier", "customer", "customers", "counter",
              "market", "boutique", "restaurant", "cafe", "checkout", "pos", "sale", "sales", "receipt", "receipts",
              "supermarket", "pharmacy", "showroom", "grocery", "bakery", "salon", "mall", "shopkeeper", "stock",
-             "shelves", "shelf", "kitchen", "clinic"),
+             "shelves", "shelf", "kitchen"),
     "office": ("office", "desk", "meeting", "laptop", "computer", "accountant", "accountants", "team", "boardroom",
                "workspace", "consultant", "advisor", "advisors", "finance", "report", "reports", "chart", "audit",
-               "bookkeeping", "spreadsheet", "dashboard"),
+               "bookkeeping", "spreadsheet", "dashboard", "clinic", "dental", "dentist", "doctor",
+               "patient", "patients", "medical", "hospital", "consultation", "treatment"),
 }
 
 

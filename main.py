@@ -2187,6 +2187,7 @@ def history_page() -> Response:
 
 
 @app.get("/calendar")
+@app.get("/notifications")
 def calendar_page() -> Response:
     return _spa_response()
 

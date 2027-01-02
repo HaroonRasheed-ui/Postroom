@@ -564,8 +564,8 @@ class Studio3DTimeline:
         last_end = words[-1].end if words else audio_seconds
         voice_end = max(audio_seconds, last_end)
         if target_seconds is not None:
-            # Keep the CTA hold inside the requested target duration whenever possible.
-            self.total = min(voice_end + END_HOLD, float(target_seconds)) if voice_end < float(target_seconds) else voice_end + 0.35
+            # The video runs the length the client chose: a shorter voice holds the end card until then.
+            self.total = float(target_seconds) if voice_end < float(target_seconds) else voice_end + 0.35
         else:
             self.total = voice_end + END_HOLD
         self.n_frames = int(math.ceil(self.total * fps))
