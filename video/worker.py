@@ -1341,7 +1341,10 @@ class VideoWorker:
         raw_engine_style = str(settings.get("engine_style") or "").strip().lower()
         raw_video_mode = str(settings.get("video_mode") or "").strip().lower()
         raw_anim_style = str(settings.get("animation_style") or "").strip().lower()
-        ui_mode = raw_video_mode or raw_engine_style or "animated"
+        # The concrete style the client picked ("2d" / "3d" / ...) wins over the generic "animated" mode, otherwise a
+        # 2D Character Animation job without an animation_style setting was rendered in 3D.
+        ui_mode = (raw_engine_style if raw_engine_style in ("2d", "3d", "glass_promo", "commercial_3d")
+                   else (raw_video_mode or raw_engine_style or "animated"))
         style = resolve_effective_engine_style(ui_mode, raw_anim_style)
 
         # Build the unified ProductionPlan once and persist it for full auditability.

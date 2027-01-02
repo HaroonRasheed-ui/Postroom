@@ -1331,6 +1331,7 @@ def _create_free_engine_job(company_id: int, norm_platform: str, body: CreateVid
         "aspect_ratio": body.aspect_ratio,
         "video_mode": "animated" if style in ("2d", "3d") else "realistic",
         "engine_style": style,
+        "animation_style": {"2d": "anim_2d", "3d": "anim_3d"}.get(style, ""),
         "character": character,
         "voiceover_language": lang,  # the engine always narrates (the timing and captions follow the voice)
         "voice_gender": character,  # the narrator is the character on screen
