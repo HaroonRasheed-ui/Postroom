@@ -246,8 +246,6 @@ export default function VideoWorkspace({
   const [animationStylesList, setAnimationStylesList] = useState([
     { key: "anim_3d", label: "3D Character Animation" },
     { key: "anim_2d", label: "2D Character Animation" },
-    { key: "anim_3d_motion", label: "3D Motion Graphics" },
-    { key: "anim_3d_explainer", label: "3D Corporate Explainer" },
   ]);
   const [cartoonCharactersList, setCartoonCharactersList] = useState([
     { key: "auto", label: "Auto (match the voiceover)" },
@@ -393,6 +391,7 @@ export default function VideoWorkspace({
   const videoCostKind = useCallback(
     (style = selectedStyle, look = aiLook, engine = realisticEngine) => {
       if (freeMode) return "free";
+      if (style === "glass_promo" || style === "commercial_3d") return "free"; // built on this server
       if (style === "animated" && !(look === "modern3d" && falVideoReady)) return "free";
       if (style === "realistic" && engine !== "ai") return "free";
       if (falVideoReady) return "fal";
@@ -1256,6 +1255,7 @@ export default function VideoWorkspace({
           : `${Date.now()}-${Math.random()}`;
       const aiAnim = selectedStyle === "animated" && costKind === "fal";
       const isAnim = selectedStyle === "animated" && !aiAnim;
+      const isPromo = selectedStyle === "glass_promo" || selectedStyle === "commercial_3d";
       let promptText = prompt.trim();
       if (!promptText) {
         const sug = await suggestPrompt("");
@@ -1301,7 +1301,7 @@ export default function VideoWorkspace({
       const payload = {
         ai_model: selectedStyle === "realistic" ? aiModel : "auto",
         provider: freeMode || isAnim || costKind === "free" ? "free_engine" : useFal ? "fal" : useOpenAI ? "openai_video" : "free_engine",
-        video_mode: isAnim ? "animated" : "realistic",
+        video_mode: isPromo ? selectedStyle : isAnim ? "animated" : "realistic",
         visual_look: aiLook === "modern3d" && (aiAnim || selectedStyle === "talking_avatar") ? "animated_3d" : "live_action",
         target_platform: selectedPlatform,
         auto_compose: true,
@@ -1309,7 +1309,9 @@ export default function VideoWorkspace({
         hybrid_extend: needsExtend,
         multi_scene: isMultiScene,
         model: useFal ? m.id : useOpenAI ? "openai/ai-scene-video-v1" : "free/scene-video-v1",
-        generation_mode: freeMode
+        generation_mode: isPromo
+          ? selectedStyle
+          : freeMode
           ? selectedStyle === "talking_avatar"
             ? "talking_avatar"
             : isAnim

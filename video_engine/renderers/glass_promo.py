@@ -97,6 +97,77 @@ ARABIC_STEPS: tuple[GlassStep, ...] = (
 )
 
 
+def _short(text: str, words: int) -> str:
+    parts = str(text or "").replace("\n", " ").split()
+    return " ".join(parts[:words]).rstrip(",;:.")
+
+
+def company_steps(company: dict[str, Any] | None, language: str = "en", brief: str = "") -> tuple[GlassStep, ...]:
+    """Three cards about THIS company: the chosen business line's services, else its business lines, else its
+    saved offers, else its services text, else the brief. (The old fixed accounting cards showed on every
+    client's video.)"""
+    import re as _re
+
+    company = company or {}
+    items: list[tuple[str, str]] = []
+
+    def add(title: str, sub: str = "") -> None:
+        title = _short(title, 6)
+        if title and title.lower() not in {t.lower() for t, _ in items}:
+            items.append((title, _short(sub, 12)))
+
+    line = company.get("business_line") if isinstance(company.get("business_line"), dict) else None
+    if line:
+        for svc in _re.split(r"[,;\n]+|\s+and\s+", str(line.get("services") or "")):
+            add(svc.strip(), line.get("description") or "")
+    else:
+        try:
+            import db as _db
+
+            for ln in _db.business_lines(company):
+                add(ln.get("name") or "", ln.get("description") or ln.get("services") or "")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        import db as _db
+
+        offers, _facts = _db.company_offers(company)
+        lid = str((line or {}).get("id") or "")
+        for o in offers:
+            if lid and str(o.get("line") or "") not in ("", lid):
+                continue
+            add(str(o.get("name") or ""), " ".join(str(o.get(k) or "") for k in ("price", "description")).strip())
+    except Exception:  # noqa: BLE001
+        pass
+    for svc in _re.split(r"[,;\n]+", str(company.get("offer") or company.get("services") or "")):
+        add(svc.strip(), company.get("what_they_do") or "")
+    for sent in _re.split(r"(?<=[.!?\u061f])\s+", str(brief or "")):
+        add(sent.strip(), "")
+    fallback = ("جودة", "ثقة", "نتائج") if language == "ar" else ("Quality", "Trust", "Results")
+    while len(items) < 3:
+        add(fallback[len(items)], "")
+    bars = ((0.38, 0.54, 0.68, 0.82), (0.45, 0.62, 0.74, 0.90), (0.42, 0.58, 0.79, 0.96))
+    out = []
+    for i, (title, sub) in enumerate(items[:3]):
+        title = title[:1].upper() + title[1:]
+        words = title.split()[: 1 if language == "ar" else 2]
+        while len(words) > 1 and words[-1].lower() in ("and", "&", "of", "the", "for", "with", "و"):
+            words.pop()
+        label = " ".join(words).rstrip(",;:.")
+        out.append(GlassStep(num=f"0{i + 1}", label=label if language == "ar" else label.upper(),
+                             title=title, subtitle=sub or title, bars=bars[i]))
+    return tuple(out)
+
+
+def db_business_type(company: dict[str, Any] | None) -> str:
+    try:
+        import db as _db
+
+        return str(_db.profile_extra(company).get("business_type") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
@@ -415,7 +486,7 @@ def render_glass_promo(
     else:
         script = (
             f"{company_name}. "
-            f"Accounting, independent audit, and strategic advisory for Saudi business leaders. "
+            f"{_short((company or {}).get('what_they_do') or (company or {}).get('offer') or brief, 22)}. "
             f"{tagline}"
         )
 
@@ -442,7 +513,9 @@ def render_glass_promo(
     # Fonts scaled by min(w, h) so 16:9 stays identical while 9:16 portrait fits cleanly without clipping
     ref = min(w, h)
     portrait_mode = h > w
-    active_steps = ARABIC_STEPS if language == "ar" else DEFAULT_STEPS
+    active_steps = company_steps(company, language, brief)
+    eyebrow = ("SAUDI ARABIA  ·  " + _short(db_business_type(company), 3).upper()).strip(" ·") or "SAUDI ARABIA"
+    hero_sub = "  ·  ".join(st.title for st in active_steps)
     f_eyebrow = _load_font(max(14, int(ref * 0.022)), bold=True)
     f_hero = _load_font(max(30, int(ref * 0.068)), bold=True)
     f_sub = _load_font(max(18, int(ref * 0.032)), bold=False)
@@ -503,9 +576,15 @@ def render_glass_promo(
                 _draw_frosted_panel(frame, card_box, radius=26, fill_alpha=68, blur_radius=14)
                 d = ImageDraw.Draw(frame)
                 d.rounded_rectangle([card_box[0] + 38, card_box[1] + 32, card_box[0] + 282, card_box[1] + 64], radius=16, fill=(*ACCENT_CYAN, 230))
-                d.text((card_box[0] + 54, card_box[1] + 37), "SAUDI ARABIA  ·  CPAs", font=f_eyebrow, fill=(*TEAL_DEEP, 255))
-                d.text((card_box[0] + 38, card_box[1] + 84), company_name, font=f_hero, fill=(*WHITE, 255))
-                d.text((card_box[0] + 38, card_box[1] + 158), "Accounting  ·  Auditing  ·  Financial Advisory", font=f_sub, fill=(*MUTED_LIGHT, 240))
+                d.text((card_box[0] + 54, card_box[1] + 37), eyebrow, font=f_eyebrow, fill=(*TEAL_DEEP, 255))
+                inner_w = (card_box[2] - card_box[0]) - 76
+                yy = card_box[1] + 84
+                for ln in wrap_text(d, company_name, f_hero, inner_w, max_lines=2):
+                    d.text((card_box[0] + 38, yy), shape_text(ln), font=f_hero, fill=(*WHITE, 255))
+                    yy += int(f_hero.size * 1.15) if hasattr(f_hero, "size") else 40
+                for ln in wrap_text(d, hero_sub, f_sub, inner_w, max_lines=3):
+                    d.text((card_box[0] + 38, yy + 8), shape_text(ln), font=f_sub, fill=(*MUTED_LIGHT, 240))
+                    yy += int(f_sub.size * 1.3) if hasattr(f_sub, "size") else 26
                 # Corner logo badge (single clean instance)
                 _paste_logo_badge(frame, logo_path, int(w * 0.85), int(h * 0.12), int(w * 0.18), int(h * 0.09))
 

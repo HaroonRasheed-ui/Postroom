@@ -719,8 +719,8 @@ FREE_ENGINE_MODEL = "free/scene-video-v1"
 ENGINE_ANIMATION_STYLES: dict[str, str] = {
     "anim_3d": "3D Character Animation",
     "anim_2d": "2D Character Animation",
-    "anim_3d_motion": "3D Motion Graphics",
-    "anim_3d_explainer": "3D Corporate Explainer",
+    # "3D Motion Graphics" and "3D Corporate Explainer" are hidden: the free engine renders them exactly like
+    # 3D Character Animation, so offering them as different styles would mislead the client.
 }
 
 

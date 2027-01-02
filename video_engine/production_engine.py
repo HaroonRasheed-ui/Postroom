@@ -177,8 +177,12 @@ def produce_commercial_video(
     )
     assert enc.stdin is not None
 
-    f_title = load_font(max(20, int(height * 0.036)), bold=True)
-    f_sub = load_font(max(14, int(height * 0.022)), bold=False)
+    portrait = height > width
+    ref_px = width if portrait else height  # portrait cards are narrow: size the words by the width
+    f_title = load_font(max(20, int(ref_px * (0.048 if portrait else 0.036))), bold=True)
+    f_sub = load_font(max(14, int(ref_px * (0.032 if portrait else 0.022))), bold=False)
+    title_px = max(20, int(ref_px * (0.048 if portrait else 0.036)))
+    sub_px = max(14, int(ref_px * (0.032 if portrait else 0.022)))
     f_cap = load_font(max(16, int(height * 0.026)), bold=True)
 
     # Subtitle chunks for crisp bottom bar
@@ -227,8 +231,9 @@ def produce_commercial_video(
                 is_ar = sb.language == "ar" or has_arabic(beat.headline) or has_arabic(beat.subtext)
                 k_in = ease_out_cubic(local_t / 0.45)
                 dx = int((1.0 - k_in) * (32 if is_ar else -32))
-                card_right = 0.54 if height > width else (0.48 if abs(width - height) < 100 else 0.44)
-                card = (int(width * 0.04) + dx, int(height * 0.66), int(width * card_right) + dx, int(height * 0.84))
+                card_right = 0.70 if portrait else (0.48 if abs(width - height) < 100 else 0.44)
+                card = (int(width * 0.04) + dx, int(height * (0.64 if portrait else 0.66)), int(width * card_right) + dx,
+                        int(height * 0.84))
                 draw_glass_panel(base, card, tint_rgb=sb.palette.primary, fill_alpha=110, radius=18)
                 d = ImageDraw.Draw(base)
                 if is_ar:
@@ -236,15 +241,15 @@ def produce_commercial_video(
                 else:
                     d.rounded_rectangle([card[0] + 18, card[1] + 20, card[0] + 24, card[3] - 20], radius=3, fill=(*sb.palette.accent, 255))
                 text_max_w = max(80.0, (card[2] - card[0]) - 54.0)
-                hl_lines = _wrap_text(d, beat.headline, f_title, text_max_w, max_lines=1)
-                if hl_lines:
-                    hx = (card[2] - 36 - d.textlength(hl_lines[0], font=f_title)) if is_ar else (card[0] + 36)
-                    d.text((hx, card[1] + 18), hl_lines[0], font=f_title, fill=(255, 255, 255, 255))
-                sub_lines = _wrap_text(d, beat.subtext, f_sub, text_max_w, max_lines=2)
-                sub_y0 = card[1] + (78 if is_ar else 62)
+                hl_lines = _wrap_text(d, beat.headline, f_title, text_max_w, max_lines=2 if portrait else 1)
+                for li, ln in enumerate(hl_lines):
+                    hx = (card[2] - 36 - d.textlength(ln, font=f_title)) if is_ar else (card[0] + 36)
+                    d.text((hx, card[1] + 18 + li * int(title_px * 1.2)), ln, font=f_title, fill=(255, 255, 255, 255))
+                sub_lines = _wrap_text(d, beat.subtext, f_sub, text_max_w, max_lines=3 if portrait else 2)
+                sub_y0 = card[1] + 18 + max(1, len(hl_lines)) * int(title_px * 1.2) + (14 if is_ar else 8)
                 for li, ln in enumerate(sub_lines):
                     sx = (card[2] - 36 - d.textlength(ln, font=f_sub)) if is_ar else (card[0] + 36)
-                    d.text((sx, sub_y0 + li * max(22, int(height * 0.032))), ln, font=f_sub, fill=(215, 234, 242, 240))
+                    d.text((sx, sub_y0 + li * int(sub_px * 1.35)), ln, font=f_sub, fill=(215, 234, 242, 240))
 
                 # Right-side floating animated KPI chart card on context/solution beats
                 if beat.beat_type in ("context", "solution"):
