@@ -174,8 +174,8 @@ function makeCharacter(kind, brand, opts = {}) {
   } else {
     // Robe (thobe / bisht / abaya) from shoulders to the ankles: one smooth lathed garment that flares at the
     // hem, with soft vertical folds, instead of stacked cylinders (the modern animated-film look).
-    body.add(flowingRobe(robe, male ? 0.2 : 0.215, male ? 0.31 : 0.36));
-    const shoulders = sph(0.235, robe, 32, 18); shoulders.position.y = 1.585; shoulders.scale.set(1.12, 0.42, 0.74); body.add(shoulders);
+    body.add(flowingRobe(robe, male ? 0.235 : 0.235, male ? 0.33 : 0.37));
+    const shoulders = sph(0.235, robe, 32, 18); shoulders.position.y = 1.58; shoulders.scale.set(1.3, 0.5, 0.82); body.add(shoulders);
     if (outfit === "bisht") {
       // Subtle Saudi executive gold bisht trim along the front.
       const gold = toon("#c8a24d");
@@ -189,7 +189,7 @@ function makeCharacter(kind, brand, opts = {}) {
   for (const sx of [-0.1, 0.1]) { const shoe = box(0.12, 0.07, 0.24, dark, sx, 0.035, 0.05); body.add(shoe); }
   const neck = cyl(0.06, 0.07, 0.1, skinM); neck.position.y = 1.68; body.add(neck);
   head.position.y = 1.83; body.add(head);
-  const skull = sph(0.14, skinM, 32, 24); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
+  const skull = sph(0.145, skinM, 40, 30); skull.scale.set(0.95, 1.12, 1.0); head.add(skull);
   if (male) {
     const face = sph(0.13, skinM, 18, 14); face.scale.set(0.92, 1.08, 0.75); face.position.set(0, -0.02, 0.05); head.add(face);
     if (opts.head === "none" || opts.head === "cap") {
@@ -204,9 +204,9 @@ function makeCharacter(kind, brand, opts = {}) {
         : toon("#ffffff", { map: (() => { const t = checkTexture("#ffffff", "#d24a50"); t.repeat.set(3, 2); return t; })(), side: THREE.DoubleSide });
       const cap = sph(0.166, cloth, 24, 12, 0, TAU, 0, Math.PI * 0.5);
       cap.position.set(0, 0.03, -0.005); cap.scale.set(1.0, 0.95, 1.06); head.add(cap);
-      const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.167, 0.25, 0.31, 24, 1, true, Math.PI * 0.3, Math.PI * 1.4), cloth);
-      drape.position.set(0, -0.125, -0.01); head.add(drape);
-      const agal = new THREE.Mesh(new THREE.TorusGeometry(0.152, 0.017, 8, 28), dark);
+      const drape = new THREE.Mesh(new THREE.CylinderGeometry(0.167, 0.34, 0.56, 32, 4, true, Math.PI * 0.3, Math.PI * 1.4), cloth);
+      drape.position.set(0, -0.245, -0.03); head.add(drape);
+      const agal = new THREE.Mesh(new THREE.TorusGeometry(0.154, 0.024, 12, 36), dark);
       agal.rotation.x = Math.PI / 2; agal.position.y = 0.075; head.add(agal);
     }
   } else if (outfit === "blazer") {
@@ -227,12 +227,12 @@ function makeCharacter(kind, brand, opts = {}) {
   // Arms: shoulder -> upper arm -> elbow -> forearm -> hand (+ a pointing finger).
   const arms = {};
   for (const [name, sx] of [["L", -1], ["R", 1]]) { // L = screen-left, R = screen-right
-    const sh = new THREE.Group(); sh.position.set(0.25 * sx, 1.56, 0); body.add(sh);
-    const up = cyl(0.064, 0.056, 0.3, robe, 20); up.position.y = -0.15; sh.add(up);
-    const elbowBall = sph(0.057, robe, 16, 12); elbowBall.position.y = -0.3; sh.add(elbowBall);
+    const sh = new THREE.Group(); sh.position.set(0.285 * sx, 1.55, 0); body.add(sh);
+    const up = cyl(0.088, 0.078, 0.3, robe, 24); up.position.y = -0.15; sh.add(up);
+    const elbowBall = sph(0.079, robe, 20, 14); elbowBall.position.y = -0.3; sh.add(elbowBall);
     const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
-    const fo = cyl(0.056, 0.07, 0.27, robe, 20); fo.position.y = -0.135; el.add(fo); // a sleeve that opens at the cuff
-    const hand = sph(0.05, skinM, 18, 14); hand.position.y = -0.31; hand.scale.set(0.85, 1.2, 0.62); el.add(hand);
+    const fo = cyl(0.076, 0.094, 0.27, robe, 24); fo.position.y = -0.135; el.add(fo); // a sleeve that opens at the cuff
+    const hand = sph(0.066, skinM, 22, 16); hand.position.y = -0.325; hand.scale.set(0.9, 1.2, 0.66); el.add(hand);
     const fingers = [];
     for (let k = 0; k < 3; k++) {
       const f = cyl(0.012, 0.012, 0.075, skinM, 6); f.position.set((k - 1) * 0.022, -0.365, 0.01); f.visible = false;
@@ -703,9 +703,9 @@ async function buildEnv(name) {
 
 // ------------------------------------------------------------------------------------------ camera
 const SHOTS = {
-  wide: { dist: 5.2, camY: 1.55, tgtY: 1.2, sweep: 0.12 },
-  medium: { dist: 3.3, camY: 1.55, tgtY: 1.38, sweep: 0.09 },
-  close: { dist: 2.35, camY: 1.68, tgtY: 1.55, sweep: 0.06 },
+  wide: { dist: 4.3, camY: 1.5, tgtY: 1.25, sweep: 0.12 },
+  medium: { dist: 2.7, camY: 1.6, tgtY: 1.45, sweep: 0.1 },
+  close: { dist: 1.95, camY: 1.7, tgtY: 1.6, sweep: 0.07 },
   low: { dist: 3.6, camY: 0.7, tgtY: 1.45, sweep: 0.1 },
 };
 const ANGLES = [0, 0.22, -0.2, 0.12, -0.12];
@@ -726,7 +726,7 @@ function placeCamera(perf, t) {
   // Keep existing 16:9 framing unchanged (0.82); pull back on 1:1 square and 9:16 portrait so characters stay inside frame.
   let aspectScale = 0.82;
   if (aspect < 0.9) {
-    aspectScale = multiChar ? 1.65 : 1.15;
+    aspectScale = multiChar ? 1.7 : 1.0;
   } else if (aspect < 1.45) {
     aspectScale = multiChar ? 1.25 : 1.02;
   }
@@ -770,20 +770,20 @@ window.initScene = async function (config) {
     renderer.setPixelRatio(1); renderer.setSize(cfg.width, cfg.height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.15;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
     scene = new THREE.Scene();
-    scene.background = new THREE.Color("#cfe3f3");
-    scene.fog = new THREE.Fog("#dfeaf3", 18, 70);
+    scene.background = canvasTex(8, 256, (g, w, h) => { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, "#5d6f9c"); gr.addColorStop(0.55, "#e9a877"); gr.addColorStop(1, "#f6d6b0"); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+    scene.fog = new THREE.Fog("#f0d2b4", 16, 60);
     camera = new THREE.PerspectiveCamera(cfg.portrait ? 46 : 38, cfg.width / cfg.height, 0.1, 200);
     // 3-point studio lighting: hemisphere fill + warm key sun + cool rear rim light
-    scene.add(new THREE.HemisphereLight("#eaf4ff", "#9a8f82", 1.35));
-    const sun = new THREE.DirectionalLight("#fff1d8", 2.5);
-    sun.position.set(4.5, 9, 6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+    scene.add(new THREE.HemisphereLight("#ffe9d2", "#7d6a5a", 1.2));
+    const sun = new THREE.DirectionalLight("#ffd2a1", 3.0);
+    sun.position.set(6, 6.5, 5); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 4;
     Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 30 });
     sun.shadow.bias = -0.0005; scene.add(sun);
-    const rim = new THREE.DirectionalLight("#bfe6ff", 1.15);
+    const rim = new THREE.DirectionalLight("#ffb07a", 1.6);
     rim.position.set(-5, 4.5, -5.5); scene.add(rim);
     const needed = [...new Set(cfg.scenes.map((s) => s.env))];
     for (const name of needed) { envs[name] = await buildEnv(name); envs[name].group.visible = false; scene.add(envs[name].group); }

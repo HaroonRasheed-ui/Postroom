@@ -246,7 +246,7 @@ export default function VideoWorkspace({
   const [workerOnline, setWorkerOnline] = useState(true);
   const [voReady, setVoReady] = useState(true);
   const [animationStylesList, setAnimationStylesList] = useState([
-    { key: "anim_3d", label: "3D Realistic Presenter" },
+    { key: "anim_3d", label: "3D Character Animation" },
     { key: "anim_2d", label: "2D Anime Character" },
   ]);
   const [cartoonCharactersList, setCartoonCharactersList] = useState([
@@ -1540,7 +1540,7 @@ export default function VideoWorkspace({
       return "Free: 3D motion graphics with animated charts, dashboards, floating records, camera moves, captions and your branding.";
     }
     if (is3d) {
-      return "Free: a realistic Saudi presenter (3D-rendered, thobe and shemagh or abaya and hijab) presents your script with gestures in animated scenes, with word-by-word captions and your branding. No lip sync.";
+      return "Free: cinematic 3D scenes with Saudi characters (thobe and shemagh, abaya and hijab), warm lighting, gestures and camera moves, with voiceover, word-by-word captions and your branding. No lip sync.";
     }
     return "Free: an anime-style 2D Saudi character presents your script with gestures in illustrated scenes, with camera moves, word-by-word captions and your branding.";
   }, [engine, selectedStyle, isAnim, animationStyle]);
@@ -1608,18 +1608,18 @@ export default function VideoWorkspace({
     platformsMap[jobSettings.target_platform || activeJob?.target_platform || selectedPlatform] ||
     meta;
   const animNames = {
-    anim_3d: "3D Realistic Presenter",
+    anim_3d: "3D Character Animation",
     anim_2d: "2D Anime Character",
     anim_3d_motion: "3D Motion Graphics",
     anim_3d_explainer: "3D Corporate Explainer",
-    character_3d: "3D Realistic Presenter",
+    character_3d: "3D Character Animation",
     cartoon_character: "2D Anime Character",
   };
   const isAnimJob =
     activeJob &&
     (activeJob.generation_mode === "animated" || jobSettings.video_mode === "animated");
   const jobAnimLabel = isAnimJob
-    ? animNames[jobSettings.animation_style] || "3D Realistic Presenter"
+    ? animNames[jobSettings.animation_style] || "3D Character Animation"
     : "Not applicable";
   const jobStyleLabel = activeJob
     ? isAnimJob

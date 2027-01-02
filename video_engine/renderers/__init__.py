@@ -29,9 +29,9 @@ def make_feeder(style: str, tl: Any, *, character: str = "male", ffmpeg_exe: str
         from video_engine.renderers.render_2d import flat2d_feeder
 
         return flat2d_feeder(tl, character, print_seconds=print_seconds)
-    if style == "3d" and os.getenv("FREE_3D_ENGINE", "presenter").strip().lower() != "lowpoly":
-        # The realistic 3D-rendered Saudi presenter over the animated sets (the low-poly faceless Three.js
-        # figures stay available with FREE_3D_ENGINE=lowpoly).
+    if style == "3d" and os.getenv("FREE_3D_ENGINE", "cinematic").strip().lower() == "presenter":
+        # Optional: the 3D-rendered photo-style Saudi presenter over the illustrated sets (FREE_3D_ENGINE=presenter).
+        # Default: the cinematic Three.js scenes with faceless Saudi characters (the owner's reference look).
         from video_engine.renderers.render_2d import flat2d_feeder
 
         return flat2d_feeder(tl, character, print_seconds=print_seconds, realistic=True)

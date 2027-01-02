@@ -862,7 +862,7 @@ def flat2d_feeder(tl: Any, character: str = "male", *, print_seconds: float = 1.
                   realistic: bool = False) -> SceneFeeder:
     """Background feeder for the 2D style: plans the choreography on ``tl`` and draws each scene's set and
     character; cuts are brand-coloured wipes. ``realistic``: the 3D-rendered Saudi presenter instead of the
-    drawn cartoon character (the free "3D Realistic Presenter" style)."""
+    drawn cartoon character (the free "3D Character Animation" style)."""
     tl.performance = plan_performance(tl, print_seconds=print_seconds)
     world = Flat2DWorld(tl, character, realistic=realistic)
     return SceneFeeder(tl, world.open, xfade=0.4, transition="wipe", accent=tuple(tl.brand.accent[:3]),
