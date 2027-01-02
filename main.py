@@ -1236,7 +1236,8 @@ def _build_dashboard_data(company: dict) -> dict:
     upload_records = []
     for d in drafts:
         raw = str(d.get("image_status") or "").upper()
-        published = bool(d.get("linkedin_post_id"))
+        # Live on its channel: LinkedIn keeps a post id; Facebook, Instagram, X and TikTok record it in published_json.
+        published = bool(d.get("linkedin_post_id")) or bool(db.draft_published(d))
         has_img = _draft_has_image(d)
         pk = _draft_platform_key(d.get("platform"))
         if pk not in stats_map:
