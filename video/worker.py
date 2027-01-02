@@ -2013,7 +2013,20 @@ class VideoWorker:
                 if abort.is_set():
                     raise VideoProviderError(f"Scene {idx + 1} aborted.", code="aborted", retryable=False)
                 sub_rec = jobs.begin_scene_submission(job_id, idx, model)
-                if sub_rec["status"] == "submitted" and sub_rec.get("provider_request_id"):
+                for attempt in (1, 2):
+                    try:
+                        return _submit_and_wait(idx, sc, filename, manifest, from_post, sub_rec if attempt == 1 else {})
+                    except VideoProviderError as exc:
+                        # A plan-credit clip the provider gave up on (no charge for a failed render): one fresh try.
+                        rid = str(submitted.get(idx) or "")
+                        if attempt == 2 or exc.code != "provider_failed" or not rid.startswith("hfcli:"):
+                            raise
+                        logger.warning("Job %s %s failed on Higgsfield; rendering it once more.", job_id, filename)
+                raise VideoProviderError(f"{filename} failed on the provider.", code="provider_failed", retryable=False)
+
+            def _submit_and_wait(idx: int, sc: dict[str, Any], filename: str, manifest: dict[str, Any],
+                                 from_post: bool, sub_rec: dict[str, Any]) -> tuple[Path, str | None, float]:
+                if sub_rec.get("status") == "submitted" and sub_rec.get("provider_request_id"):
                     req_id = str(sub_rec["provider_request_id"])
                     expected_cost = 0.0
                 elif from_post:
