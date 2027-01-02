@@ -21,6 +21,8 @@ import { accountMismatch } from "../../ui/accountMatch";
 // camera/background motion (about $0.105/s). Kling Avatar Standard is the budget choice (about $0.056/s).
 // The talking presenter is switched off for now (owner's decision); VITE_SHOW_PRESENTER=1 brings it back.
 const PRESENTER_ENABLED = import.meta.env.VITE_SHOW_PRESENTER === "1";
+// Glass Promo and Commercial 3D are fixed templates outside the blueprint; hidden unless VITE_SHOW_PROMO_STYLES=1.
+const PROMO_STYLES_ENABLED = import.meta.env.VITE_SHOW_PROMO_STYLES === "1";
 // AI models the client can pick for realistic AI scenes (Higgsfield plan credits first, fal.ai as the fallback).
 const AI_MODEL_OPTIONS = [
   { id: "auto", label: "Auto (recommended): low-credit model for Recommended, best model for Cinematic" },
@@ -2209,6 +2211,7 @@ export default function VideoWorkspace({
               </div>
             )}
 
+            {PROMO_STYLES_ENABLED && (
             <details className="group mt-3" open={selectedStyle === "glass_promo" || selectedStyle === "commercial_3d"}>
               <summary className="cursor-pointer list-none inline-flex items-center gap-2 text-[0.8125rem] font-semibold text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
                 <span aria-hidden="true" className="w-[0.45rem] h-[0.45rem] border-r-[1.6px] border-b-[1.6px] border-current -rotate-45 transition-transform group-open:rotate-45" />
@@ -2282,6 +2285,7 @@ export default function VideoWorkspace({
               </button>
               </div>
             </details>
+            )}
 
             {PRESENTER_ENABLED && !freeMode && falVideoReady && (selectedStyle === "talking_avatar" || (selectedStyle === "realistic" && realisticEngine === "ai")) && (
               <fieldset className="mt-4 grid gap-2 border-0 p-0 m-0">

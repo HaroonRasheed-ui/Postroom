@@ -30,6 +30,8 @@ SOURCE_LABELS = {
     "auto": "Your clips if uploaded, otherwise licensed stock video",
     "post": "Your image post (animated)",
     "animated": "Animated scene drawn for this video",
+    "glass_promo": "Designed glass card with your services",
+    "commercial_3d": "3D scene with a designed card",
 }
 
 
@@ -100,6 +102,8 @@ def describe(plan_json: str, *, seconds: int, style: str, footage_source: str, l
         dur = round(speech[i] * scale, 1)
         if style in ("2d", "3d"):
             src = SOURCE_LABELS["animated"]
+        elif style in ("glass_promo", "commercial_3d"):
+            src = SOURCE_LABELS[style]
         elif i == 0 and linked_post:
             src = SOURCE_LABELS["post"]
         else:
@@ -144,7 +148,7 @@ def describe(plan_json: str, *, seconds: int, style: str, footage_source: str, l
             "The brief's topic is in the script." if hit or not key else
             "The script does not mention what the brief promotes. Edit a scene to name it.")})
     # F-09: product videos need the client's own photo or clip of the product.
-    if style not in ("2d", "3d") and is_product_video(brief):
+    if style not in ("2d", "3d", "glass_promo", "commercial_3d") and is_product_video(brief):
         has_own = linked_post or footage_source in ("mine", "mix")
         checks.append({"ok": has_own, "required": True, "text": (
             "Your own product picture or clip is used." if has_own else
